@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""f-codemap — Zero-token compact Architecture & Shared-Helper Map generator (<=160 lines).
+
+Scans a repository (Python / Go / TS / JS / Shell, including extensionless executable
+scripts with python/sh shebangs) and produces a concise `docs/CODEMAP.md` so any LLM
+locates modules, entrypoints, and reusable helpers in 1 read instead of brute-force grepping.
+
+Preserves an optional `<!-- MANUAL_NOTES_START --> ... <!-- MANUAL_NOTES_END -->` block
+for architectural notes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+IGNORE_DIRS = {
+    ".git", "node_modules", ".next", "dist", "build", "__pycache__", ".pytest_cache",
+    ".venv", "venv", ".worklog", ".forge", ".agents", ".claude", ".codex", ".grok",
+    "vendor", "coverage", "backups", "fixtures", "examples", "docs", "openspec",
+    ".planning", "testdata", "migrations", "templates",
+}
+TEST_RE = re.compile(
+    r"(^test_|_test\.go$|\.test\.(ts|tsx|js|mjs|cjs)$|\.spec\.(ts|tsx|js)$|^tests?/"
+    r"|(^|/)__tests__/|(^|/)(fake|mock)[_-]|[_-](fake|mock)\.(py|go|ts|js)$|\.d\.ts$)",
+    re.IGNORECASE,
+)
+GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Z][A-Za-z0-9_]*)\s*\(")
+JS_EXPORT_RE = re.compile(
+    r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|type|interface)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+SH_FUNC_RE = re.compile(
+    r"^(?:function\s+([A-Za-z][A-Za-z0-9_]*)\s*(?:\(\))?|([A-Za-z][A-Za-z0-9_]*)\s*\(\)\s*\{)"
+)
+MANUAL_RE = re.compile(r"(<!-- MANUAL_NOTES_START -->.*?<!-- MANUAL_NOTES_END -->)", re.DOTALL)
+
+
+def git_tracked_files(repo: Path) -> list[Path]:
+    p = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True, text=True, check=False)
+    if p.returncode == 0 and p.stdout.strip():
+        return [repo / line.strip() for line in p.stdout.splitlines() if line.strip()]
+    out: list[Path] = []
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+        for f in files:
+            out.append(Path(root) / f)
+    return out
+
+
+def detect_script_kind(path: Path) -> str | None:
+    ext = path.suffix.lower()
+    if ext == ".py":
+        return "py"
+    if ext == ".go":
+        return "go"
+    if ext in (".ts", ".tsx", ".js", ".mjs", ".cjs"):
+        return "js"
+    if ext in (".sh", ".bash"):
+        return "sh"
+    if ext != "":
+        return None
+    # Inspect shebang on extensionless scripts (e.g., bin/f-codemap, bin/f-check)
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            first = fh.readline(160).strip()
+    except OSError:
+        return None
+    if not first.startswith("#!"):
+        return None
+    if "python" in first:
+        return "py"
+    if any(sh in first for sh in ("bash", "/sh", " sh", "zsh")):
+        return "sh"
+    return None
+
+
+def extract_py_symbols(path: Path) -> list[str]:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, ValueError, OSError):
+        return []
+    syms: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not node.name.startswith("_"):
+            syms.append(node.name)
+    return list(dict.fromkeys(syms))
+
+
+def extract_go_symbols(path: Path) -> list[str]:
+    syms: list[str] = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = GO_FUNC_RE.match(line)
+            if m:
+                syms.append(m.group(1))
+    except OSError:
+        pass
+    return list(dict.fromkeys(syms))
+
+
+def extract_js_symbols(path: Path) -> list[str]:
+    syms: list[str] = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = JS_EXPORT_RE.match(line.strip())
+            if m:
+                syms.append(m.group(1))
+    except OSError:
+        pass
+    return list(dict.fromkeys(syms))
+
+
+def extract_sh_symbols(path: Path) -> list[str]:
+    syms: list[str] = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = SH_FUNC_RE.match(line.strip())
+            if m:
+                name = m.group(1) or m.group(2)
+                if name and not name.startswith("_"):
+                    syms.append(name)
+    except OSError:
+        pass
+    return list(dict.fromkeys(syms))
+
+
+def group_key(rel: Path) -> str:
+    parts = rel.parts
+    if len(parts) == 1:
+        return "(root)"
+    if parts[0] == "src" and len(parts) >= 4:
+        return "/".join(parts[:3])
+    if parts[0] in ("src", "internal", "cmd", "pkg", "admin", "frontend", "web", "agent", "tools", "scripts"):
+        if len(parts) >= 3:
+            if parts[1] == "src" and len(parts) >= 4:
+                return "/".join(parts[:3])
+            return "/".join(parts[:2])
+        return parts[0]
+    return parts[0]
+
+
+def generate_codemap(repo: Path, max_lines: int = 160) -> str:
+    repo = repo.resolve()
+    name = repo.name
+    files = git_tracked_files(repo)
+
+    groups: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
+    shared_helpers: list[tuple[str, list[str]]] = []
+    entrypoints: list[str] = []
+
+    for f in sorted(files):
+        if not f.is_file():
+            continue
+        try:
+            rel = f.relative_to(repo)
+        except ValueError:
+            continue
+        if any(part in IGNORE_DIRS for part in rel.parts[:-1]):
+            continue
+        rel_str = rel.as_posix()
+        if TEST_RE.search(rel_str) or TEST_RE.search(rel.name):
+            continue
+
+        kind = detect_script_kind(f)
+        if kind == "py":
+            syms = extract_py_symbols(f)
+        elif kind == "go":
+            syms = extract_go_symbols(f)
+        elif kind == "js":
+            syms = extract_js_symbols(f)
+        elif kind == "sh":
+            syms = extract_sh_symbols(f)
+        else:
+            continue
+
+        low = rel_str.lower()
+        if rel.name in (
+            "main.py", "__main__.py", "app.py", "server.py", "main.go",
+            "cli.py", "index.ts", "layout.tsx", "install.sh",
+        ):
+            entrypoints.append(rel_str)
+        if (
+            syms
+            and any(
+                k in low
+                for k in ("util", "helper", "common", "shared", "lib/", "core_", "guard", "client", "store", "db")
+            )
+            and not any(bad in rel.name.lower() for bad in ("fake", "mock", "memory", "stub"))
+        ):
+            shared_helpers.append((rel_str, syms[:6]))
+
+        groups[group_key(rel)].append((rel_str, syms))
+
+    # Preserve existing manual notes if docs/CODEMAP.md already exists
+    existing_manual = (
+        "<!-- MANUAL_NOTES_START -->\n"
+        "- (Optional: add key data flows, ownership boundaries, or dependency rules here; "
+        "`f-codemap --write` preserves this block verbatim.)\n"
+        "<!-- MANUAL_NOTES_END -->"
+    )
+    out_file = repo / "docs" / "CODEMAP.md"
+    if out_file.exists():
+        m = MANUAL_RE.search(out_file.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            existing_manual = m.group(1)
+
+    lines: list[str] = [
+        f"# {name} — Architecture & Helper Map (CODEMAP)",
+        "",
+        "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.",
+        "> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).",
+        "",
+        "## 1. Manual Architecture Notes",
+        *existing_manual.splitlines(),
+        "",
+    ]
+
+    if entrypoints:
+        lines.append("## 2. Entrypoints")
+        for ep in entrypoints[:12]:
+            lines.append(f"- `{ep}`")
+        lines.append("")
+
+    if shared_helpers:
+        lines.append("## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)")
+        lines.append("| Module | Exported Symbols |")
+        lines.append("|---|---|")
+        for p, syms in shared_helpers[:18]:
+            lines.append(f"| `{p}` | `{', '.join(syms)}` |")
+        lines.append("")
+
+    lines.append("## 4. Module Index (Directory -> Representative Files & Symbols)")
+    lines.append("| Area | Files | Key Files & Symbols |")
+    lines.append("|---|---:|---|")
+
+    budget = max(5, max_lines - len(lines) - 1)
+    sorted_groups = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    for idx, (g, items) in enumerate(sorted_groups):
+        if idx >= budget - 1 and len(sorted_groups) > budget:
+            rest = len(sorted_groups) - idx
+            lines.append(f"| *(remaining {rest} smaller dirs)* | — | Inspect with `ls` / `rg` as needed |")
+            break
+        top_files = sorted(items, key=lambda x: (-len(x[1]), x[0]))[:4]
+        parts = []
+        for fpath, syms in top_files:
+            short = Path(fpath).name
+            if syms:
+                parts.append(f"`{short}` ({', '.join(syms[:4])})")
+            else:
+                parts.append(f"`{short}`")
+        lines.append(f"| `{g}` | {len(items)} | {'; '.join(parts)} |")
+
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="f-codemap",
+        description="Generate compact docs/CODEMAP.md (<=160 lines)",
+    )
+    ap.add_argument("repo", nargs="?", default=".", help="Repository path")
+    ap.add_argument("--write", action="store_true", help="Write directly to <repo>/docs/CODEMAP.md")
+    ap.add_argument("--max-lines", type=int, default=160)
+    args = ap.parse_args()
+
+    repo = Path(args.repo).resolve()
+    content = generate_codemap(repo, max_lines=args.max_lines)
+    line_count = len(content.splitlines())
+
+    if args.write:
+        dst = repo / "docs" / "CODEMAP.md"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
+        print(f"Wrote {dst} ({line_count} lines, {len(content.encode('utf-8'))} bytes)")
+    else:
+        sys.stdout.write(content)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

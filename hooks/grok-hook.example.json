@@ -1,0 +1,16 @@
+{
+  "_comment": "Merge this PreToolUse hook into ~/.grok/hooks.json (or project .grok/hooks.json).",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.local/bin/f-guard-safety.py --runtime grok"
+          }
+        ]
+      }
+    ]
+  }
+}

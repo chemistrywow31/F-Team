@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  F-Team macOS launchd Example: Daily Temp Artifact Cleanup (04:15 local time)
+  1. Replace every <HOME_DIR> below with the output of: echo "$HOME"
+  2. Copy to: ~/Library/LaunchAgents/io.f-team.tmp-clean.plist
+  3. Load via: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.f-team.tmp-clean.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.f-team.tmp-clean</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-lc</string>
+    <string>mkdir -p "&lt;HOME_DIR&gt;/.cache/f-team-tmp" "&lt;HOME_DIR&gt;/.cache/f-team-logs" &amp;&amp; find "&lt;HOME_DIR&gt;/.cache/f-team-tmp" -mindepth 1 -mtime +7 -delete</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>15</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>&lt;HOME_DIR&gt;/.cache/f-team-logs/tmp-clean.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>&lt;HOME_DIR&gt;/.cache/f-team-logs/tmp-clean.err.log</string>
+</dict>
+</plist>

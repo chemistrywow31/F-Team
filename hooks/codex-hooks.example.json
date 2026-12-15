@@ -1,0 +1,16 @@
+{
+  "_comment": "Merge this PreToolUse hook into ~/.codex/hooks.json (alongside hooks/codex-safety.example.rules).",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "shell|exec_command|read_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.local/bin/f-guard-safety.py --runtime codex"
+          }
+        ]
+      }
+    ]
+  }
+}

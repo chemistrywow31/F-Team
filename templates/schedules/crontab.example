@@ -1,0 +1,16 @@
+# F-Team Linux / macOS Crontab Example
+# Install with: crontab -e (adjust PATH and repo paths to match your machine)
+
+PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+# Auto-close tasks whose GitHub PR has already been merged (every 30 minutes)
+*/30 * * * * f-task-sync reconcile >> "$HOME/.cache/f-team-logs/reconcile.log" 2>&1
+
+# Archive abandoned stale backlog items older than 72 hours (daily at 03:30)
+30 3 * * * f-task-sync archive-stale --older-than-hours 72 >> "$HOME/.cache/f-team-logs/archive.log" 2>&1
+
+# Clean scratch artifacts older than 7 days (daily at 04:15)
+15 4 * * * find "$HOME/.cache/f-team-tmp" -mindepth 1 -mtime +7 -delete 2>/dev/null || true
+
+# Optional: dry-run squash-aware branch/worktree GC for a repo (weekly Sunday 05:00)
+# 0 5 * * 0 f-gc "$HOME/workspace/my-project" --all-merged --dry-run >> "$HOME/.cache/f-team-logs/gc.log" 2>&1
