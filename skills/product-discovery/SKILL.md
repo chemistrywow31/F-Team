@@ -1,0 +1,45 @@
+---
+name: product-discovery
+description: Lean Flow B market research and product planning for personal software projects (topic -> Decision-Before-Ask check -> competitor/pain-point scan -> 1-page opportunity brief -> MVP PR roadmap -> f-new-project bootstrap).
+---
+
+# Product Discovery (Lean Flow B)
+
+Token-budgeted zero-to-one discovery designed for solo builders and small teams (~$200/month single-account AI budget). Produces concrete engineering decisions rather than bloated slide decks.
+
+## Steps
+
+1. **Frame the Problem & Check Standing Policies (<=5 min)**
+   - Restate the topic as: Target User, Core Job-to-be-Done, and Hypothesis.
+   - Check standing stack/architecture preferences via `f-decide match --project "*" --topic "<stack or scope question>"` so you never re-ask settled preferences.
+   - Do NOT invent enterprise committees or sprawling requirements; optimize for shipping a focused, usable MVP quickly.
+
+2. **Focused Market & Feasibility Scan (3–5 competitors max)**
+   - Inspect 3–5 closest existing tools or workflows:
+     - What users love and where they hit friction (pricing, UX complexity, missing integrations).
+     - Where a focused niche product can win (the **MVP wedge**).
+     - Technical feasibility (APIs, auth, local-first vs. hosted, low/zero-cost infrastructure).
+
+3. **Write 1-Page `opportunity-brief.md` (<=100 lines)**
+   Save to `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project-slug>/opportunity-brief.md`:
+   - `Goal & Target User` (3 lines max)
+   - `Market Findings` (3–5 bullets with sources/links)
+   - `Differentiated MVP Wedge` (why this is worth building)
+   - `In-Scope (MVP)` (3–5 concrete user flows)
+   - `Explicitly Out-of-Scope (v2+)` (anti-over-engineering fence)
+   - `Recommended Stack & Complexity` (pick the simplest maintainable stack; note external dependencies/costs)
+   - `MVP Vertical PR Roadmap` (3–5 ordered slices: PR-1 walking skeleton + CI -> PR-2..N core flows -> ship)
+   - `Recommendation`: `GO | PIVOT | KILL` + top 2–3 open decisions formatted as plain-language 4-line Decision Cards.
+
+4. **Single Decision Gate -> Bootstrap -> 7-Stage Flow A**
+   - Present the 1-page brief for the Owner to approve scope once (`GO` / MVP boundary).
+   - Distill any durable architectural preferences into `f-decide put`.
+   - Once approved:
+     1. Bootstrap a Pattern B portable repo via `f-new-project <project-slug> --stack <python|node|go> [--gh-repo <owner>/<slug>]`.
+     2. Freeze the <=60-line active contract (`active/<project-slug>/mvp.md`).
+     3. Register the vertical PR slices via `f-task-sync add <project-slug> "<title>" --stage spec --complexity <C1|C2|C3>`.
+     4. Hand off to `<project-slug>-Lead` to run `spec -> dev -> test -> review -> deploy -> done` autonomously.
+
+## Red Lines
+- Never spin up heavy multi-agent presentation teams unless the Owner explicitly requests a formal deck.
+- Never write production code or incur paid cloud/API spend before the single GO/Scope gate is approved.

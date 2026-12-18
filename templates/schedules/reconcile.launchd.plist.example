@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  F-Team macOS launchd Example: Periodic Backlog Reconcile (every 30 minutes)
+  1. Replace every <HOME_DIR> below with the output of: echo "$HOME"
+  2. Copy to: ~/Library/LaunchAgents/io.f-team.reconcile.plist
+  3. Load via: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.f-team.reconcile.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.f-team.reconcile</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-lc</string>
+    <string>export PATH="&lt;HOME_DIR&gt;/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"; f-task-sync reconcile</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>StandardOutPath</key>
+  <string>&lt;HOME_DIR&gt;/.cache/f-team-logs/reconcile.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>&lt;HOME_DIR&gt;/.cache/f-team-logs/reconcile.err.log</string>
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>

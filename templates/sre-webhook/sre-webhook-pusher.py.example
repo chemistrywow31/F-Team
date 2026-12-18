@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""sre-webhook-pusher.py.example — Reference outbound HTTPS webhook pusher (F-Team).
+
+Generic, self-hosted, zero-dependency Python 3 stdlib pattern for waking a 0-token idle
+SRE agent on <DEPLOY_HOST> from a control host's durable SQLite mailbox:
+1. Reads ~/.config/f-team/webhook.env (refuses to run if file permissions are wider than 0600).
+2. Refuses to sign/send when WEBHOOK_ENABLED=1 and WEBHOOK_HMAC_SECRET is empty.
+3. Opens the durable mailbox DB strictly in read-only SQLite URI mode (`?mode=ro`) and
+   fails explicitly (non-zero) if the mailbox DB has not been initialized yet.
+4. Enforces Layer-1 confidential/secret redline blocking across ALL raw string fields and
+   recursively decoded `payload_json` values (preserving real newlines so `.env` lines
+   and tokens after `\n` cannot bypass filters).
+5. Deduplicates exact duplicates ONLY and batches ALL distinct events within
+   `SRE_COALESCE_SECONDS` into a single HMAC-SHA256 signed HTTPS delivery.
+
+Copy to ~/.local/bin/sre-webhook-pusher.py, chmod +x, initialize the mailbox via
+`sre-mailbox-enqueue.py.example --init-db` (or pair with `tracking-task`'s
+`tt-hub-webhook-pusher`), and trigger via launchd/cron or a hook.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import sqlite3
+import stat
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = os.path.expanduser("~")
+DEFAULT_ENV = Path(os.environ.get("FTEAM_WEBHOOK_ENV") or os.path.join(HOME, ".config", "f-team", "webhook.env"))
+
+# Built-in Layer-1 secret & redline detectors (constructed cleanly without literal secrets)
+SECRET_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private-key-header", re.compile("-----BEGIN " + r"[A-Z0-9 ]*" + "PRIVATE " + "KEY-----")),
+    ("github-pat", re.compile(r"\b(" + "ghp" + "_" + r"[A-Za-z0-9]{20,}|" + "github" + "_pat_" + r"[A-Za-z0-9_]{20,})\b")),
+    ("api-sk-key", re.compile(r"\b" + "sk" + r"-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b")),
+    ("aws-access-key", re.compile(r"\b" + "AK" + "IA" + r"[0-9A-Z]{16}\b")),
+    ("google-api-key", re.compile(r"\b" + "AI" + "za" + r"[0-9A-Za-z_-]{35}\b")),
+    ("slack-token", re.compile(r"\b" + "xo" + r"x[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("bearer-token", re.compile(r"\bBearer\s+[A-Za-z0-9._-]{20,}\b")),
+    (
+        "env-assignment",
+        re.compile(
+            r"(?i)(?:^|[\s;'\"(])(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY)[A-Z0-9_]*\s*=\s*\S+"
+        ),
+    ),
+)
+
+SECRET_KEY_NAME_RE = re.compile(
+    r"(?:secret|token|passw(?:or)?d|private[_-]?key|api[_-]?key|access[_-]?key|signing[_-]?key|credential)",
+    re.IGNORECASE,
+)
+
+
+def load_secure_env(env_path: Path) -> dict[str, str]:
+    """Load webhook.env and enforce chmod 0600 so secrets are never group/world readable."""
+    if not env_path.is_file():
+        raise FileNotFoundError(f"Missing webhook env file: {env_path}")
+    mode = stat.S_IMODE(env_path.stat().st_mode)
+    if mode & 0o077:
+        raise PermissionError(f"Refusing to read {env_path}: permissions {oct(mode)} too open (run chmod 0600)")
+    cfg: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip().strip("'\"").replace("${HOME}", HOME).replace("$HOME", HOME)
+        cfg[k.strip()] = v
+    return cfg
+
+
+def resolve_hmac_secret(cfg: dict[str, str]) -> str:
+    """Resolve HMAC secret from WEBHOOK_HMAC_SECRET (or legacy SRE_WEBHOOK_HMAC_SECRET)."""
+    return (cfg.get("WEBHOOK_HMAC_SECRET") or cfg.get("SRE_WEBHOOK_HMAC_SECRET") or "").strip()
+
+
+def is_webhook_enabled(cfg: dict[str, str]) -> bool:
+    raw = cfg.get("WEBHOOK_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def iter_raw_strings(obj: object):
+    """Yield raw strings recursively (including decoded JSON strings) without escaping newlines."""
+    if isinstance(obj, str):
+        yield obj
+        stripped = obj.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                decoded = json.loads(stripped)
+            except ValueError:
+                return
+            yield from iter_raw_strings(decoded)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str):
+                yield k
+            yield from iter_raw_strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from iter_raw_strings(item)
+
+
+def find_secret_kv_violation(obj: object) -> str | None:
+    """Detect JSON key-value secret fields such as {"DB_PASSWORD": "s3cr3t"} recursively."""
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                decoded = json.loads(stripped)
+            except ValueError:
+                return None
+            return find_secret_kv_violation(decoded)
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            has_secret_val = (isinstance(v, str) and bool(v.strip())) or (
+                isinstance(v, (int, float)) and not isinstance(v, bool)
+            )
+            if isinstance(k, str) and SECRET_KEY_NAME_RE.search(k) and has_secret_val:
+                return f"blocked secret key-value field: {k}"
+            nested = find_secret_kv_violation(v)
+            if nested:
+                return nested
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            nested = find_secret_kv_violation(item)
+            if nested:
+                return nested
+    return None
+
+
+def check_redline(event: dict, confidential_repos: set[str], extra_deny: list[str]) -> str | None:
+    """Layer-1 egress guard: scan raw string fields, JSON secret keys & decoded payload_json BEFORE network send."""
+    project = str(event.get("project") or "").strip().lower()
+    if project and project in confidential_repos:
+        return f"blocked confidential project: {project}"
+
+    kv_violation = find_secret_kv_violation(event)
+    if kv_violation:
+        return kv_violation
+
+    for text in iter_raw_strings(event):
+        for label, pat in SECRET_REGEXES:
+            if pat.search(text):
+                return f"blocked secret pattern: {label}"
+        lower_text = text.lower()
+        for term in extra_deny:
+            if term and term in lower_text:
+                return f"blocked redline term: {term}"
+    return None
+
+
+def read_pending_mailbox_ro(db_path: Path, last_id: int) -> list[dict]:
+    """Read new SRE wakeup events in strict read-only URI mode; error explicitly if DB missing."""
+    if not db_path.is_file():
+        raise FileNotFoundError(
+            f"Mailbox DB not found: {db_path} "
+            "(initialize via sre-mailbox-enqueue.py.example --init-db or pair with tracking-task)"
+        )
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(mailbox)").fetchall()}
+        select_task_id = "task_id" if "task_id" in cols else "'' AS task_id"
+        rows = conn.execute(
+            f"""
+            SELECT id, project, kind, target_role, {select_task_id}, subject, payload_json, created_at
+            FROM mailbox
+            WHERE id > ? AND target_role = 'sre'
+            ORDER BY id ASC
+            LIMIT 100
+            """,
+            (last_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def coalesce_and_dedup(events: list[dict], seen_hashes: set[str]) -> list[dict]:
+    """Drop ONLY exact duplicates; preserve ALL distinct events in arrival order as one batch."""
+    batch: list[dict] = []
+    for ev in events:
+        digest = hashlib.sha256(
+            f"{ev.get('project')}|{ev.get('kind')}|{ev.get('task_id', '')}|{ev.get('subject')}|{ev.get('payload_json')}".encode()
+        ).hexdigest()[:16]
+        if digest in seen_hashes:
+            continue
+        seen_hashes.add(digest)
+        batch.append({**ev, "dedup_hash": digest})
+    return batch
+
+
+def send_signed_webhook(url: str, secret: str, batch: list[dict], dry_run: bool = False) -> None:
+    if not url.startswith("https://"):
+        raise ValueError(f"Refusing non-HTTPS webhook URL: {url}")
+    if not secret.strip():
+        raise ValueError("Refusing to sign webhook with empty WEBHOOK_HMAC_SECRET")
+
+    ts = str(int(time.time()))
+    body = json.dumps({"ts": int(ts), "events": batch}, ensure_ascii=False).encode()
+    sig = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+
+    if dry_run:
+        print(json.dumps({"dry_run": True, "url": url, "count": len(batch), "signature_prefix": sig[:12]}))
+        return
+
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Factory-Timestamp": ts,
+            "X-Factory-Signature": f"sha256={sig}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        if resp.status >= 300:
+            raise RuntimeError(f"Webhook returned HTTP {resp.status}")
+
+
+def main() -> int:
+    dry_run = "--dry-run" in sys.argv[1:]
+    cfg = load_secure_env(DEFAULT_ENV)
+    enabled = is_webhook_enabled(cfg)
+    url = cfg.get("SRE_WEBHOOK_URL", "").strip()
+    secret = resolve_hmac_secret(cfg)
+
+    if enabled and not secret:
+        print("ERROR: WEBHOOK_ENABLED=1 requires a non-empty WEBHOOK_HMAC_SECRET in webhook.env", file=sys.stderr)
+        return 2
+    if not enabled and not dry_run:
+        print(json.dumps({"ok": True, "disabled": True, "sent": 0, "blocked_redline": 0}))
+        return 0
+
+    db_path = Path(cfg.get("SRE_MAILBOX_DB", os.path.join(HOME, ".local", "share", "f-team", "mailbox.sqlite3")))
+    state_path = Path(cfg.get("SRE_PUSHER_STATE", os.path.join(HOME, ".local", "share", "f-team", "sre-pusher-state.json")))
+    coalesce_s = int(cfg.get("SRE_COALESCE_SECONDS", "15"))
+    confidential = {x.strip().lower() for x in cfg.get("SRE_CONFIDENTIAL_REPOS", "").split(",") if x.strip()}
+    extra_deny = [x.strip().lower() for x in cfg.get("SRE_REDLINE_DENY_PATTERNS", "").split(",") if x.strip()]
+
+    state = {"last_id": 0, "recent_hashes": []}
+    if state_path.is_file():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+
+    try:
+        events = read_pending_mailbox_ro(db_path, int(state.get("last_id", 0)))
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if not events:
+        print(json.dumps({"ok": True, "sent": 0, "blocked_redline": 0}))
+        return 0
+
+    if coalesce_s > 0 and not dry_run:
+        time.sleep(min(coalesce_s, 60))
+        events = read_pending_mailbox_ro(db_path, int(state.get("last_id", 0)))
+
+    safe_events: list[dict] = []
+    blocked_count = 0
+    for ev in events:
+        violation = check_redline(ev, confidential, extra_deny)
+        if violation:
+            blocked_count += 1
+            print(f"[REDLINE BLOCK] event_id={ev.get('id')} reason={violation}", file=sys.stderr)
+            continue
+        safe_events.append(ev)
+
+    seen_hashes = set(state.get("recent_hashes", [])[-200:])
+    batch = coalesce_and_dedup(safe_events, seen_hashes)
+    if batch:
+        if dry_run and not enabled and not secret:
+            print(json.dumps({"dry_run": True, "disabled": True, "url": url, "count": len(batch)}))
+        else:
+            send_signed_webhook(url, secret, batch, dry_run=dry_run)
+
+    if not dry_run:
+        state["last_id"] = max(int(ev["id"]) for ev in events)
+        state["recent_hashes"] = list(seen_hashes)[-200:]
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, state_path)
+
+    print(json.dumps({"ok": True, "sent": len(batch), "blocked_redline": blocked_count}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

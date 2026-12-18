@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# f-verify-merge — Deterministic offline git first-parent merge & clean-tree verifier.
+#
+# Prevents LLMs from hallucinating "merged" by proving <sha> is in <ref>'s ancestry
+# (and whether it is on first-parent history, as with squash merges) and checking
+# working tree cleanliness. Zero tokens; usable by any runner.
+set -euo pipefail
+
+usage() {
+  echo "Usage: f-verify-merge <repo> <sha> [--ref origin/main] [--no-fetch] [--require-clean]" >&2
+  exit 2
+}
+
+[ $# -ge 2 ] || usage
+REPO="$1"; shift
+SHA="$1"; shift
+REF="origin/main"
+NO_FETCH=0
+REQUIRE_CLEAN=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ref)
+      [ $# -ge 2 ] || usage
+      REF="$2"; shift 2
+      ;;
+    --no-fetch) NO_FETCH=1; shift ;;
+    --require-clean) REQUIRE_CLEAN=1; shift ;;
+    -h|--help) usage ;;
+    *) usage ;;
+  esac
+done
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/ }"
+  printf '%s' "$s"
+}
+
+if [ "$NO_FETCH" = "0" ] && [[ "$REF" == origin/* ]]; then
+  BRANCH="${REF#origin/}"
+  git -C "$REPO" fetch origin "$BRANCH" --quiet 2>/dev/null || true
+fi
+
+if ! FULL_SHA="$(git -C "$REPO" rev-parse --verify "${SHA}^{commit}" 2>/dev/null)"; then
+  printf '{"ok":false,"error":"unknown commit: %s"}\n' "$(json_escape "$SHA")"
+  exit 2
+fi
+
+if ! REF_SHA="$(git -C "$REPO" rev-parse --verify "${REF}^{commit}" 2>/dev/null)"; then
+  printf '{"ok":false,"error":"unknown ref: %s"}\n' "$(json_escape "$REF")"
+  exit 2
+fi
+
+CLEAN_TREE="true"
+if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null || true)" ]; then
+  CLEAN_TREE="false"
+fi
+
+if ! git -C "$REPO" merge-base --is-ancestor "$FULL_SHA" "$REF_SHA" 2>/dev/null; then
+  printf '{"ok":false,"verified":false,"on_first_parent":false,"clean_tree":%s,"sha":"%s","ref":"%s","ref_sha":"%s"}\n' \
+    "$CLEAN_TREE" "$FULL_SHA" "$(json_escape "$REF")" "$REF_SHA"
+  exit 1
+fi
+
+ON_FP="false"
+if git -C "$REPO" rev-list --first-parent --max-count=500 "$REF_SHA" 2>/dev/null | grep -qx "$FULL_SHA"; then
+  ON_FP="true"
+fi
+
+if [ "$REQUIRE_CLEAN" = "1" ] && [ "$CLEAN_TREE" = "false" ]; then
+  printf '{"ok":false,"verified":true,"on_first_parent":%s,"clean_tree":false,"error":"working tree is dirty","sha":"%s","ref":"%s","ref_sha":"%s"}\n' \
+    "$ON_FP" "$FULL_SHA" "$(json_escape "$REF")" "$REF_SHA"
+  exit 1
+fi
+
+printf '{"ok":true,"verified":true,"on_first_parent":%s,"clean_tree":%s,"sha":"%s","ref":"%s","ref_sha":"%s"}\n' \
+  "$ON_FP" "$CLEAN_TREE" "$FULL_SHA" "$(json_escape "$REF")" "$REF_SHA"
+exit 0

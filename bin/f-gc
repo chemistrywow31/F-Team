@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""f-gc — Squash-merge-aware safe post-merge worktree, branch & ref garbage collector.
+
+Safety invariants (NEVER violated):
+1. NEVER runs `git worktree prune`, `git gc --prune`, or `git reflog expire`.
+2. NEVER touches the primary checkout, active orchestrator workers (optional `orca`),
+   open PR branches, or any worktree with uncommitted/untracked changes.
+3. Supports `--pr <N>` (immediate single-PR post-merge cleanup) AND `--all-merged`
+   (batch cleanup of already-merged branches, clean stale detached worktrees, and orphan refs).
+4. Supports `--dry-run` for safe previews.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+
+def run(cmd: list[str], *, cwd: str | None = None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def get_live_orca_worktrees() -> set[str]:
+    """Optionally query `orca worktree ps` to protect active workers when Orca is installed."""
+    orca_bin = os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca")
+    protected: set[str] = set()
+    if not orca_bin:
+        return protected
+    p = run([orca_bin, "worktree", "ps", "--since", "2h"], timeout=15)
+    if p.returncode != 0:
+        return protected
+    for blk in p.stdout.split("\n\n"):
+        m = re.search(r"--worktree\s+\S+::(/[^\s]+)", blk)
+        if not m:
+            continue
+        wt_path = os.path.normpath(m.group(1))
+        if " working," in blk or re.search(r"active\s+(\d+m|0m)\s+ago", blk):
+            protected.add(wt_path)
+    return protected
+
+
+def list_worktrees(repo: str) -> list[dict]:
+    p = run(["git", "-C", repo, "worktree", "list", "--porcelain"])
+    if p.returncode != 0:
+        return []
+    entries: list[dict] = []
+    cur: dict = {}
+    for line in p.stdout.splitlines():
+        if not line.strip():
+            if cur:
+                entries.append(cur)
+                cur = {}
+            continue
+        if line.startswith("worktree "):
+            cur["path"] = os.path.normpath(line[len("worktree ") :].strip())
+        elif line.startswith("HEAD "):
+            cur["head"] = line[len("HEAD ") :].strip()
+        elif line.startswith("branch "):
+            ref = line[len("branch ") :].strip()
+            cur["branch"] = ref.replace("refs/heads/", "", 1)
+        elif line == "detached":
+            cur["detached"] = True
+        elif line.startswith("prunable"):
+            cur["prunable"] = True
+    if cur:
+        entries.append(cur)
+    return entries
+
+
+def is_worktree_clean(wt_path: str) -> bool:
+    if not Path(wt_path).exists():
+        return False
+    p = run(["git", "-C", wt_path, "status", "--porcelain"])
+    return p.returncode == 0 and p.stdout.strip() == ""
+
+
+def get_gh_repo(repo: str) -> str | None:
+    p = run(["git", "-C", repo, "remote", "get-url", "origin"])
+    if p.returncode != 0:
+        return None
+    url = p.stdout.strip()
+    m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$", url)
+    return m.group(1) if m else None
+
+
+def get_merged_pr_branches(gh_repo: str | None, pr_num: int | None = None) -> tuple[set[str], set[str]]:
+    """Return (merged_head_branches, closed_head_branches) via gh CLI if available."""
+    if not gh_repo or not shutil.which("gh"):
+        return set(), set()
+    if pr_num is not None:
+        p = run(["gh", "pr", "view", str(pr_num), "-R", gh_repo, "--json", "state,headRefName"])
+        if p.returncode != 0 or not p.stdout.strip():
+            return set(), set()
+        d = json.loads(p.stdout)
+        st = d.get("state", "")
+        br = d.get("headRefName", "")
+        if st == "MERGED" and br:
+            return {br}, set()
+        if st == "CLOSED" and br:
+            return set(), {br}
+        return set(), set()
+
+    merged: set[str] = set()
+    closed: set[str] = set()
+    for state, target in (("merged", merged), ("closed", closed)):
+        p = run(
+            ["gh", "pr", "list", "-R", gh_repo, "--state", state, "--limit", "1000", "--json", "headRefName"],
+            timeout=45,
+        )
+        if p.returncode == 0 and p.stdout.strip():
+            for item in json.loads(p.stdout):
+                br = item.get("headRefName")
+                if br and br not in ("main", "master"):
+                    target.add(br)
+    return merged, closed
+
+
+def get_open_pr_branches(gh_repo: str | None) -> set[str]:
+    if not gh_repo or not shutil.which("gh"):
+        return set()
+    p = run(
+        ["gh", "pr", "list", "-R", gh_repo, "--state", "open", "--limit", "200", "--json", "headRefName"],
+        timeout=30,
+    )
+    if p.returncode != 0 or not p.stdout.strip():
+        return set()
+    return {item["headRefName"] for item in json.loads(p.stdout) if item.get("headRefName")}
+
+
+def detect_base_ref(repo: str) -> str | None:
+    for candidate in ("origin/main", "origin/master", "main", "master"):
+        p = run(["git", "-C", repo, "rev-parse", "--verify", f"{candidate}^{{commit}}"])
+        if p.returncode == 0:
+            return candidate
+    return None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="f-gc",
+        description="Safe squash-aware post-merge GC (never runs git worktree prune or gc --prune)",
+    )
+    ap.add_argument("repo", help="Path to primary git repository")
+    ap.add_argument("--pr", type=int, help="Clean up a specific merged PR number")
+    ap.add_argument(
+        "--all-merged",
+        action="store_true",
+        help="Batch clean merged branches, stale clean detached worktrees, and optional orphan refs",
+    )
+    ap.add_argument("--delete-remote", action="store_true", help="Also delete merged origin/<branch> refs")
+    ap.add_argument(
+        "--clean-detached-hours",
+        type=float,
+        default=6.0,
+        help="Remove clean detached worktrees older than N hours with --all-merged (default: 6)",
+    )
+    ap.add_argument(
+        "--clean-orphan-refs",
+        action="store_true",
+        help="Delete non-origin remote tracking refs (e.g. review/*, rv/*)",
+    )
+    ap.add_argument("--dry-run", action="store_true", help="Preview actions without modifying anything")
+    args = ap.parse_args()
+
+    if not args.pr and not args.all_merged:
+        ap.error("Specify --pr <N> or --all-merged")
+
+    repo = os.path.normpath(os.path.realpath(args.repo))
+    gh_repo = get_gh_repo(repo)
+    live_protected = get_live_orca_worktrees()
+    live_protected.add(repo)
+
+    merged_prs, closed_prs = get_merged_pr_branches(gh_repo, args.pr)
+    open_prs = get_open_pr_branches(gh_repo)
+    target_branches = (merged_prs | closed_prs) - open_prs - {"main", "master"}
+
+    if args.all_merged:
+        base_ref = detect_base_ref(repo)
+        if base_ref:
+            pm = run(["git", "-C", repo, "branch", "--merged", base_ref, "--format=%(refname:short)"])
+            if pm.returncode == 0:
+                for b in pm.stdout.splitlines():
+                    b = b.strip()
+                    if b and b not in ("main", "master") and b not in open_prs:
+                        target_branches.add(b)
+
+    worktrees = list_worktrees(repo)
+    removed_wt: list[str] = []
+    skipped_wt: list[str] = []
+    removed_local_br: list[str] = []
+    removed_remote_br: list[str] = []
+    removed_orphan_refs: list[str] = []
+    now = time.time()
+
+    # 1. Remove safe secondary worktrees first so their branches unlock for deletion
+    for wt in worktrees:
+        wt_path = os.path.normpath(os.path.realpath(wt.get("path", ""))) if wt.get("path") else ""
+        if not wt_path or wt_path == repo:
+            continue
+        if wt_path in live_protected:
+            skipped_wt.append(f"live:{wt_path}")
+            continue
+        if wt.get("prunable") or not Path(wt_path).exists():
+            skipped_wt.append(f"missing_skip_prune:{wt_path}")
+            continue
+
+        br = wt.get("branch")
+        should_remove = False
+        if br and br in target_branches:
+            should_remove = True
+        elif args.all_merged and wt.get("detached"):
+            try:
+                age_h = (now - os.path.getmtime(wt_path)) / 3600.0
+                if age_h >= args.clean_detached_hours:
+                    should_remove = True
+            except OSError:
+                pass
+
+        if not should_remove:
+            continue
+
+        if not is_worktree_clean(wt_path):
+            skipped_wt.append(f"dirty:{wt_path}")
+            continue
+
+        if args.dry_run:
+            removed_wt.append(wt_path)
+        else:
+            r = run(["git", "-C", repo, "worktree", "remove", wt_path])
+            if r.returncode == 0:
+                removed_wt.append(wt_path)
+            else:
+                skipped_wt.append(f"err:{wt_path}:{r.stderr.strip()[:80]}")
+
+    active_wt_branches = {wt.get("branch") for wt in list_worktrees(repo) if wt.get("branch")}
+
+    # 2. Delete local target branches that are not checked out anywhere
+    pl = run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"])
+    local_branches = set(pl.stdout.splitlines()) if pl.returncode == 0 else set()
+    for br in sorted(target_branches & local_branches):
+        if br in active_wt_branches and not args.dry_run:
+            continue
+        if args.dry_run:
+            removed_local_br.append(br)
+        else:
+            r = run(["git", "-C", repo, "branch", "-D", br])
+            if r.returncode == 0:
+                removed_local_br.append(br)
+
+    # 3. Optionally delete confirmed merged/closed remote branches on origin
+    if args.delete_remote and gh_repo:
+        if not args.dry_run:
+            run(["git", "-C", repo, "fetch", "--prune", "origin", "--quiet"], timeout=30)
+        pr_rem = run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"])
+        remote_branches = (
+            {
+                line[len("origin/") :]
+                for line in pr_rem.stdout.splitlines()
+                if line.startswith("origin/") and line != "origin/HEAD"
+            }
+            if pr_rem.returncode == 0
+            else set()
+        )
+        rem_targets = sorted(((merged_prs | closed_prs) - open_prs - {"main", "master"}) & remote_branches)
+        if args.dry_run:
+            removed_remote_br.extend(rem_targets)
+        else:
+            for i in range(0, len(rem_targets), 40):
+                chunk = rem_targets[i : i + 40]
+                r = run(["git", "-C", repo, "push", "origin", "--delete", *chunk], timeout=60)
+                if r.returncode == 0:
+                    removed_remote_br.extend(chunk)
+                else:
+                    for b in chunk:
+                        r1 = run(["git", "-C", repo, "push", "origin", "--delete", b], timeout=20)
+                        if r1.returncode == 0:
+                            removed_remote_br.append(b)
+                        else:
+                            run(["git", "-C", repo, "update-ref", "-d", f"refs/remotes/origin/{b}"])
+
+    # 4. Optionally clean orphan non-origin remote tracking refs
+    if args.clean_orphan_refs:
+        po = run(["git", "-C", repo, "for-each-ref", "--format=%(refname)", "refs/remotes"])
+        for ref in po.stdout.splitlines():
+            if ref.startswith("refs/remotes/origin/"):
+                continue
+            if args.dry_run:
+                removed_orphan_refs.append(ref)
+            else:
+                r = run(["git", "-C", repo, "update-ref", "-d", ref])
+                if r.returncode == 0:
+                    removed_orphan_refs.append(ref)
+
+    report = {
+        "ok": True,
+        "dry_run": args.dry_run,
+        "repo": repo,
+        "gh_repo": gh_repo,
+        "live_protected_count": len(live_protected),
+        "worktrees_removed": len(removed_wt),
+        "worktrees_skipped": len(skipped_wt),
+        "local_branches_removed": len(removed_local_br),
+        "remote_branches_removed": len(removed_remote_br),
+        "orphan_refs_removed": len(removed_orphan_refs),
+        "sample_worktrees_removed": removed_wt[:10],
+        "sample_skipped": skipped_wt[:10],
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

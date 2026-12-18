@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# f-check — Unified pre-PR L2 lint/typecheck wrapper for any repository or worktree.
+# Auto-detects Go, Python, Node/Frontend, and Shell scripts so every runner executes
+# the same zero-guesswork quality gate before opening a PR.
+set -euo pipefail
+
+export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
+
+TARGET="${1:-.}"
+cd "$TARGET"
+echo "=== f-check: $(pwd) ==="
+
+ran=0
+
+# 1. Go stack
+if [ -f go.mod ] && command -v go >/dev/null 2>&1; then
+  echo "[L2/Go] go vet ./... && go build ./..."
+  go vet ./...
+  go build ./...
+  ran=1
+fi
+
+# 2. Python stack
+has_py=0
+if [ -f pyproject.toml ] || [ -f ruff.toml ] || [ -f .ruff.toml ] || [ -f requirements.txt ]; then
+  has_py=1
+elif find . -maxdepth 3 -name '*.py' -not -path '*/.git/*' -not -path '*/.venv/*' -not -path '*/node_modules/*' | head -n 1 | grep -q .; then
+  has_py=1
+fi
+
+if [ "$has_py" = "1" ]; then
+  RUFF_BIN=""
+  RUFF_PREFIX=()
+  if command -v ruff >/dev/null 2>&1; then
+    RUFF_BIN="ruff"
+    RUFF_PREFIX=("ruff")
+  elif command -v uvx >/dev/null 2>&1; then
+    RUFF_BIN="uvx ruff"
+    RUFF_PREFIX=("uvx" "ruff")
+  fi
+
+  if [ -n "$RUFF_BIN" ]; then
+    echo "[L2/Python] ${RUFF_BIN} check ."
+    if [ -f ruff.toml ] || [ -f .ruff.toml ] || grep -q '\[tool\.ruff' pyproject.toml 2>/dev/null; then
+      "${RUFF_PREFIX[@]}" check .
+    else
+      "${RUFF_PREFIX[@]}" check --select E4,E7,E9,F .
+    fi
+    ran=1
+  elif command -v python3 >/dev/null 2>&1; then
+    echo "[L2/Python] python3 -m compileall -q ."
+    python3 -m compileall -q .
+    ran=1
+  fi
+fi
+
+# 3. Node / Frontend / Admin / Web subprojects
+for dir in . frontend admin web; do
+  if [ -f "$dir/package.json" ] && [ -d "$dir/node_modules" ] && command -v npm >/dev/null 2>&1; then
+    echo "[L2/Node] Checking $dir"
+    (
+      cd "$dir"
+      npm run typecheck --if-present
+      npm run lint --if-present
+    )
+    ran=1
+  fi
+done
+
+# 4. Shell scripts (*.sh at top level or scripts/)
+sh_files=()
+while IFS= read -r sf; do
+  [ -n "$sf" ] && sh_files+=("$sf")
+done < <(find . -maxdepth 2 -name '*.sh' -not -path '*/.git/*' -not -path '*/node_modules/*' 2>/dev/null | sort)
+
+if [ "${#sh_files[@]}" -gt 0 ]; then
+  echo "[L2/Shell] bash -n (${#sh_files[@]} script(s))"
+  bash -n "${sh_files[@]}"
+  ran=1
+fi
+
+if [ "$ran" = "0" ]; then
+  echo "INFO: no standard Go/Python/Node/Shell stack detected; skipping."
+fi
+echo "=== f-check PASS ==="

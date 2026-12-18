@@ -1,0 +1,17 @@
+{
+  "_comment": "Merge this hook group into ~/.gemini/config/hooks.json (do not overwrite existing hook groups).",
+  "f-team-safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.local/bin/f-guard-safety.py --runtime agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

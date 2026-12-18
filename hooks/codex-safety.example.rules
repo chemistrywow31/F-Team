@@ -1,0 +1,165 @@
+# F-Team Open-Source Codex ExecPolicy Safety Rules
+# Copy or merge into ~/.codex/rules/f-team-safety.rules (or repo .codex/rules/).
+# Declarative command guardrails aligned with AGENTS.md red lines.
+
+prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "Remote publication and history updates require explicit confirmation.",
+    match = [
+        "git push origin feature",
+        "git push --force origin main",
+        "git push --force-with-lease origin feature",
+    ],
+    not_match = [
+        "git status --short",
+        "git log -1 --oneline",
+    ],
+)
+
+prefix_rule(
+    pattern = ["git", "reset", "--hard"],
+    decision = "prompt",
+    justification = "A hard reset can discard uncommitted work and requires confirmation.",
+    match = [
+        "git reset --hard",
+        "git reset --hard HEAD~1",
+    ],
+    not_match = [
+        "git reset --soft HEAD~1",
+        "git status --short",
+    ],
+)
+
+prefix_rule(
+    pattern = ["git", "clean"],
+    decision = "prompt",
+    justification = "Git clean deletes untracked files and requires confirmation.",
+    match = [
+        "git clean -fd",
+        "git clean -fdx",
+    ],
+    not_match = [
+        "git status --short",
+        "git diff --stat",
+    ],
+)
+
+prefix_rule(
+    pattern = ["git", "branch", ["-D", "--force"]],
+    decision = "prompt",
+    justification = "Forced branch deletion or overwrite requires confirmation.",
+    match = [
+        "git branch -D feature",
+        "git branch --force feature",
+    ],
+    not_match = [
+        "git branch --list",
+        "git branch -d feature",
+    ],
+)
+
+prefix_rule(
+    pattern = ["git", "rebase"],
+    decision = "prompt",
+    justification = "Rebasing rewrites commit history and requires confirmation.",
+    match = [
+        "git rebase main",
+        "git rebase -i HEAD~2",
+    ],
+    not_match = [
+        "git merge main",
+        "git status --short",
+    ],
+)
+
+prefix_rule(
+    pattern = ["git", "worktree", "prune"],
+    decision = "prompt",
+    justification = "Pruning shared .git worktree metadata can corrupt active parallel worktrees (use f-gc instead).",
+    match = [
+        "git worktree prune",
+        "git worktree prune --expire now",
+    ],
+    not_match = [
+        "git worktree list",
+        "git worktree remove ../wt",
+    ],
+)
+
+prefix_rule(
+    pattern = ["git", "gc", ["--prune", "--prune=now", "--prune=all"]],
+    decision = "prompt",
+    justification = "Pruning Git objects can corrupt active parallel worktrees sharing .git.",
+    match = [
+        "git gc --prune",
+        "git gc --prune=now",
+        "git gc --prune=all",
+    ],
+    not_match = [
+        "git gc",
+        "git gc --auto",
+    ],
+)
+
+prefix_rule(
+    pattern = [
+        ["cat", "head", "tail", "less", "more", "bat", "source", "."],
+        [".env", "./.env", ".env.local", "./.env.local", ".env.production", ".env.prod", ".env.staging"],
+    ],
+    decision = "prompt",
+    justification = "Direct reads of .env files risk exposing secrets; inspect .env.example instead.",
+    match = [
+        "cat .env",
+        "head .env.local",
+        "tail .env.production",
+        "source .env",
+    ],
+    not_match = [
+        "cat .env.example",
+        "cat .env.sample",
+        "cat README.md",
+    ],
+)
+
+prefix_rule(
+    pattern = ["rm", ["-r", "-R", "--recursive", "-rf", "-fr"]],
+    decision = "prompt",
+    justification = "Recursive filesystem deletion requires confirmation of the exact target.",
+    match = [
+        "rm -r build",
+        "rm -rf build",
+    ],
+    not_match = [
+        "rm disposable.txt",
+        "rmdir empty-dir",
+    ],
+)
+
+prefix_rule(
+    pattern = [["kubectl", "oc"], ["apply", "create", "delete", "edit", "patch", "replace", "scale", "set"]],
+    decision = "prompt",
+    justification = "Cluster mutation requires explicit human approval.",
+    match = [
+        "kubectl apply -f deploy/prod.yaml",
+        "kubectl delete deployment api",
+    ],
+    not_match = [
+        "kubectl get pods",
+        "oc describe deployment api",
+    ],
+)
+
+prefix_rule(
+    pattern = ["terraform", ["apply", "destroy", "import"]],
+    decision = "prompt",
+    justification = "Terraform state or infrastructure mutation requires explicit human approval.",
+    match = [
+        "terraform apply plan.tfplan",
+        "terraform destroy",
+    ],
+    not_match = [
+        "terraform plan",
+        "terraform validate",
+    ],
+)

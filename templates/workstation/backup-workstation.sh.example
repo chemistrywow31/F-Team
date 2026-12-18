@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# backup-workstation.sh.example — Zero-Secret Private Workstation Backup (F-Team).
+#
+# Pattern:
+#   1. Explicit WHITELIST of non-secret configs, bot SOULs, SSOT docs, and hook templates.
+#   2. Deterministic SECRET DENYLIST rejecting .env, webhook.env, *.pem, *.key, auth/tokens, DBs.
+#   3. Mandatory `gitleaks` scan gate BEFORE any git commit or push to your private backup repo.
+#
+# Copy to ~/.local/bin/backup-workstation.sh, point BACKUP_REPO to your PRIVATE git repo,
+# and run with `--dry-run` first.
+set -euo pipefail
+
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then
+  DRY_RUN=1
+fi
+
+BACKUP_REPO="${FTEAM_BACKUP_REPO:-${HOME}/factory-private-backup}"
+STAGING="${BACKUP_REPO}/snapshot"
+
+# 1. Explicit non-secret WHITELIST (relative to $HOME)
+WHITELIST=(
+  ".config/f-team/LOCAL-FACTORY-POINTER.md"
+  ".orca/bots"
+  ".claude/settings.json"
+  ".gemini/config/hooks.json"
+  ".codex/hooks.json"
+  ".codex/rules/f-team-safety.rules"
+  ".grok/hooks.json"
+  ".grok/config.toml"
+)
+
+# 2. Deterministic SECRET DENYLIST (checked on every candidate file path)
+is_denied_secret() {
+  local p="$1"
+  local lower base
+  lower="$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
+  base="$(basename "$lower")"
+  case "$base" in
+    *.example|*.sample|*.template) return 1 ;;
+    .env|.env.*|webhook.env|config.env|credentials.json|auth.json|id_rsa|id_ed25519) return 0 ;;
+    *.pem|*.key|*.p12|*.pfx|*.sqlite3|*.sqlite3-*|*.db|*.log) return 0 ;;
+  esac
+  case "/${lower}/" in
+    */secrets/*|*/.ssh/*|*/tokens/*|*/sessions/*) return 0 ;;
+  esac
+  return 1
+}
+
+echo "=== Zero-Secret Workstation Backup (mode: $([ "$DRY_RUN" = "1" ] && echo "dry-run" || echo "apply")) ==="
+echo "Target private repo: ${BACKUP_REPO}"
+
+if [ "$DRY_RUN" = "0" ]; then
+  mkdir -p "$STAGING"
+fi
+
+copied=0
+skipped_denied=0
+
+for rel in "${WHITELIST[@]}"; do
+  src="${HOME}/${rel}"
+  [ -e "$src" ] || continue
+
+  if [ -f "$src" ]; then
+    if is_denied_secret "$src"; then
+      echo "  [DENY-SECRET] ${rel}"
+      skipped_denied=$((skipped_denied + 1))
+      continue
+    fi
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  [dry-run] copy ${rel}"
+    else
+      mkdir -p "$(dirname "${STAGING}/${rel}")"
+      cp "$src" "${STAGING}/${rel}"
+      echo "  [copied] ${rel}"
+    fi
+    copied=$((copied + 1))
+  elif [ -d "$src" ]; then
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      sub="${f#"${HOME}/"}"
+      if is_denied_secret "$f"; then
+        echo "  [DENY-SECRET] ${sub}"
+        skipped_denied=$((skipped_denied + 1))
+        continue
+      fi
+      if [ "$DRY_RUN" = "1" ]; then
+        echo "  [dry-run] copy ${sub}"
+      else
+        mkdir -p "$(dirname "${STAGING}/${sub}")"
+        cp "$f" "${STAGING}/${sub}"
+      fi
+      copied=$((copied + 1))
+    done < <(find "$src" -type f | sort)
+  fi
+done
+
+echo "Copied: ${copied} file(s); Denied by secret filter: ${skipped_denied}"
+
+# 3. Mandatory gitleaks gate before committing to private backup repo
+if [ "$DRY_RUN" = "1" ]; then
+  echo "[dry-run] would run: gitleaks detect --no-git --source \"${STAGING}\" --redact"
+  exit 0
+fi
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "ERROR: gitleaks is required before committing workstation backups (install gitleaks first)." >&2
+  exit 1
+fi
+
+echo "Running mandatory gitleaks gate on snapshot..."
+gitleaks detect --no-git --source "$STAGING" --redact
+echo "gitleaks PASS (0 findings). Safe to review 'git -C ${BACKUP_REPO} diff' and commit privately."

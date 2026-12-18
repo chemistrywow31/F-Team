@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# f-new-project — One-command Flow B project bootstrapper (F-Team Software Factory).
+# Creates a git repo with pre-commit symlink, AGENTS.md SSOT, @AGENTS.md CLAUDE.md,
+# starter GitHub Actions CI, docs/CODEMAP.md, active scope contract, and optional
+# GitHub delete-branch-on-merge configuration.
+set -euo pipefail
+
+usage() {
+  echo "Usage: f-new-project <project-name> [--root DIR] [--stack python|node|go] [--gh-repo owner/repo]" >&2
+  exit 2
+}
+
+# Load user config defaults without overriding explicit environment variables
+load_config_defaults() {
+  local cfg="${FTEAM_CONFIG:-${XDG_CONFIG_HOME:-${HOME}/.config}/f-team/config.env}"
+  [ -f "$cfg" ] || return 0
+  while IFS='=' read -r k v; do
+    k="$(printf '%s' "$k" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$k" in
+      ""|\#*) continue ;;
+      FTEAM_*)
+        if [ -z "${!k+x}" ]; then
+          v="$(printf '%s' "$v" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          v="${v#\"}"; v="${v%\"}"
+          v="${v#\'}"; v="${v%\'}"
+          v="${v//\$HOME/$HOME}"
+          v="${v//\$\{HOME\}/$HOME}"
+          export "$k=$v"
+        fi
+        ;;
+    esac
+  done < "$cfg"
+}
+
+resolve_self_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+load_config_defaults
+
+[ $# -ge 1 ] || usage
+NAME="$1"; shift
+
+if ! printf '%s' "$NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+  echo "ERROR: invalid project name '$NAME' (allowed: letters, digits, ., _, -)" >&2
+  exit 2
+fi
+
+ROOT="${FTEAM_WORKSPACE_ROOT:-${HOME}/workspace}"
+STACK="python"
+GH_REPO=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root)
+      [ $# -ge 2 ] || usage
+      ROOT="$2"; shift 2
+      ;;
+    --stack)
+      [ $# -ge 2 ] || usage
+      STACK="$2"; shift 2
+      ;;
+    --gh-repo)
+      [ $# -ge 2 ] || usage
+      GH_REPO="$2"; shift 2
+      ;;
+    -h|--help) usage ;;
+    *) usage ;;
+  esac
+done
+
+case "$STACK" in
+  python|node|go) ;;
+  *) echo "ERROR: unsupported --stack '$STACK' (choose python, node, or go)" >&2; exit 2 ;;
+esac
+
+BIN_DIR="$(resolve_self_dir)"
+FTEAM_ROOT="${FTEAM_HOME:-$(cd "${BIN_DIR}/.." && pwd)}"
+ACTIVE_DIR="${FTEAM_ACTIVE_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/f-team/active}"
+TARGET="${ROOT}/${NAME}"
+
+mkdir -p "$TARGET"
+
+if [ ! -d "${TARGET}/.git" ]; then
+  git -C "$TARGET" init -b main >/dev/null
+fi
+
+# 1. Pre-commit hook symlink
+if [ ! -e "${TARGET}/.git/hooks/pre-commit" ] && [ -x "${BIN_DIR}/f-pre-commit" ]; then
+  ln -s "${BIN_DIR}/f-pre-commit" "${TARGET}/.git/hooks/pre-commit"
+fi
+
+# 2. AGENTS.md from template (or fallback inline)
+if [ ! -f "${TARGET}/AGENTS.md" ]; then
+  if [ -f "${FTEAM_ROOT}/templates/AGENTS.template.md" ]; then
+    sed -e "s/{{PROJECT_NAME}}/${NAME}/g" -e "s/{{STACK}}/${STACK}/g" \
+      "${FTEAM_ROOT}/templates/AGENTS.template.md" > "${TARGET}/AGENTS.md"
+  else
+    cat > "${TARGET}/AGENTS.md" <<EOF
+# ${NAME} — Engineering & Verification Standard (F-Team)
+
+Canonical instructions for all AI agents and contributors (\`CLAUDE.md\` imports this via \`@AGENTS.md\`).
+
+- Stack: \`${STACK}\`
+- Pre-PR check: \`f-check .\`
+- Refresh architecture map: \`f-codemap . --write\`
+EOF
+  fi
+fi
+
+# 3. Pointer-only CLAUDE.md
+if [ ! -f "${TARGET}/CLAUDE.md" ]; then
+  if [ -f "${FTEAM_ROOT}/templates/CLAUDE.template.md" ]; then
+    cp "${FTEAM_ROOT}/templates/CLAUDE.template.md" "${TARGET}/CLAUDE.md"
+  else
+    printf '@AGENTS.md\n' > "${TARGET}/CLAUDE.md"
+  fi
+fi
+
+# 4. Starter GitHub Actions CI
+mkdir -p "${TARGET}/.github/workflows"
+if [ ! -f "${TARGET}/.github/workflows/ci.yml" ]; then
+  CI_TPL="${FTEAM_ROOT}/templates/ci-${STACK}.yml"
+  if [ -f "$CI_TPL" ]; then
+    cp "$CI_TPL" "${TARGET}/.github/workflows/ci.yml"
+  fi
+fi
+
+# 5. Initial docs/CODEMAP.md
+if [ -x "${BIN_DIR}/f-codemap" ]; then
+  "${BIN_DIR}/f-codemap" "$TARGET" --write >/dev/null || true
+fi
+
+# 6. Active contract scaffold
+CONTRACT_DIR="${ACTIVE_DIR}/${NAME}"
+CONTRACT_FILE="${CONTRACT_DIR}/mvp.md"
+mkdir -p "$CONTRACT_DIR"
+if [ ! -f "$CONTRACT_FILE" ]; then
+  if [ -f "${FTEAM_ROOT}/templates/active-contract.template.md" ]; then
+    sed -e "s/<repo-name>/${NAME}/g" -e "s/<feature-slug>/mvp/g" \
+      "${FTEAM_ROOT}/templates/active-contract.template.md" > "$CONTRACT_FILE"
+  fi
+fi
+
+# 7. Optional GitHub repo auto-delete branch on merge
+if [ -n "$GH_REPO" ] && command -v gh >/dev/null 2>&1; then
+  gh repo edit "$GH_REPO" --delete-branch-on-merge=true || true
+fi
+
+echo "Bootstrapped ${TARGET} (stack=${STACK}, AGENTS.md, CLAUDE.md, CI, docs/CODEMAP.md, ${CONTRACT_FILE})"

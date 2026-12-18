@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""f-notify — Unified anomaly inbox with cooldown dedup & pluggable delivery (F-Team).
+
+Features:
+- Durable local JSONL inbox (`${FTEAM_ALERT_DIR:-~/.local/share/f-team/alerts}/inbox.jsonl`)
+  readable across all runners (`f-notify unread`, `f-notify ack`).
+- Per-key 30-minute default cooldown dedup (`--cooldown 1800`) + automatic critical-severity
+  escalation bypass + `--recovery` cooldown reset.
+- Optional single-attempt pluggable delivery via `FTEAM_NOTIFY_CMD` (executed with `shell=False`
+  and safe placeholder/env/stdin injection — zero retry storms, zero shell injection).
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+HOME = os.path.expanduser("~")
+CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+DATA_DIR = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+MAX_INBOX_LINES = 500
+
+
+def _read_config_env() -> dict[str, str]:
+    cfg_path = os.environ.get("FTEAM_CONFIG") or os.path.join(CONFIG_DIR, "f-team", "config.env")
+    values: dict[str, str] = {}
+    p = Path(cfg_path)
+    if not p.is_file():
+        return values
+    try:
+        for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip("'\"")
+            v = v.replace("${HOME}", HOME).replace("$HOME", HOME)
+            if k:
+                values[k] = v
+    except OSError:
+        return values
+    return values
+
+
+def _get_setting(key: str, default: str = "") -> str:
+    if key in os.environ:
+        return os.environ[key]
+    return _read_config_env().get(key, default)
+
+
+def default_alert_dir() -> Path:
+    raw = _get_setting("FTEAM_ALERT_DIR", os.path.join(DATA_DIR, "f-team", "alerts"))
+    return Path(os.path.expanduser(raw))
+
+
+def _paths(alert_dir: Path) -> tuple[Path, Path, Path]:
+    alert_dir.mkdir(parents=True, exist_ok=True)
+    return alert_dir / "inbox.jsonl", alert_dir / "state.json", alert_dir / ".lock"
+
+
+def _load_state(state_file: Path) -> dict:
+    if not state_file.exists():
+        return {"cooldowns": {}}
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"cooldowns": {}}
+    if isinstance(data, dict) and isinstance(data.get("cooldowns"), dict):
+        return data
+    return {"cooldowns": {}}
+
+
+def _save_state(state_file: Path, state: dict) -> None:
+    tmp = state_file.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, state_file)
+
+
+def _parse_json_dict(line: str) -> dict | None:
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _read_inbox(inbox_file: Path) -> list[dict]:
+    if not inbox_file.exists():
+        return []
+    records: list[dict] = []
+    for raw_line in inbox_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        obj = _parse_json_dict(line)
+        if obj is not None:
+            records.append(obj)
+    return records
+
+
+def _write_inbox(inbox_file: Path, records: list[dict]) -> None:
+    if len(records) > MAX_INBOX_LINES:
+        records = records[-MAX_INBOX_LINES:]
+    tmp = inbox_file.with_suffix(".jsonl.tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        for r in records:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    os.replace(tmp, inbox_file)
+
+
+def _deliver_hook(
+    subject: str,
+    body_full: str,
+    record: dict,
+    inbox_file: Path,
+    dry_run: bool,
+) -> tuple[str, str]:
+    """Single non-blocking delivery via FTEAM_NOTIFY_CMD (shell=False, zero retry storm)."""
+    if dry_run:
+        return "dry_run", "skipped (dry-run)"
+    cmd_tpl = _get_setting("FTEAM_NOTIFY_CMD", "").strip()
+    if not cmd_tpl:
+        return "inbox_only", "FTEAM_NOTIFY_CMD not set"
+
+    tokens = shlex.split(cmd_tpl)
+    if not tokens:
+        return "inbox_only", "empty FTEAM_NOTIFY_CMD"
+
+    subs = {
+        "{id}": str(record["id"]),
+        "{source}": str(record["source"]),
+        "{key}": str(record["key"]),
+        "{severity}": str(record["severity"]),
+        "{title}": str(record["title"]),
+        "{subject}": subject[:180],
+        "{body}": body_full[:3500],
+    }
+    argv: list[str] = []
+    for tok in tokens:
+        expanded = tok
+        for placeholder, val in subs.items():
+            if placeholder in expanded:
+                expanded = expanded.replace(placeholder, val)
+        argv.append(expanded)
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "FTEAM_ALERT_ID": str(record["id"]),
+            "FTEAM_ALERT_SOURCE": str(record["source"]),
+            "FTEAM_ALERT_KEY": str(record["key"]),
+            "FTEAM_ALERT_SEVERITY": str(record["severity"]),
+            "FTEAM_ALERT_TITLE": str(record["title"]),
+            "FTEAM_ALERT_SUBJECT": subject[:180],
+            "FTEAM_ALERT_BODY": body_full[:3500],
+            "FTEAM_ALERT_INBOX": str(inbox_file),
+        }
+    )
+
+    try:
+        proc = subprocess.run(
+            argv,
+            input=json.dumps(record, ensure_ascii=False) + "\n",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return "delivered", (proc.stdout or "").strip()[:200]
+        err = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()[:200]
+        return "queued_inbox_only", err
+    except subprocess.TimeoutExpired:
+        return "queued_inbox_only", "notify hook timed out (15s)"
+    except (OSError, ValueError) as exc:
+        return "queued_inbox_only", str(exc)[:200]
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    alert_dir = Path(args.dir)
+    inbox_file, state_file, lock_file = _paths(alert_dir)
+    now = int(time.time())
+
+    with lock_file.open("a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        state = _load_state(state_file)
+        cooldowns = state.setdefault("cooldowns", {})
+
+        prev = cooldowns.get(args.key)
+        if not args.force and not args.recovery and isinstance(prev, dict):
+            last_ts = int(prev.get("last_ts", 0))
+            last_sev = str(prev.get("severity", ""))
+            escalated = args.severity == "critical" and last_sev != "critical"
+            if (now - last_ts) < args.cooldown and not escalated:
+                result = {
+                    "ok": True,
+                    "suppressed": True,
+                    "reason": f"cooldown active ({now - last_ts}s < {args.cooldown}s)",
+                    "key": args.key,
+                }
+                print(json.dumps(result, ensure_ascii=False))
+                return 0
+
+        alert_id = f"al_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        tag = "RECOVERY" if args.recovery else args.severity.upper()
+        subject = f"[{tag}/{args.source}] {args.title}"
+        body_full = (
+            f"Source: {args.source}\n"
+            f"Severity: {tag}\n"
+            f"Key: {args.key}\n"
+            f"Time: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n"
+            f"Alert ID: {alert_id}\n\n"
+            f"{args.body}\n\n"
+            f"(Run `f-notify ack {alert_id}` once resolved; inbox: {inbox_file})"
+        )
+
+        record = {
+            "id": alert_id,
+            "ts": now,
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "source": args.source,
+            "key": args.key,
+            "severity": "recovery" if args.recovery else args.severity,
+            "title": args.title,
+            "body": args.body,
+            "status": "unread",
+        }
+
+        delivery_status, delivery_detail = _deliver_hook(subject, body_full, record, inbox_file, args.dry_run)
+        record["delivery"] = delivery_status
+        record["delivery_detail"] = delivery_detail
+
+        if not args.dry_run:
+            records = _read_inbox(inbox_file)
+            records.append(record)
+            _write_inbox(inbox_file, records)
+            if args.recovery:
+                cooldowns.pop(args.key, None)
+            else:
+                cooldowns[args.key] = {
+                    "last_ts": now,
+                    "severity": args.severity,
+                    "last_id": alert_id,
+                }
+            _save_state(state_file, state)
+
+        print(json.dumps({"ok": True, "suppressed": False, "record": record}, ensure_ascii=False))
+        return 0
+
+
+def cmd_unread(args: argparse.Namespace) -> int:
+    inbox_file, _, lock_file = _paths(Path(args.dir))
+    with lock_file.open("a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_SH)
+        records = [r for r in _read_inbox(inbox_file) if r.get("status") == "unread"]
+    if args.json:
+        print(json.dumps({"count": len(records), "alerts": records}, ensure_ascii=False, indent=2))
+        return 0
+    if not records:
+        print("No unread alerts.")
+        return 0
+    for r in records:
+        print(
+            f"- [{r.get('severity', '?').upper()}] {r.get('id')} ({r.get('time')}) "
+            f"[{r.get('source')}] {r.get('title')} — {r.get('body', '')[:120]}"
+        )
+    return 0
+
+
+def cmd_ack(args: argparse.Namespace) -> int:
+    inbox_file, _, lock_file = _paths(Path(args.dir))
+    now_str = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    acked = 0
+    with lock_file.open("a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        records = _read_inbox(inbox_file)
+        for r in records:
+            if r.get("status") != "unread":
+                continue
+            if args.all or (args.id and r.get("id") == args.id):
+                r["status"] = "acked"
+                r["acked_at"] = now_str
+                acked += 1
+        _write_inbox(inbox_file, records)
+    print(json.dumps({"ok": True, "acked": acked}, ensure_ascii=False))
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    inbox_file, state_file, lock_file = _paths(Path(args.dir))
+    with lock_file.open("a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_SH)
+        records = _read_inbox(inbox_file)
+        state = _load_state(state_file)
+    unread = sum(1 for r in records if r.get("status") == "unread")
+    print(
+        json.dumps(
+            {
+                "inbox": str(inbox_file),
+                "total": len(records),
+                "unread": unread,
+                "active_cooldowns": len(state.get("cooldowns", {})),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="f-notify",
+        description="Unified alert inbox with cooldown dedup and pluggable delivery",
+    )
+    ap.add_argument("--dir", default=str(default_alert_dir()), help="Alert state directory")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("send", help="Emit an alert to inbox and optional FTEAM_NOTIFY_CMD")
+    sp.add_argument("--source", required=True, help="Alert producer (e.g. ci-watch, cron, worker)")
+    sp.add_argument("--key", required=True, help="Stable dedup key")
+    sp.add_argument("--severity", choices=("info", "warn", "critical"), default="warn")
+    sp.add_argument("--title", required=True)
+    sp.add_argument("--body", default="")
+    sp.add_argument("--cooldown", type=int, default=1800, help="Seconds to suppress identical key (default: 1800)")
+    sp.add_argument("--recovery", action="store_true", help="Mark recovery and clear cooldown")
+    sp.add_argument("--force", action="store_true", help="Bypass cooldown")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(func=cmd_send)
+
+    up = sub.add_parser("unread", help="Show unread alerts")
+    up.add_argument("--json", action="store_true")
+    up.set_defaults(func=cmd_unread)
+
+    ap_ack = sub.add_parser("ack", help="Acknowledge one or all unread alerts")
+    ap_ack.add_argument("id", nargs="?", help="Alert ID to ack")
+    ap_ack.add_argument("--all", action="store_true")
+    ap_ack.set_defaults(func=cmd_ack)
+
+    st = sub.add_parser("status", help="Show inbox summary")
+    st.set_defaults(func=cmd_status)
+
+    args = ap.parse_args()
+    if args.cmd == "ack" and not args.all and not args.id:
+        ap.error("ack requires <id> or --all")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

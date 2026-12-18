@@ -1,0 +1,68 @@
+# F-Team Open-Source Grok Build CLI Permission Config Example
+# Copy or merge into .grok/config.toml (or ~/.grok/config.toml).
+# Enforces AGENTS.md red lines declaratively alongside f-guard-safety.py.
+# Note: unmatched commands are not automatically authorized, and permission rules are not an OS sandbox.
+
+[permission]
+rules = [
+  # Remote publication and history rewrites require confirmation
+  { action = "ask", tool = "bash", pattern = "git pus[h]" },
+  { action = "ask", tool = "bash", pattern = "git push *" },
+  { action = "ask", tool = "bash", pattern = "git reset --har[d]" },
+  { action = "ask", tool = "bash", pattern = "git reset --hard *" },
+  { action = "ask", tool = "bash", pattern = "git clea[n]" },
+  { action = "ask", tool = "bash", pattern = "git clean *" },
+  { action = "ask", tool = "bash", pattern = "git branch -[D]" },
+  { action = "ask", tool = "bash", pattern = "git branch -D *" },
+  { action = "ask", tool = "bash", pattern = "git branch --forc[e]" },
+  { action = "ask", tool = "bash", pattern = "git branch --force *" },
+  { action = "ask", tool = "bash", pattern = "git rebas[e]" },
+  { action = "ask", tool = "bash", pattern = "git rebase *" },
+
+  # Hard-deny shared-.git worktree corruption commands
+  { action = "deny", tool = "bash", pattern = "git worktree prun[e]" },
+  { action = "deny", tool = "bash", pattern = "git worktree prune *" },
+  { action = "deny", tool = "bash", pattern = "git gc --prun[e]" },
+  { action = "deny", tool = "bash", pattern = "git gc --prune=*" },
+  { action = "deny", tool = "bash", pattern = "git gc --prune *" },
+  { action = "deny", tool = "bash", pattern = "git gc * --prun[e]" },
+  { action = "deny", tool = "bash", pattern = "git gc * --prune=*" },
+  { action = "deny", tool = "bash", pattern = "git gc * --prune *" },
+
+  # Recursive deletion & infrastructure mutations require explicit confirmation
+  { action = "ask", tool = "bash", pattern = "rm -[r]" },
+  { action = "ask", tool = "bash", pattern = "rm -r *" },
+  { action = "ask", tool = "bash", pattern = "rm -[R]" },
+  { action = "ask", tool = "bash", pattern = "rm -R *" },
+  { action = "ask", tool = "bash", pattern = "rm --recursiv[e]" },
+  { action = "ask", tool = "bash", pattern = "rm --recursive *" },
+  { action = "ask", tool = "bash", pattern = "rm -r[f]" },
+  { action = "ask", tool = "bash", pattern = "rm -rf *" },
+  { action = "ask", tool = "bash", pattern = "rm -f[r]" },
+  { action = "ask", tool = "bash", pattern = "rm -fr *" },
+  { action = "ask", tool = "bash", pattern = "kubectl appl[y]" },
+  { action = "ask", tool = "bash", pattern = "kubectl apply *" },
+  { action = "ask", tool = "bash", pattern = "kubectl delet[e]" },
+  { action = "ask", tool = "bash", pattern = "kubectl delete *" },
+  { action = "ask", tool = "bash", pattern = "terraform appl[y]" },
+  { action = "ask", tool = "bash", pattern = "terraform apply *" },
+  { action = "ask", tool = "bash", pattern = "terraform destro[y]" },
+  { action = "ask", tool = "bash", pattern = "terraform destroy *" },
+
+  # Hard-deny direct .env reads across native read and common shell readers
+  { action = "deny", tool = "read", pattern = ".env" },
+  { action = "deny", tool = "read", pattern = ".env.*" },
+  { action = "deny", tool = "read", pattern = "**/.env" },
+  { action = "deny", tool = "read", pattern = "**/.env.*" },
+  { action = "deny", tool = "bash", pattern = "cat .en[v]" },
+  { action = "deny", tool = "bash", pattern = "cat .env *" },
+  { action = "deny", tool = "bash", pattern = "cat .env.*" },
+  { action = "deny", tool = "bash", pattern = "cat */.en[v]" },
+  { action = "deny", tool = "bash", pattern = "cat */.env.*" },
+  { action = "deny", tool = "bash", pattern = "head .en[v]" },
+  { action = "deny", tool = "bash", pattern = "head .env.*" },
+  { action = "deny", tool = "bash", pattern = "tail .en[v]" },
+  { action = "deny", tool = "bash", pattern = "tail .env.*" },
+  { action = "deny", tool = "bash", pattern = "source .en[v]" },
+  { action = "deny", tool = "bash", pattern = "source .env.*" },
+]

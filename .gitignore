@@ -1,0 +1,42 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+config.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Runtime State & Local DBs
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+.cache/
+
+# Node / Build artifacts
+node_modules/
+dist/
+build/
+coverage/
