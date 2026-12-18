@@ -236,10 +236,9 @@ def evaluate_match(
     redline_hits: list[dict] = []
     hit_ids: set[str] = set()
     for p in redline_pool:
-        if p.get("scope") in ("*", project) and _policy_matches_query(p, query_text, query_tokens):
-            if p["id"] not in hit_ids:
-                redline_hits.append(p)
-                hit_ids.add(p["id"])
+        if p.get("scope") in ("*", project) and _policy_matches_query(p, query_text, query_tokens) and p["id"] not in hit_ids:
+            redline_hits.append(p)
+            hit_ids.add(p["id"])
     for _, pat, policy_ref in COMPOSITIONAL_REDLINES:
         if pat.search(query_text) and policy_ref["id"] not in hit_ids:
             redline_hits.append(policy_ref)
