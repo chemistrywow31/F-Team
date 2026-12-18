@@ -1,4 +1,4 @@
-# SOUL — Deployment & Ops SRE (`bot:SRE`)
+# SOUL — Deployment & Ops SRE (`bot:sre`)
 
 > Copy directly into `~/.orca/bots/sre/SOUL.md` (typically mounted on `<DEPLOY_HOST>` or as a dedicated Orca bot).
 

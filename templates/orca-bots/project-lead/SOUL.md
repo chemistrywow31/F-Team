@@ -1,4 +1,4 @@
-# SOUL — Project Commander Template (`bot:Project-Lead`)
+# SOUL — Project Commander Template (`bot:<project>-lead`)
 
 > Copy into `~/.orca/bots/<project>-lead/SOUL.md` and replace `<PROJECT>` with your repository slug.
 

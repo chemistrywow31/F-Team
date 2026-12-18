@@ -4,6 +4,7 @@
 
 👉 **已經裝好 Orca？直接從這裡開始**：
 - **一步到位安裝與 6 角色複製手冊**：[`docs/QUICKSTART-ORCA.md`](docs/QUICKSTART-ORCA.md)（含目錄衛生、多執行器優雅降級、`f-bootstrap` 與 `f-verify` `0 FAIL` 清單）
+- **雙倉升級配對（`F-Team` ↔ `tracking-task`）**：[`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md)（8-bit 實況看板、0-Token `tt-sense`、即時心跳、`tt-sre` 與 9 工具 MCP）
 - **單一專案完整實戰演練（`acme-shop`）**：[`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md)（從 Owner 下單 → 7 階段流水線 → C3 雙審同 SHA 合併 → Webhook 喚醒 SRE 驗真上線）
 
 ---
@@ -14,9 +15,9 @@
 
 ```mermaid
 flowchart TD
-    Owner["Owner / 業主"] --> Disp["Stage 1: dispatch (triage/assign)<br/>bot:Dispatcher（接單、路由、f-notify、不寫碼）"]
-    Disp --> PL["Stage 2–5: spec -> dev -> test -> review<br/>bot:Project-Lead（契約、切片、測試、審查協調）"]
-    Disp -. "Flow B 0-to-1" .-> Arch["bot:Architect<br/>product-discovery -> f-new-project"]
+    Owner["Owner / 業主"] --> Disp["Stage 1: dispatch (triage/assign)<br/>bot:dispatcher（接單、路由、f-notify、不寫碼）"]
+    Disp --> PL["Stage 2–5: spec -> dev -> test -> review<br/>bot:project-lead（契約、切片、測試、審查協調）"]
+    Disp -. "Flow B 0-to-1" .-> Arch["bot:architect<br/>product-discovery -> f-new-project"]
     Arch -.-> PL
 
     PL --> Dec["0-Token Decision Brain (f-decide)<br/>必查 security_redline｜4 行白話決策卡"]
@@ -24,7 +25,7 @@ flowchart TD
     L1 --> L2["L2 三段品質閘門 (0-Token)<br/>f-pre-commit -> f-check -> GitHub CI"]
     L2 --> L3["L3 分級實測與審查 (C0–C3)<br/>CC /ship 或本機唯讀 /code-review + C3 Architect / 重大 UI-Director"]
     L3 --> L4["L4 Same-SHA Squash 合併與清理 (0-Token)<br/>gh pr merge -> f-verify-merge -> f-gc"]
-    L4 --> Deploy["Stage 6: deploy (sre/ship)<br/>Webhook (?mode=ro + 3層紅線) -> 0-Token bot:SRE<br/>唯讀 Preflight -> block -> Owner 核准 -> 執行驗真"]
+    L4 --> Deploy["Stage 6: deploy (sre/ship)<br/>Webhook (?mode=ro + 3層紅線) -> 0-Token bot:sre<br/>唯讀 Preflight -> block -> Owner 核准 -> 執行驗真"]
     Deploy --> Done["Stage 7: done<br/>f-task-sync 結案 + 立即推進下一顆切片"]
 ```
 
@@ -80,7 +81,7 @@ f-verify --json
 | **L5 Backlog & Brain** | [`bin/f-task-sync`](bin/f-task-sync), [`bin/f-decide`](bin/f-decide), [`bin/f-notify`](bin/f-notify) | 7 階段 SQLite 防掉球看板、0-Token Decision Brain 政策庫、30 分鐘去重告警收件匣 |
 | **Skills** | [`skills/`](skills/) | 跨執行器標準技能：`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` |
 | **Bot Roster** | [`templates/orca-bots/`](templates/orca-bots/) | 6 份即貼即用 Orca Bot `SOUL.md`（Dispatcher / Architect / UI-Director / Project-Lead / Helpdesk / SRE）與路由清單 |
-| **Pattern B & Ops** | [`templates/pattern-b/`](templates/pattern-b/), [`templates/pipelines/`](templates/pipelines/), [`templates/sre-webhook/`](templates/sre-webhook/), [`templates/workstation/`](templates/workstation/) | Pattern B 雙層規則、7 階段 Pipeline Schema JSON、SRE Webhook 參考推送器、零機密重建與備份範本 |
+| **Pattern B & Ops** | [`templates/pattern-b/`](templates/pattern-b/), [`templates/pipelines/`](templates/pipelines/), [`templates/sre-webhook/`](templates/sre-webhook/), [`templates/workstation/`](templates/workstation/) | Pattern B 雙層規則、7 階段 Pipeline Schema JSON、SRE Mailbox 寫入器與 Webhook 推送器、零機密重建與備份範本 |
 
 ---
 
@@ -102,6 +103,7 @@ f-verify --json
 ## 完整文件導覽
 
 - **Turnkey Orca 複製指南（從已安裝 Orca 到 `0 FAIL`）**：[`docs/QUICKSTART-ORCA.md`](docs/QUICKSTART-ORCA.md)
+- **雙倉無縫配對指南（`F-Team` ↔ `tracking-task`）**：[`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md)
 - **端到端實戰演練（`acme-shop` 走完 7 階段與 SRE 部署）**：[`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md)
 - **架構總覽（倒金字塔 L1–L5、6 角色分離與工程基本功）**：[`docs/01-architecture.md`](docs/01-architecture.md)
 - **進階安裝、Hook 串接與背景排程**：[`docs/02-setup-0-to-1.md`](docs/02-setup-0-to-1.md)

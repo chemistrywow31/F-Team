@@ -93,6 +93,15 @@ def _check_runner_mount(
         return
 
     issues: list[str] = []
+    if hook_file.is_symlink() and not hook_file.exists():
+        checks.append(
+            {
+                "id": check_id,
+                "status": "FAIL",
+                "detail": f"{runner_name} hook symlink is broken ({hook_file} -> {os.readlink(hook_file)})",
+            }
+        )
+        return
     if not hook_file.is_file():
         issues.append(f"hook file missing ({hook_file})")
     else:
@@ -111,17 +120,17 @@ def _check_runner_mount(
             )
             return
 
-    if not rule_file.exists():
-        issues.append(f"Pattern B global rule symlink not mounted ({rule_file})")
-    elif rule_file.is_symlink() and not rule_file.resolve().exists():
+    if rule_file.is_symlink() and not rule_file.exists():
         checks.append(
             {
                 "id": check_id,
                 "status": "FAIL",
-                "detail": f"{runner_name} global rule symlink is broken ({rule_file})",
+                "detail": f"{runner_name} global rule symlink is broken ({rule_file} -> {os.readlink(rule_file)})",
             }
         )
         return
+    if not rule_file.exists():
+        issues.append(f"Pattern B global rule symlink not mounted ({rule_file})")
 
     if issues:
         checks.append({"id": check_id, "status": "WARN", "detail": f"{runner_name}: " + "; ".join(issues)})

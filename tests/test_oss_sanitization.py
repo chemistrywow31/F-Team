@@ -1,9 +1,13 @@
 """Public open-source zero-leak sanitization guard for F-Team.
 
-Scans every file in the repository to verify zero personal paths, zero internal
-project/host/bot names, zero private emails, and zero secret/token material.
-All banned patterns are constructed programmatically so this file never embeds
-forbidden literals itself.
+Scans every file in the repository using generic public-repo hygiene rules:
+1. No hardcoded personal OS home directory paths (always use $HOME or ~/).
+2. No real secret or token material (private keys, GitHub PATs, AWS/Google/Slack/sk- keys).
+3. No private LAN or Tailscale IP addresses / hostnames (non-RFC5737).
+4. No non-example email domains.
+5. Optional machine-local private denylist loaded from `FTEAM_AUDIT_TERMS_FILE`
+   (or `~/.config/f-team/audit-terms.txt` when present on a developer workstation;
+   cleanly skipped when absent in public CI).
 """
 
 from __future__ import annotations
@@ -17,46 +21,57 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", "__pycache__", ".ruff_cache", ".pytest_cache", ".venv", "venv", "node_modules"}
 
-# Assemble banned terms from fragments so this guard never embeds forbidden strings verbatim
-BANNED_LITERAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("macos-user-path", re.compile("/" + "Users" + "/")),
+GENERIC_LEAK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("macos-home-path", re.compile("/" + "Users" + "/[A-Za-z0-9._-]+")),
     ("linux-home-path", re.compile("/" + "home" + "/[A-Za-z0-9._-]+")),
-    ("personal-handle", re.compile(r"\b" + "w" + "ow" + r"\b", re.IGNORECASE)),
-    ("private-bot-prefix", re.compile(r"\b" + "C" + "W[-_]")),
-    ("internal-dir", re.compile("G" + "G-" + "\u96dc\u9805")),
-    ("internal-org", re.compile("c" + "tbc", re.IGNORECASE)),
-    ("internal-proj-1", re.compile("fans" + "[-_]" + "pilot", re.IGNORECASE)),
-    ("internal-proj-2", re.compile(r"\b" + "rp" + "oc" + r"\b", re.IGNORECASE)),
-    ("internal-proj-3", re.compile("call" + "_" + "audit", re.IGNORECASE)),
-    ("internal-proj-4", re.compile("game" + "-asset-" + "viewer", re.IGNORECASE)),
-    ("internal-proj-5", re.compile("grok" + "-build-" + "py", re.IGNORECASE)),
-    ("internal-host", re.compile("mac" + "-" + "mini", re.IGNORECASE)),
-    ("personal-alias", re.compile("chemistry" + "willy", re.IGNORECASE)),
-    ("personal-gh-handle", re.compile("chemistry" + "w" + "ow", re.IGNORECASE)),
-    ("personal-id", re.compile("14351" + "51889")),
-    ("internal-codename-1", re.compile("yue" + "-" + "er", re.IGNORECASE)),
-    ("internal-codename-2", re.compile("nik" + "ke", re.IGNORECASE)),
-    ("internal-codename-3", re.compile("lag" + "una", re.IGNORECASE)),
-    ("internal-codename-4", re.compile(r"\b" + "ali" + "en" + r"\b", re.IGNORECASE)),
-    ("internal-tool-1", re.compile("sp" + "-guard", re.IGNORECASE)),
-    ("internal-tool-2", re.compile("gg" + "-tracking", re.IGNORECASE)),
-    ("internal-tool-3", re.compile("cc" + "-watch", re.IGNORECASE)),
-    ("internal-tool-4", re.compile("forge" + "-team", re.IGNORECASE)),
+    (
+        "private-lan-or-cgnat-ip",
+        re.compile(
+            r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+            r"|192\.168\.\d{1,3}\.\d{1,3}"
+            r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
+            r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b"
+        ),
+    ),
+    ("tailscale-hostname", re.compile(r"\b[A-Za-z0-9-]+\.ts\.net\b", re.IGNORECASE)),
 ]
 
-# Allowed public repository clone slug in README.md ONLY
-ALLOWED_CLONE_SLUG = "chemistry" + "w" + "ow31" + "/F-Team"
-
+# Assemble secret-prefix regexes from fragments so this test never embeds forbidden literals
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("private-key-header", re.compile("-----BEGIN " + r"[A-Z0-9 ]*" + "PRIVATE " + "KEY-----")),
     ("github-pat", re.compile(r"\b(" + "ghp" + "_" + r"[A-Za-z0-9]{20,}|" + "github" + "_pat_" + r"[A-Za-z0-9_]{20,})\b")),
     ("aws-access-key", re.compile(r"\b" + "AK" + "IA" + r"[0-9A-Z]{16}\b")),
+    ("google-api-key", re.compile(r"\b" + "AI" + "za" + r"[0-9A-Za-z_-]{35}\b")),
     ("slack-token", re.compile(r"\b" + "xo" + r"x[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("api-sk-key", re.compile(r"\b" + "sk" + r"-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b")),
 ]
 
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "users.noreply.github.com"}
+
+
+def load_optional_local_audit_terms() -> list[tuple[str, re.Pattern[str]]]:
+    """Load optional developer-local denylist terms from FTEAM_AUDIT_TERMS_FILE if present."""
+    raw = os.environ.get("FTEAM_AUDIT_TERMS_FILE")
+    if raw:
+        path = Path(os.path.expanduser(raw))
+    else:
+        cfg_root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+        path = cfg_root / "f-team" / "audit-terms.txt"
+
+    if not path.is_file():
+        return []
+
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    for idx, raw_line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("re:"):
+            patterns.append((f"local-term-{idx}", re.compile(line[3:], re.IGNORECASE)))
+        else:
+            patterns.append((f"local-term-{idx}", re.compile(re.escape(line), re.IGNORECASE)))
+    return patterns
 
 
 def iter_repo_files() -> list[Path]:
@@ -74,6 +89,7 @@ def iter_repo_files() -> list[Path]:
 class TestOssSanitization(unittest.TestCase):
     def test_zero_personal_leaks_across_all_files(self) -> None:
         violations: list[str] = []
+        local_terms = load_optional_local_audit_terms()
 
         for path in iter_repo_files():
             rel = path.relative_to(REPO_ROOT).as_posix()
@@ -82,17 +98,16 @@ class TestOssSanitization(unittest.TestCase):
             except UnicodeDecodeError:
                 continue
 
-            scan_text = text
-            if rel == "README.md":
-                scan_text = scan_text.replace(ALLOWED_CLONE_SLUG, "<PUBLIC_REPO_URL>")
-
-            for lineno, line in enumerate(scan_text.splitlines(), start=1):
-                for label, pat in BANNED_LITERAL_PATTERNS:
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                for label, pat in GENERIC_LEAK_PATTERNS:
                     if pat.search(line):
-                        violations.append(f"{rel}:{lineno}: banned pattern [{label}]")
+                        violations.append(f"{rel}:{lineno}: leak pattern [{label}]")
                 for label, pat in SECRET_PATTERNS:
                     if pat.search(line):
                         violations.append(f"{rel}:{lineno}: secret pattern [{label}]")
+                for label, pat in local_terms:
+                    if pat.search(line):
+                        violations.append(f"{rel}:{lineno}: external audit term [{label}]")
                 for m in EMAIL_RE.finditer(line):
                     domain = m.group(1).lower()
                     if domain not in ALLOWED_EMAIL_DOMAINS:
@@ -123,7 +138,12 @@ class TestOssSanitization(unittest.TestCase):
             self.assertTrue(soul.is_file(), f"missing Orca bot SOUL template: {soul}")
             self.assertGreater(len(soul.read_text(encoding="utf-8").strip()), 100)
 
-        # 2. All template JSON files parse cleanly and 7-stage pipeline conforms to Schema v1
+        # 2. Standalone SRE mailbox schema/writer and tracking-task pairing doc exist
+        self.assertTrue((REPO_ROOT / "templates" / "sre-webhook" / "sre-mailbox-init.sql").is_file())
+        self.assertTrue((REPO_ROOT / "templates" / "sre-webhook" / "sre-mailbox-enqueue.py.example").is_file())
+        self.assertTrue((REPO_ROOT / "docs" / "PAIRING-WITH-TRACKING-TASK.md").is_file())
+
+        # 3. All template JSON files parse cleanly and 7-stage pipeline conforms to Schema v1
         tpl_jsons = sorted((REPO_ROOT / "templates").rglob("*.json"))
         self.assertGreaterEqual(len(tpl_jsons), 2)
         for p in tpl_jsons:
@@ -139,8 +159,9 @@ class TestOssSanitization(unittest.TestCase):
         self.assertIn("assign", by_id["dispatch"]["aliases"])
         self.assertIn("sre", by_id["deploy"]["aliases"])
         self.assertIn("ship", by_id["deploy"]["aliases"])
+        self.assertIn("closed", by_id["done"]["aliases"])
 
-        # 3. Line-count hygiene invariants
+        # 4. Line-count hygiene invariants
         self.assertLessEqual(len((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()), 120)
         self.assertLessEqual(
             len((REPO_ROOT / "templates" / "pattern-b" / "AGENTS.md").read_text(encoding="utf-8").splitlines()),

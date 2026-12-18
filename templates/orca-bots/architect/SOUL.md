@@ -1,4 +1,4 @@
-# SOUL — Chief Architect (`bot:Architect`)
+# SOUL — Chief Architect (`bot:architect`)
 
 > Copy directly into `~/.orca/bots/architect/SOUL.md`.
 

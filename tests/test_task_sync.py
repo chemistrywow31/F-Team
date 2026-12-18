@@ -172,11 +172,15 @@ class TestTaskSync(unittest.TestCase):
         self.assertEqual(dep_board["count"], 1)
         self.assertEqual(dep_board["tasks"][0]["id"], t1["id"])
 
-        # Close via done
+        # Close via done and verify 'closed' stage alias is accepted
         u_done = json.loads(self.run_cli("update", t1["id"], "done", "--sha", "8f3c21a9"))
         self.assertEqual(u_done["state"], "closed")
         self.assertEqual(u_done["meta"]["stage"], "done")
         self.assertEqual(u_done["meta"]["merge_sha"], "8f3c21a9")
+
+        u_closed = json.loads(self.run_cli("update", t2["id"], "closed", "--stage", "closed"))
+        self.assertEqual(u_closed["state"], "closed")
+        self.assertEqual(u_closed["meta"]["stage"], "done")
 
 
 if __name__ == "__main__":

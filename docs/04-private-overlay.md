@@ -50,7 +50,7 @@ FTEAM_TASK_DB="$HOME/.local/share/f-team/tasks.sqlite3"
 FTEAM_DECISION_DB="$HOME/.local/share/f-team/decisions.sqlite3"
 FTEAM_REPO_MAP="acme-shop=your-org/acme-shop"
 FTEAM_ALERT_DIR="$HOME/.local/share/f-team/alerts"
-FTEAM_NOTIFY_CMD="orca orchestration send --to bot:Dispatcher --type handoff --subject {subject} --body {body}"
+FTEAM_NOTIFY_CMD="orca orchestration send --to bot:dispatcher --type handoff --subject {subject} --body {body}"
 ```
 
 ```bash

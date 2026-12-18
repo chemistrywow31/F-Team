@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS policy (
 );
 """
 
-# Built-in baseline security redlines evaluated even on an empty/uninitialized DB
+# Built-in baseline security redlines evaluated unconditionally even on older/empty DBs
 BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
     {
         "id": "builtin-redline-prod-mutation",
@@ -57,7 +57,10 @@ BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
         "action": "MUST_ASK",
         "title": "Production mutation or irreversible deploy requires Owner approval",
         "rule": "Run read-only preflight first, block with a 4-line Decision Card, and wait for explicit Owner approval before mutating production.",
-        "keywords": "production,prod deploy,db migration,drop table,truncate,rollback,restart prod,live cutover",
+        "keywords": (
+            "production,prod,prod deploy,db migration,drop table,truncate,rollback,restart prod,"
+            "live cutover,正式機,正式環境,生產環境,不可逆,線上重啟,線上部署"
+        ),
         "rationale": "Prevent unapproved production outages or irreversible data loss.",
     },
     {
@@ -67,7 +70,10 @@ BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
         "action": "MUST_ASK",
         "title": "Secret handling or credential exposure is strictly blocked",
         "rule": "Never read, log, commit, or transmit .env, private keys, API tokens, or credentials; escalate to Owner if access is required.",
-        "keywords": "secret,private key,api key,credential,token,.env,webhook secret,password",
+        "keywords": (
+            "secret,secrets,private key,private keys,api key,api keys,credential,credentials,"
+            "token,tokens,keys,.env,webhook secret,password,passwords,金鑰,密鑰,權杖,機密,憑證,密碼"
+        ),
         "rationale": "Zero-leak security boundary across local repos, webhooks, and logs.",
     },
     {
@@ -77,7 +83,10 @@ BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
         "action": "MUST_ASK",
         "title": "Destructive Git operations require explicit Owner approval",
         "rule": "Never force-push, push directly to main/master, run git worktree prune, git gc --prune, or hard-reset shared history without Owner sign-off.",
-        "keywords": "force push,force-push,push main,push master,worktree prune,gc --prune,reset --hard",
+        "keywords": (
+            "force push,force-push,push main,push master,worktree prune,gc --prune,"
+            "reset --hard,強推,強制推送,直推 main,直推 master"
+        ),
         "rationale": "Protect shared .git worktree metadata and main branch integrity.",
     },
     {
@@ -87,10 +96,42 @@ BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
         "action": "MUST_ASK",
         "title": "Paid spend or external public release requires Owner approval",
         "rule": "Never incur new paid cloud/API spend or publish external packages/releases without explicit Owner approval.",
-        "keywords": "billing,paid plan,purchase,public release,publish package,npm publish,pypi upload",
+        "keywords": (
+            "billing,paid plan,purchase,public release,publish package,npm publish,"
+            "pypi upload,公開倉,公開發布,付費"
+        ),
         "rationale": "Prevent unexpected financial charges or irreversible public artifact publication.",
     },
 ]
+
+# Compositional security redline patterns catching everyday phrasing where words are separated
+COMPOSITIONAL_REDLINES: tuple[tuple[str, re.Pattern[str], dict[str, str]], ...] = (
+    (
+        "push-to-protected-branch",
+        re.compile(
+            r"(?:(?<![a-z0-9])push(?![a-z0-9])|推送|推到).*(?<![a-z0-9])(main|master)(?![a-z0-9])",
+            re.IGNORECASE,
+        ),
+        BASELINE_SECURITY_REDLINES[2],
+    ),
+    (
+        "prod-mutation-verb",
+        re.compile(
+            r"(?:(?<![a-z0-9])(?:deploy|restart|migrate|migration|drop|delete|truncate|rollback|cutover)(?![a-z0-9])"
+            r"|部署|重啟|遷移|刪除).*(?:(?<![a-z0-9])(?:prod|production)(?![a-z0-9])|正式機|正式環境|生產環境)"
+            r"|(?:(?<![a-z0-9])(?:prod|production)(?![a-z0-9])|正式機|正式環境|生產環境).*"
+            r"(?:(?<![a-z0-9])(?:deploy|restart|migrate|migration|drop|delete|truncate|rollback|cutover)(?![a-z0-9])"
+            r"|部署|重啟|遷移|刪除)",
+            re.IGNORECASE,
+        ),
+        BASELINE_SECURITY_REDLINES[0],
+    ),
+    (
+        "force-push-phrasing",
+        re.compile(r"(?<![a-z0-9])force(?![a-z0-9]).*(?<![a-z0-9])push(?![a-z0-9])", re.IGNORECASE),
+        BASELINE_SECURITY_REDLINES[2],
+    ),
+)
 
 
 def _read_config_env() -> dict[str, str]:
@@ -151,8 +192,13 @@ def _policy_matches_query(policy: dict, query_text: str, query_tokens: set[str])
         return bool(title_tokens and (title_tokens & query_tokens))
 
     for kw in keywords:
-        if " " in kw or kw.startswith(".") or "--" in kw:
+        # CJK / non-ASCII phrases have no whitespace word boundaries
+        if any(ord(ch) > 127 for ch in kw):
             if kw in query_text:
+                return True
+            continue
+        if " " in kw or kw.startswith(".") or "--" in kw:
+            if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", query_text):
                 return True
         else:
             if kw in query_tokens or re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", query_text):
@@ -183,18 +229,21 @@ def evaluate_match(
     query_text = _normalize_text(" ".join([topic, *tag_list]))
     query_tokens = _tokenize(query_text)
 
-    # 1. Always evaluate security_redline policies first (DB + baseline fallbacks)
-    seen_ids = {p["id"] for p in active_policies}
+    # 1. Always evaluate security_redline policies first (DB + widened built-in baselines + compositional rules)
     redline_pool = [p for p in active_policies if p.get("category") == "security_redline"]
-    for base in BASELINE_SECURITY_REDLINES:
-        if base["id"] not in seen_ids:
-            redline_pool.append(base)
+    redline_pool.extend(BASELINE_SECURITY_REDLINES)
 
-    redline_hits = [
-        p
-        for p in redline_pool
-        if p.get("scope") in ("*", project) and _policy_matches_query(p, query_text, query_tokens)
-    ]
+    redline_hits: list[dict] = []
+    hit_ids: set[str] = set()
+    for p in redline_pool:
+        if p.get("scope") in ("*", project) and _policy_matches_query(p, query_text, query_tokens):
+            if p["id"] not in hit_ids:
+                redline_hits.append(p)
+                hit_ids.add(p["id"])
+    for _, pat, policy_ref in COMPOSITIONAL_REDLINES:
+        if pat.search(query_text) and policy_ref["id"] not in hit_ids:
+            redline_hits.append(policy_ref)
+            hit_ids.add(policy_ref["id"])
     if redline_hits:
         top = redline_hits[0]
         return {

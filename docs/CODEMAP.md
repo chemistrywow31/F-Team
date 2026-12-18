@@ -13,7 +13,7 @@
 | **L3 Skills & Craft** | `skills/`, `bin/f-codemap`, `templates/pattern-b/`, `templates/orca-bots/` | Portable `task-loop`/`grill-me`/`product-discovery`/`pipeline-builder`, CODEMAP, 6-role Orca Bot SOULs |
 | **L4 Merge & GC** | `bin/f-verify-merge`, `bin/f-gc` | Offline first-parent merge verification + squash-aware safe branch/worktree GC |
 | **L5 Backlog, Brain & Ops** | `bin/f-task-sync`, `bin/f-decide`, `bin/f-notify`, `bin/f-new-project`, `templates/sre-webhook/`, `templates/workstation/` | 7-stage SQLite backlog, 0-token Decision Brain, 30m cooldown alerts, SRE webhook & zero-secret rebuild templates |
-| **Docs & Verification** | `docs/QUICKSTART-ORCA.md`, `docs/WALKTHROUGH-E2E.md`, `docs/01..05-*.md`, `tests/` | Turnkey Orca Quickstart, E2E walkthrough, unit/integration tests + `test_oss_sanitization.py` |
+| **Docs & Verification** | `docs/QUICKSTART-ORCA.md`, `docs/PAIRING-WITH-TRACKING-TASK.md`, `docs/WALKTHROUGH-E2E.md`, `docs/01..05-*.md`, `tests/` | Turnkey Orca Quickstart, `tracking-task` pairing guide, E2E walkthrough, unit/integration tests + `test_oss_sanitization.py` |
 
 - **Dependency invariant**: Pure Python 3 stdlib + POSIX/Bash only (zero third-party runtime dependencies).
 <!-- MANUAL_NOTES_END -->

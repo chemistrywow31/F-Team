@@ -21,6 +21,7 @@ Options:
   --with-codex         Also link rules for Codex ($HOME/.codex/)
   --with-agy           Also link rules for Antigravity / Gemini ($HOME/.gemini/)
   --link-rules FILE    Symlink external Pattern B local pointer file to installed runners
+  --force              Allow --link-rules to replace an existing symlink pointing elsewhere
   --init-decisions     Seed baseline security_redline policies via `f-decide init`
   -h, --help           Show this help message
 EOF
@@ -28,6 +29,7 @@ EOF
 
 DRY_RUN=0
 DO_VERIFY=0
+FORCE=0
 PREFIX="${HOME}/.local"
 WITH_SKILLS=0
 WITH_CLAUDE=0
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "ERROR: --link-rules requires a file path" >&2; exit 2; }
       LINK_RULES="$2"; shift 2
       ;;
+    --force) FORCE=1; shift ;;
     --init-decisions) INIT_DECISIONS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -69,6 +72,17 @@ resolve_self_dir() {
     [[ "$src" != /* ]] && src="${dir}/${src}"
   done
   cd -P "$(dirname "$src")" && pwd
+}
+
+resolve_abs_file() {
+  local raw="$1"
+  local dir base
+  dir="$(dirname "$raw")"
+  base="$(basename "$raw")"
+  if [ ! -e "$raw" ]; then
+    return 1
+  fi
+  printf '%s/%s\n' "$(cd -P "$dir" && pwd -P)" "$base"
 }
 
 run_step() {
@@ -100,11 +114,15 @@ link_rule_safe() {
       echo "  [ok] ${label}: ${dst} -> ${src}"
       return 0
     fi
+    if [ "$FORCE" = "0" ]; then
+      echo "  [skip] ${label}: ${dst} already symlinks to '${cur}' (refusing to overwrite; pass --force to replace)" >&2
+      return 0
+    fi
     if [ "$DRY_RUN" = "1" ]; then
-      echo "  [dry-run] update symlink ${dst} -> ${src}"
+      echo "  [dry-run] replace symlink ${dst} (was -> ${cur}) -> ${src}"
     else
       ln -sfn "$src" "$dst"
-      echo "  [updated] ${label}: ${dst} -> ${src}"
+      echo "  [replaced] ${label}: ${dst} (was -> ${cur}) -> ${src}"
     fi
   elif [ -e "$dst" ]; then
     echo "  [skip] ${label}: ${dst} exists as regular file (refusing to overwrite)" >&2
@@ -145,14 +163,14 @@ bash "$INSTALLER" "${INSTALL_ARGS[@]}"
 echo ""
 echo "[3/4] Optional Pattern B global rules mount & Decision Brain init"
 if [ -n "$LINK_RULES" ]; then
-  if [ ! -f "$LINK_RULES" ] && [ "$DRY_RUN" = "0" ]; then
+  if ! LINK_RULES_ABS="$(resolve_abs_file "$LINK_RULES")"; then
     echo "ERROR: --link-rules file not found: $LINK_RULES" >&2
     exit 2
   fi
-  link_rule_safe "$LINK_RULES" "${HOME}/.claude/CLAUDE.md" "Claude Code" "$WITH_CLAUDE"
-  link_rule_safe "$LINK_RULES" "${HOME}/.codex/AGENTS.md" "Codex" "$WITH_CODEX"
-  link_rule_safe "$LINK_RULES" "${HOME}/.gemini/GEMINI.md" "Antigravity / Gemini" "$WITH_AGY"
-  link_rule_safe "$LINK_RULES" "${HOME}/.grok/GROK.md" "Grok CLI" "$WITH_GROK"
+  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.claude/CLAUDE.md" "Claude Code" "$WITH_CLAUDE"
+  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.codex/AGENTS.md" "Codex" "$WITH_CODEX"
+  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.gemini/GEMINI.md" "Antigravity / Gemini" "$WITH_AGY"
+  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.grok/GROK.md" "Grok CLI" "$WITH_GROK"
 else
   echo "  [skip] Pass --link-rules ~/.config/f-team/LOCAL-FACTORY-POINTER.md to symlink Pattern B rules."
 fi

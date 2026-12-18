@@ -24,7 +24,7 @@ Classify every change before editing (any matching criterion upgrades tier):
 ## 3. Verification Commands
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py' -v
-ruff check bin tests templates/sre-webhook/sre-webhook-pusher.py.example
+ruff check bin tests templates/sre-webhook/sre-webhook-pusher.py.example templates/sre-webhook/sre-mailbox-enqueue.py.example
 bash -n install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project templates/workstation/backup-workstation.sh.example
 ./install.sh --dry-run
 ./bin/f-bootstrap --dry-run --with-skills --init-decisions

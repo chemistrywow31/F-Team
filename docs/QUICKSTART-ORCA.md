@@ -1,7 +1,9 @@
 # Turnkey Quickstart: Replicate the Entire Personal Software Factory in Orca
 
 > **前提假設**：你已經安裝好 **Orca**（以及 `git`、`python3` 3.10+、`bash`；建議一併安裝 `gh`、`ruff`、`gitleaks`）。
-> 照著這份手冊從頭到尾複製貼上執行，即可在 10 分鐘內 100% 複製整套個人軟體工廠，並以 100% 唯讀的 `f-verify` 驗證達到 **`0 FAIL`**。
+> 照著這份手冊從頭到尾操作，即可 100% 複製整套個人軟體工廠，並以 100% 唯讀的 `f-verify` 驗證達到 **`0 FAIL`**。
+>
+> **想要升級成 8-bit 實況看板 + 0-Token 背景感知 + 自架跨機 Hub？** 完成本手冊後可無縫配對 **`tracking-task` (`tt`)**，請見 [`docs/PAIRING-WITH-TRACKING-TASK.md`](PAIRING-WITH-TRACKING-TASK.md)。
 
 ---
 
@@ -38,7 +40,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ```bash
 # 1. Clone F-Team 到工作區
-git clone <F-Team-repo-url> "$HOME/workspaces/F-Team"
+git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
 cd "$HOME/workspaces/F-Team"
 
 # 2. 先做乾跑預覽（不寫入任何檔案）
@@ -54,7 +56,6 @@ cd "$HOME/workspaces/F-Team"
 編輯 `~/.config/f-team/config.env`（首次自動建立、後續永不覆蓋），填入你的受保護母目錄與 Repo 對照：
 
 ```bash
-# 建議設為 chmod 0600
 chmod 0600 "$HOME/.config/f-team/config.env"
 ```
 
@@ -65,7 +66,7 @@ FTEAM_PROTECTED_ROOTS="$HOME/repos"
 FTEAM_TMP_DIR="$HOME/.cache/factory-tmp"
 FTEAM_REPO_MAP="acme-shop=your-org/acme-shop"
 # 選填：串接 Orca Bot 告警轉發（留空則使用本機持久化收件匣 f-notify unread）
-# FTEAM_NOTIFY_CMD="orca orchestration send --to bot:Dispatcher --type handoff --subject {subject} --body {body}"
+# FTEAM_NOTIFY_CMD="orca orchestration send --to bot:dispatcher --type handoff --subject {subject} --body {body}"
 ```
 
 為每一個既有的本機 Git 專案掛上 0-Token **L2 `pre-commit`** 並生成架構地圖：
@@ -85,10 +86,11 @@ f-check .                                                      # 開 PR 前完�
 
 ```bash
 # 複製 Pattern B 範本至本機設定目錄（絕不提交至公開或專案 Git）
-cp "$HOME/workspaces/F-Team/templates/pattern-b/LOCAL-FACTORY-POINTER.md.example" \
-   "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+cp -n "$HOME/workspaces/F-Team/templates/pattern-b/LOCAL-FACTORY-POINTER.md.example" \
+      "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 
-# 編輯你的本機路徑與專案對照後，一鍵軟連結至本機「已安裝」的各執行器（未安裝者自動跳過）
+# 編輯你的本機路徑與專案對照後，軟連結至本機「已安裝」的各執行器（未安裝者自動跳過）
+# 安全預設：若目的地已有你既有的規則檔或指向別處的軟連結，f-bootstrap 會印出原目標並跳過（需加 --force 才會取代）
 f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 ```
 
@@ -98,7 +100,7 @@ f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 
 ### 3.2 各執行器 Hook、全域規則與選配 MCP 對照
 
-> `install.sh` 與 `f-bootstrap` **絕不自動覆寫你既有的 Hook JSON**；請依你實際安裝的執行器手動合併：
+> `install.sh` 與 `f-bootstrap` **絕不自動覆寫你既有的 Hook JSON 或個人軟連結**；請依你實際安裝的執行器手動合併：
 
 | 執行器 | Pattern B 全域規則軟連結 | PreToolUse 安全 Hook（合併進設定） | 宣告式規則／權限 | 選配共用 MCP 設定檔 |
 |---|---|---|---|---|
@@ -107,9 +109,7 @@ f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 | **Antigravity / Gemini** | `~/.gemini/GEMINI.md` | [`hooks/antigravity-hooks.example.json`](../hooks/antigravity-hooks.example.json) → `~/.gemini/config/hooks.json` | Hook 群組內宣告 | `~/.gemini/config/mcp.json` |
 | **Grok CLI** | `~/.grok/GROK.md` | [`hooks/grok-hook.example.json`](../hooks/grok-hook.example.json) → `~/.grok/hooks.json` | [`hooks/grok-config.example.toml`](../hooks/grok-config.example.toml) → `~/.grok/config.toml` | `~/.grok/config.toml` |
 
-**選配心跳 Hook（Heartbeat）**：若希望長任務自動回寫狀態，可在同一組 Hook 的 `PostToolUse` / `Stop` 掛入輕量腳本呼叫 `f-task-sync update <id> running --note "heartbeat"`（0-Token SQLite 寫入）。
-
-**選配共用 MCP（零依賴可省略）**：若你架設了本機共享 MCP Server（統一提供任務表／Decision Brain／Mailbox），將同一支 MCP 掛進上表對應設定檔即可；**即使完全不安裝任何 MCP**，所有執行器與 Orca Bot 仍可直接使用 `f-task-sync`、`f-decide`、`f-notify` 達成 100% 同等功能。
+**選配心跳 Hook & 共用 MCP**：若配對 [`tracking-task` (`tt`)](PAIRING-WITH-TRACKING-TASK.md)，可把 `tt-hook-ping.sh` 與 9 工具 `tt-mcp` 掛進同一批設定檔；**不裝任何 MCP 也能 100% 獨立運作**。
 
 ### 3.3 只安裝 1–2 種執行器時的優雅降級指南（Graceful Fallback）
 
@@ -126,51 +126,72 @@ f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 
 ## Step 4：建立 6 角色 Orca Bot 名單與路由表
 
-使用 [`templates/orca-bots/`](../templates/orca-bots/) 內建的 6 份即用 `SOUL.md` 與 [`ROSTER-MANIFEST.md`](../templates/orca-bots/ROSTER-MANIFEST.md)：
+完整細節見 [`templates/orca-bots/ROSTER-MANIFEST.md`](../templates/orca-bots/ROSTER-MANIFEST.md)。所有 Bot 統一採用小寫名稱（`dispatcher`、`architect`、`ui-director`、`acme-lead`、`helpdesk`、`sre`），對應路由語法為 `bot:dispatcher`、`bot:acme-lead` 等。
 
+### 4.1 先建立並核准 6 個 Bot（Orca UI 或 `--offer` 互動卡）
+- **方法 A（推薦，Orca UI）**：在 Orca 左側 **Bots → New Bot** 依序建立 `dispatcher`、`architect`、`ui-director`、`acme-lead`、`helpdesk`、`sre`。
+- **方法 B（Orca CLI `--offer`）**：`orca bot create` **沒有**位置參數名稱、也**沒有** `--description` 旗標；從 Bot 對話執行 `--offer` 會在 Orca 畫面跳出「Create Bot」確認卡，由 Owner 點擊核准後建立：
+
+```bash
+orca bot create --offer --name 'dispatcher'  --purpose 'Chief Dispatcher: intake, triage, routing, backlog and alert hub'
+orca bot create --offer --name 'architect'   --purpose 'Chief Architect: Flow B discovery, C3 final gate and governance'
+orca bot create --offer --name 'ui-director' --purpose 'UI Director: major UI and visual redesign real-browser gate'
+orca bot create --offer --name 'acme-lead'   --purpose 'Project Commander for acme-shop (spec -> dev -> test -> review -> done)'
+orca bot create --offer --name 'helpdesk'    --purpose 'Ad-hoc sandbox utility engineer (no premature merge, deploy, or package)'
+orca bot create --offer --name 'sre'         --purpose 'Event-woken Deployment and Ops SRE (preflight -> block -> execute)'
+```
+
+### 4.2 Bot 建立完成後，再安全複製 `SOUL.md`（絕不覆蓋既有客製檔）
 ```bash
 cd "$HOME/workspaces/F-Team"
 
-# 1. 建立 6 個標準角色 Bot
-orca bot create dispatcher   --description "Chief Dispatcher: intake, triage, routing, backlog & alert hub"
-orca bot create architect    --description "Chief Architect: Flow B discovery, C3 final gate & governance"
-orca bot create ui-director  --description "UI Director: major UI & visual redesign real-browser gate"
-orca bot create acme-lead    --description "Project Commander for acme-shop (spec -> dev -> test -> review -> done)"
-orca bot create helpdesk     --description "Ad-hoc / sandbox utility engineer (no premature merge/deploy/package)"
-orca bot create sre          --description "Event-woken Deployment & Ops SRE (preflight -> block -> execute)"
-
-# 2. 複製各角色 SOUL.md 至 ~/.orca/bots/<role>/SOUL.md
 for role in dispatcher architect ui-director helpdesk sre; do
-  mkdir -p "$HOME/.orca/bots/${role}"
-  cp "templates/orca-bots/${role}/SOUL.md" "$HOME/.orca/bots/${role}/SOUL.md"
+  dst="$HOME/.orca/bots/${role}/SOUL.md"
+  if [ ! -d "$HOME/.orca/bots/${role}" ]; then
+    echo "[skip] bot '${role}' 尚未建立（請先在 Orca 建立並核准）"
+  elif [ -f "$dst" ]; then
+    echo "[keep] ${dst} 已存在（拒絕覆蓋）"
+  else
+    cp -n "templates/orca-bots/${role}/SOUL.md" "$dst"
+    echo "[installed] ${dst}"
+  fi
 done
 
-# 為每個既有專案建立專屬 Project-Lead（以範例專案 acme-shop 為例）
-mkdir -p "$HOME/.orca/bots/acme-lead"
-sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md \
-  > "$HOME/.orca/bots/acme-lead/SOUL.md"
+# 為每個專案建立專屬 Project-Lead（以 acme-shop -> acme-lead 為例）
+lead_dst="$HOME/.orca/bots/acme-lead/SOUL.md"
+if [ ! -d "$HOME/.orca/bots/acme-lead" ]; then
+  echo "[skip] bot 'acme-lead' 尚未建立（請先在 Orca 建立並核准）"
+elif [ -f "$lead_dst" ]; then
+  echo "[keep] ${lead_dst} 已存在（拒絕覆蓋）"
+else
+  sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md > "$lead_dst"
+  echo "[installed] ${lead_dst}"
+fi
+```
 
-# 3. 選配：掛載共用 MCP 工具給各 Bot（無 MCP 亦可跳過）
+### 4.3 選配：掛載共用 MCP 工具（真實 `orca bot tools add` 語法）
+位置參數是 MCP 的 `<url|command>`（不是 Bot 名稱），並透過 `--name` 與 `--bot` 指定（無 `--mcp` 旗標）：
+```bash
+# 例：將 tracking-task 的本地 stdio MCP (tt-mcp) 掛給指揮與維運 Bot
 # for role in dispatcher architect acme-lead sre; do
-#   orca bot tools add "$role" --mcp factory-hub
+#   orca bot tools add "$HOME/.local/bin/tt-mcp" --name 'factory-hub' --bot "$role"
 # done
-# orca bot tools add ui-director --mcp browser
 ```
 
 **職責邊界速記**：
-- **`Dispatcher`**：只負責 `dispatch`（`triage` / `assign`）接單、入帳、異常分流與路由——**絕不寫程式碼、絕不拆工程子任務**。
-- **`<PROJECT>-Lead`**：全權負責 `spec -> dev -> test -> review -> done`。
-- **`Architect`**：負責 Flow B 開案、**C3 高危終審**、跨系統契約與 Anti-Rot 治理。
-- **`UI-Director`**：僅對**新大頁／重大改版**把關真實瀏覽器（0 console errors）與抗 AI 感品質。
-- **`Helpdesk`**：沙盒臨時工具，在 `$HOME/.cache/factory-tmp/` 執行，**未經業主明確核准禁合併／部署／打包**。
-- **`SRE`**：平時 0-Token 休眠、事件喚醒；唯讀健檢自動完成，高危正式機變更必先跑唯讀 Preflight → `block` 等業主拍板 → 執行驗真。
+- **`bot:dispatcher`**：只負責 `dispatch`（`triage` / `assign`）接單、入帳、異常分流與路由——**絕不寫程式碼、絕不拆工程子任務**。
+- **`bot:<project>-lead`**：全權負責 `spec -> dev -> test -> review -> done`。
+- **`bot:architect`**：負責 Flow B 開案、**C3 高危終審**、跨系統契約與 Anti-Rot 治理。
+- **`bot:ui-director`**：僅對**新大頁／重大改版**把關真實瀏覽器（0 console errors）與抗 AI 感品質。
+- **`bot:helpdesk`**：沙盒臨時工具，在 `$HOME/.cache/factory-tmp/` 執行，**未經業主明確核准禁合併／部署／打包**。
+- **`bot:sre`**：平時 0-Token 休眠、事件喚醒；唯讀健檢自動完成，高危正式機變更必先跑唯讀 Preflight → `block` 等業主拍板 → 執行驗真。
 
 ---
 
 ## Step 5：可重現 Bootstrap 與 100% 唯讀驗證（達到 `0 FAIL`）
 
 ```bash
-# 1. 任何時候都可以先乾跑再套用（完全冪等，絕不覆蓋你的 config.env 或 Hook JSON）
+# 1. 任何時候都可以先乾跑再套用（完全冪等，絕不覆蓋既有 config.env、Hook JSON 或外部軟連結）
 f-bootstrap --dry-run --with-skills --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 f-bootstrap --with-skills --init-decisions --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" --verify
 
@@ -181,17 +202,18 @@ f-verify --json
 
 ### 你的個人工廠就緒檢查表（How to Verify Your Factory Is Ready — `0 FAIL`）
 
-逐項確認以下輸出即可開工：
-
 - [ ] **`f-verify` 回傳退出碼 `0` 且 `summary.fail == 0`**。
 - [ ] **`cli_tools` = `PASS`**：全部 12 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
 - [ ] **`config_env` = `PASS`**：`~/.config/f-team/config.env` 存在且已設定 `FTEAM_PROTECTED_ROOTS`。
 - [ ] **`portable_skills` = `PASS`**：`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
 - [ ] **`safety_guard_smoke` = `PASS`**：`f-guard-safety.py` 實測成功攔截 `git push --force` 且放行合法 feature branch push。
-- [ ] **已安裝執行器（`runner_*`）= `PASS`**（未安裝者顯示 `SKIP` 屬正常優雅降級）。
+- [ ] **已安裝執行器（`runner_*`）= `PASS`**（未安裝者顯示 `SKIP` 屬正常優雅降級；壞掉的斷裂軟連結會直接報 `FAIL`）。
 - [ ] **`orca_bots` = `PASS`**：6 角色（或你的子集合）`~/.orca/bots/*/SOUL.md` 已就位。
 - [ ] **`protected_roots_hygiene` = `PASS`**：受保護母目錄頂層無任何散檔或 `tmp-*` 暫存夾。
 - [ ] **`webhook_env_perms` = `PASS`（或 `SKIP`）**：若啟用跨機 SRE Webhook，`~/.config/f-team/webhook.env` 權限為 `0600`。
-- [ ] **Decision Brain 就緒**：`f-decide match --project acme-shop --topic "deploy to production"` 回傳 `OUTCOME: MUST_ASK (security_redline)`。
+- [ ] **Decision Brain 就緒**：`f-decide match --project acme-shop --topic "deploy to prod"` 回傳 `OUTCOME: MUST_ASK (security_redline)`。
 
-下一步：閱讀完整範例實戰演練 [`docs/WALKTHROUGH-E2E.md`](WALKTHROUGH-E2E.md)，或深入了解跨機 SRE 喚醒與防腐化工作站藍圖 [`docs/05-sre-deployment-and-workstation.md`](05-sre-deployment-and-workstation.md)。
+下一步：
+- 想加裝 8-bit 實況看板、0-Token 背景感知與自架跨機 Hub：[`docs/PAIRING-WITH-TRACKING-TASK.md`](PAIRING-WITH-TRACKING-TASK.md)
+- 完整單一專案實戰演練（`acme-shop`）：[`docs/WALKTHROUGH-E2E.md`](WALKTHROUGH-E2E.md)
+- 跨機 SRE 喚醒與防腐化工作站藍圖：[`docs/05-sre-deployment-and-workstation.md`](05-sre-deployment-and-workstation.md)

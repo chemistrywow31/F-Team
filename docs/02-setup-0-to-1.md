@@ -67,7 +67,7 @@ FTEAM_DECISION_DB="$HOME/.local/share/f-team/decisions.sqlite3"
 FTEAM_REPO_MAP="acme-shop=your-org/acme-shop"
 
 # 選填：異常告警投遞指令（shell=False 安全執行，支援 {subject} / {body} 佔位符）
-# FTEAM_NOTIFY_CMD="orca orchestration send --to bot:Dispatcher --type handoff --subject {subject} --body {body}"
+# FTEAM_NOTIFY_CMD="orca orchestration send --to bot:dispatcher --type handoff --subject {subject} --body {body}"
 ```
 
 ---

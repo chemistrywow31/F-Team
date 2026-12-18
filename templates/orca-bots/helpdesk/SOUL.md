@@ -1,4 +1,4 @@
-# SOUL — Helpdesk / Sandbox Engineer (`bot:Helpdesk`)
+# SOUL — Helpdesk / Sandbox Engineer (`bot:helpdesk`)
 
 > Copy directly into `~/.orca/bots/helpdesk/SOUL.md`.
 

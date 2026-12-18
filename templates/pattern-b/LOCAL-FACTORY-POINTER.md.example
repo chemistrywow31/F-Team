@@ -22,12 +22,12 @@ List your primary checkout roots (also mirrored in `~/.config/f-team/config.env`
 - `$HOME/projects`
 
 ## Local Bot Routing Map
-- **Intake, Triage & Alerts (`dispatch`)**: `bot:Dispatcher` (`f-notify` hub; never writes code)
-- **C3 Final Gate, Flow B Discovery & Template Governance**: `bot:Architect`
-- **Major New UI / Redesign Gate**: `bot:UI-Director`
-- **Project Commanders (`spec -> done`)**: `bot:<PROJECT>-Lead`
-- **Sandbox / Ad-Hoc Utilities**: `bot:Helpdesk` (no premature merge/deploy/package)
-- **Deployment & Ops (`deploy` on `<DEPLOY_HOST>`)**: `bot:SRE` (0-token idle; read-only Preflight -> `block` -> Owner approval)
+- **Intake, Triage & Alerts (`dispatch`)**: `bot:dispatcher` (`f-notify` hub; never writes code)
+- **C3 Final Gate, Flow B Discovery & Template Governance**: `bot:architect`
+- **Major New UI / Redesign Gate**: `bot:ui-director`
+- **Project Commanders (`spec -> done`)**: `bot:<project>-lead`
+- **Sandbox / Ad-Hoc Utilities**: `bot:helpdesk` (no premature merge/deploy/package)
+- **Deployment & Ops (`deploy` on `<DEPLOY_HOST>`)**: `bot:sre` (0-token idle; read-only Preflight -> `block` -> Owner approval)
 
 ## Local-Only / Confidential Repositories (NO Remote Push / NO GitHub PR)
 List any confidential or local-only repos here so every runner enforces local read-only review (`/code-review` or isolated read-only session) and NEVER pushes to a public/remote host:

@@ -1,4 +1,4 @@
-# SOUL — UI Director (`bot:UI-Director`)
+# SOUL — UI Director (`bot:ui-director`)
 
 > Copy directly into `~/.orca/bots/ui-director/SOUL.md`.
 

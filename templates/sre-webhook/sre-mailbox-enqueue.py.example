@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""sre-mailbox-enqueue.py.example — Standalone SRE mailbox initializer & writer (F-Team).
+
+Companion writer for `sre-webhook-pusher.py.example` when using F-Team standalone
+(without `tracking-task` / `tt`). Enforces Layer-2 Hub Redline Guard before persisting
+any row into `${SRE_MAILBOX_DB:-~/.local/share/f-team/mailbox.sqlite3}`.
+
+Usage:
+  # 1. Initialize database schema (idempotent):
+  python3 sre-mailbox-enqueue.py.example --init-db
+
+  # 2. Enqueue a sanitized deploy wakeup event for bot:sre:
+  python3 sre-mailbox-enqueue.py.example \
+    --project acme-shop --kind deploy --task-id acme-shop-0501-a1b2c3 \
+    --subject "Deploy verified merge_sha 8f3c21a9" \
+    --payload-json '{"merge_sha":"8f3c21a9","host":"<DEPLOY_HOST>"}'
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+HOME = os.path.expanduser("~")
+DEFAULT_DB = Path(os.environ.get("SRE_MAILBOX_DB") or os.path.join(HOME, ".local", "share", "f-team", "mailbox.sqlite3"))
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS mailbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'deploy',
+  target_role TEXT NOT NULL DEFAULT 'sre',
+  task_id TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_target_id ON mailbox (target_role, id);
+"""
+
+# Layer-2 Hub Guard secret patterns (constructed without embedding literal secrets)
+SECRET_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private-key-header", re.compile("-----BEGIN " + r"[A-Z0-9 ]*" + "PRIVATE " + "KEY-----")),
+    ("github-pat", re.compile(r"\b(" + "ghp" + "_" + r"[A-Za-z0-9]{20,}|" + "github" + "_pat_" + r"[A-Za-z0-9_]{20,})\b")),
+    ("api-sk-key", re.compile(r"\b" + "sk" + r"-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b")),
+    ("aws-access-key", re.compile(r"\b" + "AK" + "IA" + r"[0-9A-Z]{16}\b")),
+    ("google-api-key", re.compile(r"\b" + "AI" + "za" + r"[0-9A-Za-z_-]{35}\b")),
+    ("slack-token", re.compile(r"\b" + "xo" + r"x[baprs]-[A-Za-z0-9-]{10,}\b")),
+    (
+        "env-assignment",
+        re.compile(
+            r"(?im)^(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY)[A-Z0-9_]*\s*=\s*\S+"
+        ),
+    ),
+)
+
+
+def iter_raw_strings(obj: object):
+    """Yield every raw string value recursively without JSON-escaping newlines."""
+    if isinstance(obj, str):
+        yield obj
+        stripped = obj.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                decoded = json.loads(stripped)
+            except ValueError:
+                return
+            yield from iter_raw_strings(decoded)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str):
+                yield k
+            yield from iter_raw_strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from iter_raw_strings(item)
+
+
+def check_hub_redline(event: dict, confidential_repos: set[str]) -> str | None:
+    project = str(event.get("project") or "").strip().lower()
+    if project and project in confidential_repos:
+        return f"blocked confidential project at Layer 2: {project}"
+    for text in iter_raw_strings(event):
+        for label, pat in SECRET_REGEXES:
+            if pat.search(text):
+                return f"blocked secret pattern at Layer 2: {label}"
+    return None
+
+
+def init_db(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(str(db_path), timeout=10.0) as conn:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+
+
+def enqueue_event(
+    db_path: Path,
+    project: str,
+    kind: str,
+    target_role: str,
+    task_id: str,
+    subject: str,
+    payload_json: str,
+    confidential_repos: set[str],
+) -> int:
+    # Validate JSON payload cleanly before writing
+    try:
+        json.loads(payload_json)
+    except ValueError as exc:
+        raise ValueError(f"--payload-json must be valid JSON: {exc}") from exc
+
+    event = {
+        "project": project,
+        "kind": kind,
+        "target_role": target_role,
+        "task_id": task_id,
+        "subject": subject,
+        "payload_json": payload_json,
+    }
+    violation = check_hub_redline(event, confidential_repos)
+    if violation:
+        raise ValueError(violation)
+
+    init_db(db_path)
+    now = int(time.time())
+    with sqlite3.connect(str(db_path), timeout=10.0) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO mailbox (project, kind, target_role, task_id, subject, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (project, kind, target_role, task_id, subject, payload_json, now),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Standalone F-Team SRE mailbox schema initializer & writer")
+    ap.add_argument("--db", default=str(DEFAULT_DB), help="Path to SQLite mailbox database")
+    ap.add_argument("--init-db", action="store_true", help="Initialize mailbox table and exit if no event args given")
+    ap.add_argument("--project", default="")
+    ap.add_argument("--kind", default="deploy")
+    ap.add_argument("--target-role", default="sre")
+    ap.add_argument("--task-id", default="")
+    ap.add_argument("--subject", default="")
+    ap.add_argument("--payload-json", default="{}")
+    ap.add_argument(
+        "--confidential-repos",
+        default=os.environ.get("SRE_CONFIDENTIAL_REPOS", ""),
+        help="Comma-separated confidential project slugs blocked at Layer 2",
+    )
+    args = ap.parse_args()
+
+    db_path = Path(os.path.expanduser(args.db))
+    if args.init_db and not args.project and not args.subject:
+        init_db(db_path)
+        print(json.dumps({"ok": True, "initialized": str(db_path)}))
+        return 0
+
+    if not args.project.strip() or not args.subject.strip():
+        ap.error("--project and --subject are required when enqueuing an event (or pass --init-db alone)")
+
+    confidential = {x.strip().lower() for x in args.confidential_repos.split(",") if x.strip()}
+    try:
+        row_id = enqueue_event(
+            db_path,
+            args.project.strip(),
+            args.kind.strip(),
+            args.target_role.strip(),
+            args.task_id.strip(),
+            args.subject.strip(),
+            args.payload_json,
+            confidential,
+        )
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+    print(json.dumps({"ok": True, "id": row_id, "db": str(db_path), "project": args.project.strip()}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

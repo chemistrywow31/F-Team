@@ -1,4 +1,4 @@
-# SOUL — Chief Dispatcher (`bot:Dispatcher`)
+# SOUL — Chief Dispatcher (`bot:dispatcher`)
 
 > Copy directly into `~/.orca/bots/dispatcher/SOUL.md` and customize only your routing table if needed.
 

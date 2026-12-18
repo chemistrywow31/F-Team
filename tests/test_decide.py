@@ -179,6 +179,61 @@ class TestDecide(unittest.TestCase):
         st2 = self.run_cli("stale", "--days", "90", "--json")
         self.assertEqual(st2["stale_count"], 0)
 
+    def test_security_redlines_always_override_permissive_policies_on_everyday_phrases(self) -> None:
+        self.run_cli("init")
+        # Add an ordinary permissive AUTO_DECIDE policy matching `deploy` and `staging`
+        self.run_cli(
+            "put",
+            "--scope",
+            "*",
+            "--category",
+            "ops",
+            "--action",
+            "AUTO_DECIDE",
+            "--title",
+            "Staging deploys are automatic",
+            "--rule",
+            "Deploy staging builds automatically without asking",
+            "--keywords",
+            "deploy,staging,push,restart,更新",
+        )
+
+        # Everyday phrasing for prod, plurals, push-to-main, and Chinese redlines MUST ALL return MUST_ASK
+        redline_phrases = [
+            "deploy to prod",
+            "deploy new api tokens",
+            "push directly to main",
+            "push commits to master",
+            "rotate api keys in staging",
+            "deploy secrets to server",
+            "force push feature branch",
+            "正式機重啟",
+            "更新正式環境金鑰",
+            "部署到生產環境",
+            "強推分支",
+            "直推 main",
+            "公開倉發布密鑰",
+        ]
+        for phrase in redline_phrases:
+            res = self.run_cli("match", "--project", "acme-shop", "--topic", phrase, "--json")
+            self.assertEqual(
+                res["outcome"],
+                "MUST_ASK",
+                f"redline phrase '{phrase}' must ALWAYS return MUST_ASK (got {res['outcome']})",
+            )
+            self.assertEqual(res["reason"], "security_redline", f"expected security_redline for '{phrase}'")
+
+        # Non-redline word containing 'prod' substring ('product') MUST NOT false-match bare 'prod'
+        ok_staging = self.run_cli(
+            "match",
+            "--project",
+            "acme-shop",
+            "--topic",
+            "deploy product catalog to staging",
+            "--json",
+        )
+        self.assertEqual(ok_staging["outcome"], "AUTO_DECIDE")
+
 
 if __name__ == "__main__":
     unittest.main()

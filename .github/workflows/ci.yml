@@ -21,7 +21,7 @@ jobs:
         run: pip install ruff
 
       - name: Lint Python code (L2)
-        run: ruff check bin/f-guard-safety.py bin/f-codemap bin/f-gc bin/f-notify bin/f-task-sync bin/f-decide bin/f-verify templates/sre-webhook/sre-webhook-pusher.py.example tests
+        run: ruff check bin/f-guard-safety.py bin/f-codemap bin/f-gc bin/f-notify bin/f-task-sync bin/f-decide bin/f-verify templates/sre-webhook/sre-webhook-pusher.py.example templates/sre-webhook/sre-mailbox-enqueue.py.example tests
 
       - name: Check Shell syntax (L2)
         run: bash -n install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project templates/workstation/backup-workstation.sh.example

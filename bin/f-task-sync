@@ -83,6 +83,7 @@ STAGE_ALIASES = {
     "sre": "deploy",
     "ship": "deploy",
     "done": "done",
+    "closed": "done",
 }
 
 STATE_MAP = {
