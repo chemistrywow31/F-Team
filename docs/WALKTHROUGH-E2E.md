@@ -119,7 +119,7 @@ git add src/webhooks/refund.py migrations/004_refund_events.sql tests/test_refun
 git commit -m "feat(refund): add HMAC-verified idempotent refund webhook"
 ```
 
-> **配對 `tracking-task` (`tt`) 時**：執行 `tt-sync update <id> --stage dev --runner claude`，搭配 `tt-hook-ping.sh` 心跳 Hook，看板角色會即時顯示正在編輯與跑指令。
+> **配對 `tracking-task` (`tt`) 時**：執行 `tt-sync update acme-shop-0501-a1b2c3 dev --runner claude --next "Implement PR-2 in isolated child worktree"`，搭配 `tt-hook-ping.sh` 心跳 Hook，看板角色會即時顯示正在編輯與跑指令。
 
 ---
 
@@ -196,7 +196,8 @@ python3 "$HOME/.local/bin/sre-webhook-pusher.py"
 
 > **路徑 B — 配對 `tracking-task` (`tt`) 時（免手接 SQLite 寫入器）**：
 > ```bash
-> tt-sre dispatch --project acme-shop --task-id acme-shop-0501-a1b2c3 --sha "$MERGE_SHA" --host "<DEPLOY_HOST>"
+> tt-sre dispatch acme-shop "Deploy verified refund webhook to <DEPLOY_HOST>" \
+>   --task-id acme-shop-0501-a1b2c3 --sha "$MERGE_SHA"
 > # 由背景常駐的 tt-hub-webhook-pusher 自動讀取共享 Mailbox 並推送簽章 Webhook 喚醒 bot:sre
 > ```
 
@@ -225,7 +226,7 @@ f-task-sync update acme-shop-0501-a1b2c3 done --sha "$MERGE_SHA" \
 f-task-sync board acme-shop
 ```
 
-> **配對 `tracking-task` (`tt`) 時**：`bot:sre` 執行 `tt-sre done --task-id acme-shop-0501-a1b2c3 --sha "$MERGE_SHA" --health "200 OK"`，8-bit 實況看板立即切到 `done` 並記錄部署證據。
+> **配對 `tracking-task` (`tt`) 時**：`bot:sre` 執行 `tt-sre done acme-shop-0501-a1b2c3 --project acme-shop --sha "$MERGE_SHA" --host "<DEPLOY_HOST>" --healthcheck "GET /health 200 OK, 0.0% 5m error rate"`，8-bit 實況看板立即切到 `done` 並記錄部署證據。
 
 整趟流程結束時：
 - 受保護母目錄 `$HOME/repos/` 零污染、隔離 worktree 與合併分支已由 `f-gc` 清空。

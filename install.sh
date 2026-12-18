@@ -11,6 +11,7 @@ Usage: ./install.sh [OPTIONS]
 Options:
   --dry-run       Show planned actions without modifying any files
   --prefix DIR    Install binaries into DIR/bin (default: $HOME/.local)
+  --force         Replace existing symlinks pointing to a different target (prints previous target)
   --with-skills   Symlink portable skills into $HOME/.agents/skills/
   --with-claude   Also link skills into $HOME/.claude/skills/ and print Claude hook snippet
   --with-grok     Also link skills into $HOME/.grok/skills/ and print Grok hook/config snippets
@@ -19,6 +20,7 @@ EOF
 }
 
 DRY_RUN=0
+FORCE=0
 PREFIX="${HOME}/.local"
 WITH_SKILLS=0
 WITH_CLAUDE=0
@@ -27,6 +29,7 @@ WITH_GROK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
+    --force) FORCE=1; shift ;;
     --prefix)
       [ $# -ge 2 ] || { echo "ERROR: --prefix requires a directory argument" >&2; exit 2; }
       PREFIX="$2"; shift 2
@@ -63,11 +66,15 @@ link_item() {
       echo "  [ok] $dst -> $src"
       return 0
     fi
+    if [ "$FORCE" != "1" ]; then
+      echo "  [skip] $dst already symlinks to '$cur' (refusing to replace foreign symlink; pass --force to replace)" >&2
+      return 0
+    fi
     if [ "$DRY_RUN" = "1" ]; then
-      echo "  [dry-run] update symlink $dst -> $src"
+      echo "  [dry-run] replace symlink $dst (was -> $cur) -> $src"
     else
       ln -sfn "$src" "$dst"
-      echo "  [updated] $dst -> $src"
+      echo "  [replaced] $dst (was -> $cur) -> $src"
     fi
   elif [ -e "$dst" ]; then
     echo "  [skip] $dst already exists as a regular file/dir (refusing to overwrite)" >&2

@@ -48,9 +48,14 @@ SECRET_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "env-assignment",
         re.compile(
-            r"(?im)^(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY)[A-Z0-9_]*\s*=\s*\S+"
+            r"(?i)(?:^|[\s;'\"(])(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY)[A-Z0-9_]*\s*=\s*\S+"
         ),
     ),
+)
+
+SECRET_KEY_NAME_RE = re.compile(
+    r"(?:secret|token|passw(?:or)?d|private[_-]?key|api[_-]?key|access[_-]?key|signing[_-]?key|credential)",
+    re.IGNORECASE,
 )
 
 
@@ -103,11 +108,44 @@ def iter_raw_strings(obj: object):
             yield from iter_raw_strings(item)
 
 
+def find_secret_kv_violation(obj: object) -> str | None:
+    """Detect JSON key-value secret fields such as {"DB_PASSWORD": "s3cr3t"} recursively."""
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                decoded = json.loads(stripped)
+            except ValueError:
+                return None
+            return find_secret_kv_violation(decoded)
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            has_secret_val = (isinstance(v, str) and bool(v.strip())) or (
+                isinstance(v, (int, float)) and not isinstance(v, bool)
+            )
+            if isinstance(k, str) and SECRET_KEY_NAME_RE.search(k) and has_secret_val:
+                return f"blocked secret key-value field: {k}"
+            nested = find_secret_kv_violation(v)
+            if nested:
+                return nested
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            nested = find_secret_kv_violation(item)
+            if nested:
+                return nested
+    return None
+
+
 def check_redline(event: dict, confidential_repos: set[str], extra_deny: list[str]) -> str | None:
-    """Layer-1 egress guard: scan raw string fields & decoded payload_json BEFORE network send."""
+    """Layer-1 egress guard: scan raw string fields, JSON secret keys & decoded payload_json BEFORE network send."""
     project = str(event.get("project") or "").strip().lower()
     if project and project in confidential_repos:
         return f"blocked confidential project: {project}"
+
+    kv_violation = find_secret_kv_violation(event)
+    if kv_violation:
+        return kv_violation
 
     for text in iter_raw_strings(event):
         for label, pat in SECRET_REGEXES:

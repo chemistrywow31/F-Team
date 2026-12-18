@@ -27,42 +27,47 @@ git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
 git clone https://github.com/chemistrywow31/tracking-task.git "$HOME/workspaces/tracking-task"
 ```
 
-### Step 1：安裝 `F-Team`（安全護欄、L2 閘門、Skills 與 Pattern B 規則）
-```bash
-cd "$HOME/workspaces/F-Team"
-cp -n templates/pattern-b/LOCAL-FACTORY-POINTER.md.example \
-      "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-
-./bin/f-bootstrap --with-skills --init-decisions \
-  --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-```
-
-### Step 2：安裝 `tracking-task` (`tt`)（務必在 `f-bootstrap` 之後執行）
+### Step 1：安裝 `tracking-task` (`tt`)（先裝可讓 `pipeline-builder` 免 `--force` 自然歸屬 `tt`）
 ```bash
 cd "$HOME/workspaces/tracking-task"
 
-# 在 f-bootstrap 之後執行，使 ~/.agents/skills/pipeline-builder 指向 tt 的 Schema v1 正本
+# 安裝所有 tt-* CLI、初始化 chmod 600 ~/.config/tt/*，並連結 tt 正本 skills/pipeline-builder
 ./scripts/install-cli --init-config --with-skills
 
 # 若同時使用 Claude Code / Codex / Grok，可加上對應旗標一併連結：
 # ./scripts/install-cli --init-config --with-skills --with-claude --with-codex --with-grok
 
-# 替代方式（Python editable 安裝，適合想直接開發 tt 原始碼時使用）：
+# 替代方式（Python editable 安裝，適合直接開發 tt 原始碼時使用）：
 # python3 -m pip install -e .
 ```
-> 確認 `~/.local/bin` 在 `PATH` 中，執行 `which f-guard-safety.py f-check tt-sync tt-sense tt-serve` 皆應有輸出。
+
+> **若你先前已獨立安裝過 `F-Team`**：兩倉安裝器預設都會保護外部軟連結（絕不盲目覆蓋，亦無需使用全域 `--force`）。只要用這段安全檢查只移除指向 `F-Team` 的單一 `pipeline-builder` 軟連結，再執行上方 `./scripts/install-cli --init-config --with-skills` 即可無痛交棒給 `tt`：
+> ```bash
+> pb="$HOME/.agents/skills/pipeline-builder"
+> if [ -L "$pb" ] && [ "$(readlink "$pb")" = "$HOME/workspaces/F-Team/skills/pipeline-builder" ]; then
+>   rm "$pb"
+> fi
+> ```
+
+### Step 2：安裝 `F-Team`（安全護欄、L2 閘門、Skills 與 Pattern B 規則）
+```bash
+cd "$HOME/workspaces/F-Team"
+mkdir -p "$HOME/.config/f-team"
+cp -n templates/pattern-b/LOCAL-FACTORY-POINTER.md.example \
+      "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+
+# 冪等安裝 f-* CLI 與其餘 Skills（install.sh 會自動保留 Step 1 由 tt 建立的 pipeline-builder 軟連結，
+# 且日後任意順序重跑任一安裝器皆不會互相覆蓋）
+./bin/f-bootstrap --with-skills --init-decisions \
+  --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+```
+> 確認 `~/.local/bin` 在 `PATH` 中，執行 `which f-guard-safety.py f-check tt-sync tt-sense tt-sre tt-serve` 皆應有輸出。
 
 ### Step 3：對齊設定檔與共用 SQLite 資料庫
+Step 1 的 `--init-config` 已自動以 `chmod 600` 建立 `~/.config/tt/{factory.toml,local.json,pipelines.json}`（若先前略過 `--init-config`，可手動從 `examples/*.example` 複製並 `chmod 600`）：
 ```bash
-cd "$HOME/workspaces/tracking-task"
-mkdir -p "$HOME/.config/tt"
-
-# 1. 複製並鎖定權限（chmod 600，絕不提交至 Git）
-cp -n examples/local.json.example     "$HOME/.config/tt/local.json"     && chmod 600 "$HOME/.config/tt/local.json"
-cp -n examples/pipelines.json.example "$HOME/.config/tt/pipelines.json" && chmod 600 "$HOME/.config/tt/pipelines.json"
-cp -n examples/factory.toml.example   "$HOME/.config/tt/factory.toml"   && chmod 600 "$HOME/.config/tt/factory.toml"
-
-# 2. 編輯上述三個檔案填入你的專案路徑與流水線，然後初始化 tt 任務庫：
+# 1. 編輯 ~/.config/tt/{local.json,pipelines.json,factory.toml} 填入你的專案路徑與流水線
+# 2. 初始化 tt 任務庫：
 tt-sync board
 ```
 
@@ -104,11 +109,11 @@ tt-serve --port 8764
 # 1. 新增任務（看板出現 dispatch / ready 卡片）
 TASK_ID="$(tt-sync add acme-shop "Verify live paired board" --stage dispatch --complexity C1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
-# 2. 切換至 dev（角色走到工作站開始運作）
-tt-sync update "$TASK_ID" --stage dev --runner claude --next "Running live smoke"
+# 2. 切換至 dev（state 為必填位置參數；dev 自動設定 state=running 與 stage=dev）
+tt-sync update "$TASK_ID" dev --runner claude --next "Running live smoke"
 
-# 3. 結案並乾跑一次 0-Token 背景感知（卡片收束完成，tt-sense 0 錯誤）
-tt-sync update "$TASK_ID" --stage done --sha "smoke000"
+# 3. 結案並乾跑一次 0-Token 背景感知（done 自動設定 state=closed 與 stage=done）
+tt-sync update "$TASK_ID" done --sha "smoke000"
 tt-sense --dry-run
 ```
 

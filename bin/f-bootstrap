@@ -21,7 +21,7 @@ Options:
   --with-codex         Also link rules for Codex ($HOME/.codex/)
   --with-agy           Also link rules for Antigravity / Gemini ($HOME/.gemini/)
   --link-rules FILE    Symlink external Pattern B local pointer file to installed runners
-  --force              Allow --link-rules to replace an existing symlink pointing elsewhere
+  --force              Allow replacing existing foreign symlinks (prints previous target)
   --init-decisions     Seed baseline security_redline policies via `f-decide init`
   -h, --help           Show this help message
 EOF
@@ -155,6 +155,7 @@ echo ""
 echo "[2/4] Running idempotent F-Team installer"
 INSTALL_ARGS=(--prefix "$PREFIX")
 [ "$DRY_RUN" = "1" ] && INSTALL_ARGS+=(--dry-run)
+[ "$FORCE" = "1" ] && INSTALL_ARGS+=(--force)
 [ "$WITH_SKILLS" = "1" ] && INSTALL_ARGS+=(--with-skills)
 [ "$WITH_CLAUDE" = "1" ] && INSTALL_ARGS+=(--with-claude)
 [ "$WITH_GROK" = "1" ] && INSTALL_ARGS+=(--with-grok)

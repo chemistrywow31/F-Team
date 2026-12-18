@@ -260,6 +260,61 @@ class TestBootstrapAndVerify(unittest.TestCase):
             by_id = {c["id"]: c["status"] for c in json.loads(v_broken.stdout)["checks"]}
             self.assertEqual(by_id["runner_claude"], "FAIL")
 
+    def test_install_sh_and_bootstrap_preserve_foreign_bin_and_skill_symlinks_unless_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_home = base / "home"
+            fake_home.mkdir()
+            prefix = fake_home / ".local"
+            bin_dir = prefix / "bin"
+            skills_dir = fake_home / ".agents" / "skills"
+            bin_dir.mkdir(parents=True)
+            skills_dir.mkdir(parents=True)
+            env = self._make_env(fake_home)
+
+            # Simulate a foreign tracking-task pipeline-builder skill and a user-owned f-check binary symlink
+            foreign_pb = base / "tt-repo" / "skills" / "pipeline-builder"
+            foreign_pb.mkdir(parents=True)
+            (foreign_pb / "SKILL.md").write_text("# tt pipeline-builder\n", encoding="utf-8")
+            pb_link = skills_dir / "pipeline-builder"
+            pb_link.symlink_to(foreign_pb)
+
+            foreign_bin = base / "custom-bin" / "f-check"
+            foreign_bin.parent.mkdir(parents=True)
+            foreign_bin.write_text("#!/usr/bin/env bash\necho custom\n", encoding="utf-8")
+            foreign_bin.chmod(0o755)
+            fcheck_link = bin_dir / "f-check"
+            fcheck_link.symlink_to(foreign_bin)
+
+            # 1. Without --force: f-bootstrap --with-skills MUST preserve both foreign symlinks
+            r_keep = subprocess.run(
+                ["bash", str(BOOTSTRAP), "--prefix", str(prefix), "--with-skills"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(Path(os.readlink(pb_link)), foreign_pb)
+            self.assertEqual(Path(os.readlink(fcheck_link)), foreign_bin)
+            self.assertIn(str(foreign_pb), r_keep.stderr)
+            self.assertIn(str(foreign_bin), r_keep.stderr)
+            # Other F-Team skills and CLIs were still installed normally
+            self.assertEqual(Path(os.readlink(skills_dir / "task-loop")).resolve(), (REPO_ROOT / "skills" / "task-loop").resolve())
+            self.assertEqual(Path(os.readlink(bin_dir / "f-decide")).resolve(), (REPO_ROOT / "bin" / "f-decide").resolve())
+
+            # 2. With --force: replaces both foreign symlinks and prints previous targets
+            r_force = subprocess.run(
+                ["bash", str(BOOTSTRAP), "--prefix", str(prefix), "--with-skills", "--force"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(Path(os.readlink(pb_link)).resolve(), (REPO_ROOT / "skills" / "pipeline-builder").resolve())
+            self.assertEqual(Path(os.readlink(fcheck_link)).resolve(), (REPO_ROOT / "bin" / "f-check").resolve())
+            self.assertIn(str(foreign_pb), r_force.stdout)
+            self.assertIn(str(foreign_bin), r_force.stdout)
+
     def test_sre_webhook_pusher_redline_batching_empty_secret_and_missing_db(self) -> None:
         pusher = _load_module("sre_webhook_pusher", SRE_PUSHER)
         with tempfile.TemporaryDirectory() as tmp:
@@ -323,11 +378,23 @@ class TestBootstrapAndVerify(unittest.TestCase):
             self.assertNotEqual(p_missing_db.returncode, 0)
             self.assertIn("Mailbox DB not found", p_missing_db.stderr)
 
-            # 4. Layer-1 redline MUST block .env lines, multi-line values, and tokens right after newline
+            # 4. Layer-1 redline MUST block .env lines, indented/inline env, JSON secret keys, multi-line values, and tokens after newline
             fake_pat = "ghp" + "_" + ("a" * 24)
             cases = [
                 ("confidential", {"project": "vault-repo", "subject": "deploy"}, {"vault-repo"}),
                 ("env-in-subject", {"project": "acme-shop", "subject": "note\nDB_PASSWORD=supersecret"}, set()),
+                ("indented-env-line", {"project": "acme-shop", "subject": "cfg:\n  DB_PASSWORD=s3cr3t"}, set()),
+                ("inline-env-assignment", {"project": "acme-shop", "subject": "run with DB_PASSWORD=s3cr3t"}, set()),
+                (
+                    "json-kv-secret",
+                    {"project": "acme-shop", "payload_json": json.dumps({"DB_PASSWORD": "s3cr3t"})},
+                    set(),
+                ),
+                (
+                    "nested-json-kv-secret",
+                    {"project": "acme-shop", "payload_json": json.dumps({"cfg": {"api_key": "abc123"}})},
+                    set(),
+                ),
                 (
                     "env-in-payload-json",
                     {"project": "acme-shop", "payload_json": json.dumps({"note": "line1\nDB_PASSWORD=supersecret\nline3"})},
@@ -359,25 +426,30 @@ class TestBootstrapAndVerify(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            # Layer-2 hub guard rejects secret on enqueue
-            bad_enq = subprocess.run(
-                [
-                    sys.executable,
-                    str(SRE_ENQUEUE),
-                    "--db",
-                    str(db_f),
-                    "--project",
-                    "acme-shop",
-                    "--subject",
-                    "bad",
-                    "--payload-json",
-                    json.dumps({"leak": f"line\n{fake_pat}"}),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(bad_enq.returncode, 0)
+            # Layer-2 hub guard rejects secrets (token after newline, JSON KV secret, inline env) on enqueue
+            for bad_payload in (
+                json.dumps({"leak": f"line\n{fake_pat}"}),
+                json.dumps({"DB_PASSWORD": "s3cr3t"}),
+                json.dumps({"cmd": "run with DB_PASSWORD=s3cr3t"}),
+            ):
+                bad_enq = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SRE_ENQUEUE),
+                        "--db",
+                        str(db_f),
+                        "--project",
+                        "acme-shop",
+                        "--subject",
+                        "bad",
+                        "--payload-json",
+                        bad_payload,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_enq.returncode, 0, f"Layer-2 enqueue MUST reject: {bad_payload}")
 
             # Enqueue TWO distinct deploys for the SAME project + ONE exact duplicate of deploy #1
             for task_id, sha in (("t-1", "aaaa1111"), ("t-1", "aaaa1111"), ("t-2", "bbbb2222")):
