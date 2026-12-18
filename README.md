@@ -2,10 +2,217 @@
 
 > **只要你的機器已經裝好 Orca，讀完這個倉庫就能 100% 從零複製整套「個人 AI 軟體工廠」——零第三方 Python 依賴、零私有耦合、零機密外洩，原生跨 Claude Code、Codex、Antigravity 與 Grok CLI。**
 
-👉 **已經裝好 Orca？直接從這裡開始**：
-- **一步到位安裝與 6 角色複製手冊**：[`docs/QUICKSTART-ORCA.md`](docs/QUICKSTART-ORCA.md)（含目錄衛生、多執行器優雅降級、`f-bootstrap` 與 `f-verify` `0 FAIL` 清單）
-- **雙倉升級配對（`F-Team` ↔ `tracking-task`）**：[`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md)（8-bit 實況看板、0-Token `tt-sense`、即時心跳、`tt-sre` 與 9 工具 MCP）
-- **單一專案完整實戰演練（`acme-shop`）**：[`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md)（從 Owner 下單 → 7 階段流水線 → C3 雙審同 SHA 合併 → Webhook 喚醒 SRE 驗真上線）
+👉 **已經裝好 Orca？直接照下方指南從頭執行到底（免翻子文件）**：
+- **端到端雙倉建置主手冊（下方直接內嵌）**：[`#llm-executable-two-repo-setup-guideline-f-team--tracking-task`](#llm-executable-two-repo-setup-guideline-f-team--tracking-task)（給任何 LLM 或開發者照順序複製貼上即可完成整套個人 AI 軟體工廠）
+- **進階與專題子手冊**：[`docs/QUICKSTART-ORCA.md`](docs/QUICKSTART-ORCA.md)（獨立 `F-Team` 詳解）｜[`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md)（雙倉進階與完整 CLI 對照）｜[`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md)（`acme-shop` 7 階段＋SRE 實戰演練）
+
+---
+
+## LLM-Executable Two-Repo Setup Guideline (`F-Team` + `tracking-task`)
+
+> **Execution Contract for LLMs & Humans**: Execute **Prerequisites -> Steps 1–5 -> Verification** top-to-bottom on a fresh machine. Every command is copy-pasteable, idempotent, zero third-party Python dependencies, and never clobbers existing user hooks or foreign symlinks.
+
+### 0. Prerequisites & Side-by-Side Directory Layout
+
+- **Required tools**: `git`, `python3` (`>=3.10`), `bash`, **Orca** installed, plus **at least 1 supported AI runner** (`Claude Code` / `Codex` / `Antigravity` / `Grok CLI` — graceful fallback when only 1–2 runners are installed; uninstalled runners report `SKIP` in `f-verify` and keep `0 FAIL`).
+- **Recommended optional tools**: `gh`, `ruff`, `gitleaks`.
+
+Clone both repositories side-by-side into `$HOME/workspaces/` and put `$HOME/.local/bin` on `PATH`:
+
+```bash
+mkdir -p "$HOME/repos" "$HOME/workspaces" "$HOME/.local/bin" "$HOME/.agents/skills"
+export PATH="$HOME/.local/bin:$PATH"   # persist this line in ~/.zshrc or ~/.bashrc
+
+git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
+git clone https://github.com/chemistrywow31/tracking-task.git "$HOME/workspaces/tracking-task"
+```
+
+| Path | Ownership & Purpose | Boundary |
+|---|---|---|
+| `$HOME/workspaces/F-Team` | Workflow OS, Pattern B rules, C0–C3 gates, `f-*` CLIs, 6-role Bot `SOUL.md` templates | Public OSS repo (zero private state) |
+| `$HOME/workspaces/tracking-task` | Live control plane, `tt-*` CLIs, 8-bit Web UI (`127.0.0.1:8764`), 9-tool MCP, canonical `pipeline-builder` | Public OSS repo (zero private state) |
+| `$HOME/repos/` | Primary repo checkouts (`FTEAM_PROTECTED_ROOTS`) | Zero stray files / zero manual worktrees |
+| `$HOME/.config/{f-team,tt}/` | Machine-local configs (`config.env`, `LOCAL-FACTORY-POINTER.md`, `local.json`, `pipelines.json`, `factory.toml`) | `chmod 600`, strictly **outside Git** |
+| `$HOME/.local/{bin,state/tt,share/f-team}/` | Exposed `f-*` & `tt-*` CLI symlinks + local SQLite databases | Machine-local runtime state |
+
+---
+
+### Step 1 — Initialize Pattern B Local Pointer & Bootstrap `F-Team`
+
+```bash
+cd "$HOME/workspaces/F-Team"
+mkdir -p "$HOME/.config/f-team"
+[ -e "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" ] || \
+  cp -n templates/pattern-b/LOCAL-FACTORY-POINTER.md.example \
+        "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+
+# Optional dry-run preview (modifies nothing):
+# ./bin/f-bootstrap --dry-run --with-skills --init-decisions --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+
+./bin/f-bootstrap --with-skills --init-decisions \
+  --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+chmod 600 "$HOME/.config/f-team/config.env"
+```
+
+- `LOCAL-FACTORY-POINTER.md` lives strictly outside Git; edit it with your local paths and bot routing.
+- `f-bootstrap` links all 12 `f-*` CLIs into `~/.local/bin/`, links portable skills (`task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`, creates `~/.config/f-team/config.env` if absent, seeds `security_redline` policies (`f-decide init`), and symlinks global rules only into installed runners (**graceful fallback; skips existing foreign user symlinks/files unless `--force` is passed**). Add `--with-claude` / `--with-grok` if you also use runner-specific skill directories.
+- Edit `~/.config/f-team/config.env` to set `FTEAM_PROTECTED_ROOTS="$HOME/repos"` (and optional `FTEAM_REPO_MAP`).
+
+---
+
+### Step 2 — Install `tracking-task` (`tt`) CLI, Skills & `0600` Configs
+
+```bash
+cd "$HOME/workspaces/tracking-task"
+
+# Optional dry-run preview:
+# ./scripts/install-cli --dry-run --init-config --with-skills
+
+./scripts/install-cli --init-config --with-skills
+# Optional runner-specific skill dirs: append --with-claude --with-codex --with-grok
+
+# Enforce strict owner-only 0600 permissions (tt.paths requires 0600 on local.json) & initialize tasks.sqlite3
+chmod 600 "$HOME/.config/tt/local.json" \
+          "$HOME/.config/tt/pipelines.json" \
+          "$HOME/.config/tt/factory.toml"
+tt-sync board
+```
+
+- **Safe automatic skill handoff**: `./scripts/install-cli --with-skills` automatically upgrades an `F-Team`-owned `~/.agents/skills/pipeline-builder` symlink (`*/F-Team/skills/pipeline-builder`) to `tracking-task/skills/pipeline-builder` (printing `[upgrade]`, **no blanket `--force` needed**), while continuing to protect all other foreign symlinks/regular files. Re-running `F-Team`'s `f-bootstrap` later preserves `tt`'s canonical copy.
+- **CLIs exposed in `~/.local/bin/`**: `tt`, `tt-sync`, `tt-sense`, `tt-hook-ping`, `tt-hook-ping.sh`, `tt-sre`, `tt-verify-merge`, `tt-gc`, `tt-mem`, `tt-mail`, `tt-mcp`, `tt-hub-mcp`, `tt-hubd`, `tt-hub-sync`, `tt-serve`, `tt-track`, `tt-hub-webhook-pusher`.
+- **Optional (recommended) shared SQLite DB alignment**: set `FTEAM_TASK_DB="$HOME/.local/state/tt/tasks.sqlite3"` in `~/.config/f-team/config.env` so `f-task-sync`, `f-verify`, and `tt-sync` share the exact same task database; register your projects under `[projects.<slug>]` in `~/.config/tt/factory.toml`.
+
+---
+
+### Step 3 — Wire Multi-Runner Hooks & Optional 9-Tool Hub MCP
+
+Neither installer overwrites existing user hook configs. Merge `f-guard-safety.py` (`PreToolUse` safety guard) + `tt-hook-ping.sh` (`<30ms` non-blocking heartbeat) + optional 9-tool `tt mcp` (`tracking-task/examples/hub-mcp-client-configs.json`) **only for the AI runner(s) installed on this machine** (skip uninstalled runners):
+
+| Runner | Hook Config File | Safety Hook (`F-Team` `PreToolUse`) | Heartbeat Hook (`tracking-task` `SessionStart`/`PostToolUse`/`Stop`) | Optional 9-Tool Hub MCP (`tt mcp`) |
+|---|---|---|---|---|
+| **Claude Code** | `~/.claude/settings.json` | `$HOME/.local/bin/f-guard-safety.py --runtime claude` (`F-Team/hooks/claude-settings.example.json`) | `tt-hook-ping.sh --runtime claude --event session_start\|tool_use\|stop` (`tracking-task/hooks/claude-settings.example.json`) | `claude mcp add tt-hub -- tt mcp` (or `~/.claude.json`) |
+| **Codex CLI** | `~/.codex/hooks.json` + `~/.codex/rules/f-team-safety.rules` | `$HOME/.local/bin/f-guard-safety.py --runtime codex` (`F-Team/hooks/codex-hooks.example.json` + `codex-safety.example.rules`) | `tt-hook-ping.sh --runtime codex --event session_start\|tool_use\|stop` (`tracking-task/hooks/codex-hooks.example.json`) | `codex mcp add tt-hub -- tt mcp` (or `~/.codex/config.toml`) |
+| **Antigravity / Gemini** | `~/.gemini/config/hooks.json` | `$HOME/.local/bin/f-guard-safety.py --runtime agy` (`F-Team/hooks/antigravity-hooks.example.json`) | `tt-hook-ping.sh --runtime gemini --event session_start\|tool_use\|stop` (`tracking-task/hooks/gemini-hooks.example.json`) | Merge `antigravity` (`~/.gemini/antigravity/mcp_config.json`) or `gemini-cli` (`~/.gemini/settings.json`) from `hub-mcp-client-configs.json` |
+| **Grok CLI** | `~/.grok/hooks.json` + `~/.grok/config.toml` | `$HOME/.local/bin/f-guard-safety.py --runtime grok` (`F-Team/hooks/grok-hook.example.json` + `grok-config.example.toml`) | `tt-hook-ping.sh --runtime grok --event session_start\|tool_use\|stop` (`tracking-task/hooks/grok-hook.example.json`) | Merge `grok` block from `hub-mcp-client-configs.json` into `~/.grok/config.toml` |
+
+> For each managed Git repository, attach the 0-token L2 pre-commit hook once: `ln -sf "$HOME/.local/bin/f-pre-commit" <repo>/.git/hooks/pre-commit`. Copy-pasteable merged JSON blocks are in `tracking-task/docs/PAIRING-WITH-F-TEAM.md` and [`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md).
+
+---
+
+### Step 4 — Create the 6-Role Orca Bot Roster & Mount `SOUL.md`
+
+Run `orca bot create --offer` **from an existing Orca bot chat** (or create all 6 bots directly in Orca UI **Bots → New Bot**). When using `--offer`, the **Owner must click Accept (Create bot)** on each card in Orca UI before mounting `SOUL.md`:
+
+```bash
+orca bot create --offer --name 'dispatcher'  --purpose 'Chief Dispatcher: intake, triage, routing, backlog and alert hub'
+orca bot create --offer --name 'architect'   --purpose 'Chief Architect: Flow B discovery, C3 final gate and governance'
+orca bot create --offer --name 'ui-director' --purpose 'UI Director: major UI and visual redesign real-browser gate'
+orca bot create --offer --name 'acme-lead'   --purpose 'Project Commander for acme-shop (spec -> dev -> test -> review -> done)'
+orca bot create --offer --name 'helpdesk'    --purpose 'Ad-hoc sandbox utility engineer (no premature merge, deploy, or package)'
+orca bot create --offer --name 'sre'         --purpose 'Event-woken Deployment and Ops SRE (preflight -> block -> execute)'
+```
+
+After every bot exists under `$HOME/.orca/bots/<role>/`, mount each `F-Team` `SOUL.md` template safely (backing up Orca's 1-line `--purpose` starter file on brand-new bots while protecting any already-customized `SOUL.md`) and optionally attach the 9-tool `tt-mcp` Hub server:
+
+```bash
+cd "$HOME/workspaces/F-Team"
+for role in dispatcher architect ui-director helpdesk sre; do
+  dir="$HOME/.orca/bots/${role}"
+  soul="${dir}/SOUL.md"
+  [ -d "$dir" ] || continue
+  if [ ! -e "$soul" ]; then
+    cp -n "templates/orca-bots/${role}/SOUL.md" "$soul"
+  elif [ "$(wc -l < "$soul")" -le 2 ] && [ ! -e "${soul}.bak" ]; then
+    # Brand-new bot seeded by Orca with a 1-line starter SOUL.md: back up before replacing
+    cp -n "$soul" "${soul}.bak"
+    cp "templates/orca-bots/${role}/SOUL.md" "$soul"
+  else
+    echo "[keep] ${soul} already customized (inspect & merge templates/orca-bots/${role}/SOUL.md manually)"
+  fi
+done
+
+# Instantiate a Project-Lead SOUL per owned repo (replace acme-shop / acme-lead with your project)
+lead_dir="$HOME/.orca/bots/acme-lead"
+lead_soul="${lead_dir}/SOUL.md"
+if [ -d "$lead_dir" ]; then
+  if [ ! -e "$lead_soul" ]; then
+    sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md > "$lead_soul"
+  elif [ "$(wc -l < "$lead_soul")" -le 2 ] && [ ! -e "${lead_soul}.bak" ]; then
+    cp -n "$lead_soul" "${lead_soul}.bak"
+    sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md > "$lead_soul"
+  else
+    echo "[keep] ${lead_soul} already customized (inspect & merge templates/orca-bots/project-lead/SOUL.md manually)"
+  fi
+fi
+
+# Optional: mount 9-tool tt-mcp Hub into orchestration bots
+for role in dispatcher architect acme-lead sre; do
+  orca bot tools add "$HOME/.local/bin/tt-mcp" --name 'tt-hub' --bot "$role"
+done
+```
+
+> **Starter vs. customized `SOUL.md`**: Because Orca seeds brand-new bots with a 1-line starter `SOUL.md` derived from `--purpose`, simply skipping any existing file would leave new bots without the full `F-Team` playbook. The snippet above backs up the starter file (`cp "$soul" "$soul.bak"`) before replacing it on new bots, while preserving any already-customized `SOUL.md` (inspect before replacing manually if unsure). Full routing rules: [`templates/orca-bots/ROSTER-MANIFEST.md`](templates/orca-bots/ROSTER-MANIFEST.md).
+
+---
+
+### Step 5 — Start Local Live Factory Board (`127.0.0.1:8764`)
+
+```bash
+# Option A — Foreground / dev test (loopback only: http://127.0.0.1:8764/)
+tt-serve --port 8764
+
+# Option B — Persistent macOS LaunchAgent
+cd "$HOME/workspaces/tracking-task"
+./scripts/install-ui --python "$(which python3)" --port 8764
+```
+
+---
+
+### Verification Commands & Pass Criteria (Machine-Checkable)
+
+Run all 5 checks with `tt-serve --port 8764` active:
+
+```bash
+# 1. Zero "command not found" across both repos
+command -v f-guard-safety.py f-check f-verify tt tt-sync tt-sense tt-hook-ping.sh tt-sre tt-mem tt-mail tt-mcp tt-serve
+
+# 2. 100% read-only F-Team workstation readiness
+f-verify
+f-verify --json
+
+# 3. Live 7-stage task lifecycle + 0-token background sensing
+TASK_ID="$(tt-sync add demo "Verify two-repo factory" --stage dispatch --no-wake | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+tt-sync update "$TASK_ID" dev --no-wake
+tt-sync update "$TASK_ID" done --no-wake
+tt-sense --dry-run
+
+# 4. Local Live Factory Board loopback probe (127.0.0.1:8764)
+curl -sf -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8764/
+curl -sf http://127.0.0.1:8764/api/tasks >/dev/null
+curl -sfI http://127.0.0.1:8764/api/events
+
+# 5. Canonical pipeline-builder skill symlink ownership
+readlink "$HOME/.agents/skills/pipeline-builder"
+```
+
+| Check | Exact Pass Criterion |
+|---|---|
+| **CLIs on `PATH`** | `command -v ...` resolves every `f-*` and `tt-*` binary and exits `0` |
+| **`f-verify`** | Exits `0` with **`0 FAIL`** (`f-verify --json` reports `"ok": true` and `summary.fail == 0`; uninstalled runners `SKIP` is expected) |
+| **`tt-sync` + `tt-sense`** | `add` (`stage=dispatch`, `state=ready`) -> `update <id> dev` (`state=running`) -> `update <id> done` (`state=closed`) + `tt-sense --dry-run` all exit `0` |
+| **Live Board (`127.0.0.1:8764`)** | `GET /` prints **`200`**, `GET /api/tasks` exits `0` (**HTTP 200** JSON), `HEAD /api/events` returns **HTTP 200** (note: `tt-serve` does not serve `/api/health` or `HEAD /`; `GET /health` belongs to optional `tt-hubd`) |
+| **`pipeline-builder` symlink** | `readlink "$HOME/.agents/skills/pipeline-builder"` ends with `tracking-task/skills/pipeline-builder` |
+
+---
+
+### Mandatory Guardrails & Optional Components Boundary
+
+- **Pattern B (Never Commit Private State)**: `LOCAL-FACTORY-POINTER.md`, `~/.config/f-team/config.env`, `~/.config/tt/{local.json,pipelines.json,factory.toml}`, and `~/.orca/bots/*` (`SOUL.md` & bot memories) stay **strictly outside Git**. Public/project repos only keep portable `AGENTS.md` (≤120 lines) + `CLAUDE.md` (`@AGENTS.md`).
+- **Zero Secrets in Git**: Store all tokens, API keys, and HMAC secrets only in external `chmod 600` `.env`/token files (`f-guard-safety.py` blocks secret reads/writes). Run `gitleaks detect --no-git --source . --redact` before pushing.
+- **Optional Components Boundary**:
+  - **Standalone `F-Team` (No `tracking-task`)**: Works 100% standalone via Step 1 + Step 3 (`f-guard-safety.py` only) + Step 4 (without `tt-mcp`) + `f-verify` (`f-task-sync`, `f-decide`, `f-notify` replace `tt-*`).
+  - **1–2 AI Runners & Zero MCP**: Uninstalled runners degrade gracefully (`SKIP` in `f-verify`, `0 FAIL`); `tt mcp` is optional (full feature parity via CLIs).
+  - **Second Always-On SRE Host (`tt-hubd` + Outbound Webhook Pusher + `tt-sre --remote`)**: Strictly opt-in and **disabled by default (`WEBHOOK_ENABLED=0`)** in both `templates/sre-webhook/webhook.env.example` and `tracking-task/deploy/selfhost-hub/webhook-pusher-env.example` (see [`docs/05-sre-deployment-and-workstation.md`](docs/05-sre-deployment-and-workstation.md)).
 
 ---
 
@@ -28,30 +235,6 @@ flowchart TD
     L4 --> Deploy["Stage 6: deploy (sre/ship)<br/>Webhook (?mode=ro + 3層紅線) -> 0-Token bot:sre<br/>唯讀 Preflight -> block -> Owner 核准 -> 執行驗真"]
     Deploy --> Done["Stage 7: done<br/>f-task-sync 結案 + 立即推進下一顆切片"]
 ```
-
----
-
-## 5 分鐘快速體驗（完整 Orca 複製請見 [`docs/QUICKSTART-ORCA.md`](docs/QUICKSTART-ORCA.md)）
-
-```bash
-# 1. Clone 並預覽（完全不改動本機任何檔案）
-git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
-cd "$HOME/workspaces/F-Team"
-./bin/f-bootstrap --dry-run --with-skills --init-decisions
-
-# 2. 冪等安裝全套 12 支 CLI、4 份跨執行器 Skills、標準目錄與 Decision Brain 紅線
-./bin/f-bootstrap --with-skills --init-decisions
-
-# 3. 複製 Pattern B 本機規則指標（嚴格在 Git 之外）並連結至所有已安裝執行器（未安裝者自動優雅降級）
-cp templates/pattern-b/LOCAL-FACTORY-POINTER.md.example "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-
-# 4. 執行 100% 唯讀驗證，確認 0 FAIL
-f-verify
-f-verify --json
-```
-
-> 依你本機安裝的執行器，將 `hooks/` 對應範例手動合併進 Hook JSON（安裝器**絕不自動覆蓋既有 Hook**），並依 [`templates/orca-bots/ROSTER-MANIFEST.md`](templates/orca-bots/ROSTER-MANIFEST.md) 一鍵建立 6 角色 Orca Bot。
 
 ---
 
