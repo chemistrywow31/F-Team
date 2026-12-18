@@ -1,58 +1,75 @@
 ---
 name: task-loop
-description: F-Team Software Factory execution loop across Claude Code, Antigravity, Grok Build CLI, Codex, and Orca workers. Enforces anti-drop backlog check (f-task-sync), frozen scope contracts, Codemap-First & Reuse-First craft, C0-C3 complexity-tiered testing and review, sequential vertical PR slicing, and post-merge branch/worktree cleanup.
+description: F-Team Software Factory execution loop across Claude Code, Codex, Antigravity, Grok CLI, and Orca workers. Enforces 7-stage pipeline separation, Decision-Before-Ask (f-decide), anti-drop backlog (f-task-sync), frozen scope contracts, Codemap-First & Reuse-First craft, C0-C3 complexity-tiered testing and review, Same-SHA direct squash merge, post-merge cleanup, and event-driven SRE handoff.
 ---
 
 # F-Team Software Factory Task Loop
 
-Use this loop for all feature development and maintenance across **Orca / Antigravity**, **Claude Code**, **Grok Build CLI**, and **Codex**.
+Use this loop for all feature development, maintenance, and release execution across **Orca**, **Claude Code**, **Codex**, **Antigravity**, and **Grok CLI**.
 
-## 1. Anti-Drop Intake & Check
-- Before dispatching or starting work, run `f-task-sync board <project>` to inspect all remaining open tasks so nothing assigned by the Owner is dropped.
-- When given multiple tasks at once, immediately register each one with:
-  ```bash
-  f-task-sync add <project> "<title>" --complexity <C0|C1|C2|C3> --runner <runner>
-  ```
+## 1. 7-Stage Pipeline & Role Separation
+Canonical pipeline (backward-compatible with tasks starting directly at `spec` or `dev`):
+```text
+dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (aliases: sre, ship) -> done
+```
+- **Chief Dispatcher (`dispatch`)**: Anti-drop intake (`f-task-sync add <project> "<title>" --stage dispatch --complexity <C0-C3>`), backlog check (`f-task-sync board`), anomaly triage (`f-notify unread`), and routing. **NEVER writes code or breaks down engineering subtasks.**
+- **Project Commander (`spec -> dev -> test -> review -> done`)**: Owns scoping, contracts, slicing, testing, review coordination, same-SHA squash merge, and cleanup.
+- **Deployment & Ops SRE (`deploy`)**: 0-token idle, event-woken; read-only checks auto-complete; high-risk production mutations MUST run read-only Preflight -> `block` awaiting Owner approval -> execute & verify.
 
-## 2. Scope Lock & Engineering Craft
-- **Codemap First**: Before grepping blindly, read `docs/CODEMAP.md` (<=160 lines; generate or refresh via `f-codemap . --write` when modules or shared helpers change) to locate entrypoints and reusable helpers in one pass.
-- **Reuse First (Search-Before-Write)**: Before writing a new helper, service, or UI component, check `docs/CODEMAP.md` and adjacent shared modules to reuse or extend existing code. Follow the **Rule of Three** (keep 1–2 occurrences simple; extract shared abstractions on the 3rd repetition or for critical invariants).
-- **Maintainability Bar**: Keep functions focused with typed boundaries, separate pure business logic from I/O (HTTP/DB/FS), never silently swallow errors, keep schemas/enums SSOT, and remove dead code left behind by refactors.
-- **Scope Freeze**: Read the actual repository code first. If requirements are genuinely ambiguous, run 1–2 concise rounds of `grill-me` (high-risk trade-offs only). Freeze a <=60-line contract at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` using `templates/active-contract.template.md`:
-  - `goal`, `in_scope`, `out_of_scope`, `invariants`, `acceptance_flows`, `pr_slices`, `file_ownership`, `decisions_locked`, `handoff_state`.
-- Any runner switching sessions or approaching **40% context usage** updates this same contract file so the next runner resumes with zero lost state.
+## 2. Decision-Before-Ask Loop (0-Token Decision Brain)
+Before asking the human Owner ANY question, ALWAYS run a 0-token policy lookup first (automatically evaluates `security_redline` rules with highest priority):
+```bash
+f-decide match --project <project> --topic "<decision question>"
+```
+- **`AUTO_DECIDE`**: Execute immediately and cite the standing policy in 1 line.
+- **`DECIDE_AND_NOTIFY`**: Execute and send the Owner a concise 1-line heads-up.
+- **`MUST_ASK` or `NO_MATCH_OR_CONFLICT`**: Pause and send **1 concise 4-line plain-language Decision Card** (zero internal IDs, commit SHAs, field codes, or jargon):
+  1. **Project & Context**: plain-language project and situation.
+  2. **Blocking Question & Risk**: exact choice needed and downside if wrong.
+  3. **Recommended vs. Alternative**: Option A (Recommended) vs. Option B.
+  4. **Save as Standing Policy?**: offer to distill via `f-decide put` (or `f-decide supersede <old_id>`).
+- Periodically audit standing policies for staleness (`f-decide stale --days 90`).
 
-## 3. Complexity Index (C0–C3) — Governs Testing, Review & Effort
+## 3. Scope Lock, Engineering Craft & Root Hygiene (`spec` -> `dev`)
+- **Codemap First**: Read `docs/CODEMAP.md` (<=160 lines; refresh via `f-codemap . --write` only when adding/moving modules) before grepping blindly.
+- **Reuse First & Rule of Three**: Check `docs/CODEMAP.md` and adjacent helpers before writing new utilities. Keep 1–2 repetitions simple; extract a shared abstraction on the 3rd repetition or for critical invariants.
+- **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); SSOT schemas/enums; Boy Scout dead-code cleanup.
+- **Root Hygiene & Pattern B**: Work inside isolated child worktrees (`$HOME/workspaces/<project>/`); place scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute `FTEAM_PROTECTED_ROOTS`; never leak machine-local paths/names into Git repos.
+- **Scope Freeze**: Inspect actual code first. If ambiguity remains, run 1–2 crisp rounds of `grill-me` and freeze a <=60-line contract at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` with `Goal`, `Scope Fence`, `Invariants`, `Ordered PR Slices`, `File Ownership Matrix` (only for disjoint parallel tracks), `Decisions Locked`, and `Handoff State`.
+- **40% Context Handoff**: Flush `Handoff State` to the active contract before hitting **40% context usage** or switching runners.
 
-| Tier | Objective Criteria (any match upgrades) | Testing (L2 + L3) | Review (L5) | Effort |
+## 4. Complexity Index (C0–C3) & PR Code Review Policy (`test` -> `review`)
+
+| Tier | Objective Criteria (any match upgrades) | Testing (L2 + L3) | Review Gate (L5) | Reasoning Effort |
 |---|---|---|---|---|
-| **C0 Trivial** | Docs/comments/copy/tiny CSS, <=30 LOC & <=2 files, no logic/interface/config change | L2 CI green + author self-check | No independent review / Architect / UI Director; CI green -> merge | `low/medium` |
-| **C1 Small** | Scoped bug fix or small UI/API tweak in existing module, <=200 LOC & <=5 files, no schema/auth/cross-service | L2 CI + affected happy-path smoke + 1 regression test for bug fix (single browser check if UI) | 1 lightweight independent review (`HIGH`-only block, checks contract); no Architect / UI Director -> merge | `medium` |
-| **C2 Medium** | Multi-file feature (>200 LOC or >5 files), new UI page/flow, new API endpoint, no underlying arch/high-risk data | L2 CI + happy path + critical failure paths + real browser check for new UI (0 console errors) | Standard independent review (`HIGH`-only block); add `UI-Director` ONLY for major new page/redesign; no Architect unless escalated | `medium` (review `high`) |
-| **C3 Large / High-Risk** | DB schema/migration, auth/PII/security/payments, cross-system contract, core engine refactor, CI/hooks/deploy/packaging | L2 CI + full core flows + high-risk/idempotency/security tests + explicit `NOT_RUN` | Independent review + **`Architect` final gate** (+ Owner approval gate for prod switch / packaging / irreversible ops) | `high` (`xhigh` only if stuck) |
+| **C0 Trivial** | Docs/comments/copy/tiny CSS, <=30 LOC & <=2 files, no logic/interface/config change | L2 CI green + author self-check | None required; CI green -> squash merge | `low/medium` |
+| **C1 Small** | Scoped bug fix or small UI/API tweak in existing module, <=200 LOC & <=5 files, no schema/auth/cross-service | L2 CI + affected happy-path smoke + 1 regression test for bug fix (single browser check if UI) | 1 lightweight independent review (`HIGH`-only block; CC `/ship` `low/medium`) | `low/medium` |
+| **C2 Medium** | Multi-file feature (>200 LOC or >5 files), new UI page/flow, new API endpoint, no underlying high-risk data | L2 CI + happy path + critical failure paths + real browser check for new UI (0 console errors) | Standard independent review (`HIGH`-only block; CC `/ship` `medium/high`); add `UI-Director` ONLY for major new page/redesign | `medium/high` |
+| **C3 High-Risk** | DB schema/migration, auth/PII/security/payments, cross-system contract, core refactor, CI/hooks/deploy/packaging | L2 CI + full core flows + security/idempotency tests + explicit `NOT_RUN` | Independent review (CC `/ship` `high`) + **`Architect` final gate** (+ Owner approval for prod/irreversible ops) | `high` (`xhigh` only if stuck) |
 
-- Review verdicts are strictly **`SHIP | NEEDS_WORK | BLOCKED`**. Block merge **ONLY on `HIGH` findings**, failed required checks, or dishonest tests; report `MED`/`LOW` items as non-blocking `ADVISORY` notes.
+- **Verdict**: Strictly **`SHIP | NEEDS_WORK | BLOCKED`**. Block merge **ONLY on `HIGH` findings**, failed required checks, leak violations, or dishonest tests; report `MED`/`LOW` as non-blocking `ADVISORY`.
+- **Reviewer Tier Invariant**: **NEVER downgrade reviewer model below the builder tier.**
+- **Review Runner Routing**:
+  - Standard GitHub PRs: prefer Claude Code built-in `/ship` matched to complexity (`C1: low/medium`, `C2: medium/high`, `C3: high`).
+  - **No-push / local-only / confidential repos**: MUST use local read-only `/code-review` or an isolated read-only session — **NEVER remote push or open a GitHub PR**.
+  - Quota limits: fall back to another high-tier runner (Codex / Antigravity / Grok) in an isolated read-only session.
 
-## 4. Autonomous Commander Execution & 3-Stage Auto-Lint
-- **Commander orchestration**: The Project Lead (Flow A) or Architect (Flow B & C3) drives scoping, slicing, verification, and cleanup without requiring manual slash commands on every step:
-  - **C0 / C1 / overlapping-file C2**: Default to sequential vertical PR slices via a single worker (eliminates O(N^2) rebase churn and protects single-account token budgets).
-  - **Multi-module C2 / C3 with disjoint file boundaries**: Lock a mutually exclusive `File Ownership Matrix` in the active contract before fanning out parallel isolated worktree workers (up to 2–3 tracks), then dispatch a read-only Verifier worker (CI + core smoke + browser check). Bounce `HIGH` defects back to builders (max 2 fix loops) before merging.
-- **Built-in 3-stage L2 Auto-Lint (0 tokens)**:
-  1. `f-pre-commit` (symlinked at `.git/hooks/pre-commit`, runs automatically on every commit across all worktrees).
-  2. `f-check <dir>` before opening any PR (full stack lint + typecheck).
-  3. `.github/workflows/ci.yml` on GitHub Actions as the final clean-room L2 gate.
-- **Slice transition write-back (1 command per step)**:
-  - Start: `f-task-sync update <id> running --runner <runner>`
-  - Open PR: `f-task-sync update <id> review --pr <N> --sha <head>`
-  - After squash merge (`gh pr merge --squash --delete-branch`):
-    1. `f-verify-merge <repo> <merge_sha>`
-    2. `f-gc <repo> --pr <N>`
-    3. `f-task-sync update <id> done --sha <merge_sha>`
-    4. Update the active contract and immediately proceed to the next PR slice unless blocked by a red-line decision.
-
-## 5. Escalation & Anomaly Reporting
-- Never silently drop a failure or park in silence after 3 failed hypotheses.
-- Report operational blockers or anomalies to the Assistant hub via:
+## 5. 3-Stage 0-Token L2, Same-SHA Direct Squash Merge & Closure Loop
+- **3-Stage 0-Token L2**:
+  1. `f-pre-commit` (<2s on commit: staged lint, syntax, secret guard)
+  2. `f-check <dir>` (full stack lint + typecheck before opening PR)
+  3. `.github/workflows/ci.yml` (clean-room remote CI gate)
+- **Default Sequential Slicing**: `C0 / C1 / overlapping-file C2` run sequentially; multi-module `C2/C3` with mutually exclusive files lock `File Ownership Matrix` -> 2–3 isolated worktrees -> read-only Verifier (max 2 fix loops on `HIGH` defects).
+- **Same-SHA Approval & Direct Squash Merge**: Once the **exact same `head SHA`** has Independent Review `SHIP` + applicable final gate (`Architect` / `UI-Director`) + CI green:
   ```bash
-  f-notify send --source <project> --key <stable-key> --severity warn --title "<summary>" --body "<evidence>"
+  gh pr merge <N> --squash --delete-branch
+  f-verify-merge <repo> <merge_sha> --require-clean
+  f-gc <repo> --pr <N>
+  f-task-sync update <id> done --sha <merge_sha>   # or `deploy` if handing off to SRE
   ```
+- Update the active contract and **immediately advance to the next PR slice** unless blocked by a red-line decision.
+
+## 6. SRE Handoff, Escalation & Anti-Rot
+- **Deploy handoff**: Transition task to `deploy` (`f-task-sync update <id> deploy --sha <merge_sha>`). Never mutate production without SRE read-only Preflight -> `block` -> explicit Owner approval.
+- **Anomaly reporting**: Never silently drop failures after 3 hypotheses; report via `f-notify send --source <project> --key <stable-key> --severity warn --title "<summary>" --body "<evidence>"`.
+- **Anti-Rot**: Changes to background services, hooks/CLIs, runner MCP/rule mounts, non-secret configs, protected roots, or bot routing MUST update Workstation SSOT + bootstrap + read-only verify + backup in the same task and pass `f-verify` (`0 FAIL`).

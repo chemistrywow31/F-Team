@@ -140,6 +140,44 @@ class TestTaskSync(unittest.TestCase):
         board = json.loads(self.run_cli("board", "--json"))
         self.assertEqual(board["count"], 0)
 
+    def test_seven_stage_pipeline_aliases_and_backward_compat_entry(self) -> None:
+        # 1. Start at dispatch via alias 'triage'
+        t1 = json.loads(self.run_cli("add", "acme-shop", "Refund webhook", "--stage", "triage", "--complexity", "C3"))
+        self.assertEqual(t1["state"], "ready")
+        self.assertEqual(t1["meta"]["stage"], "dispatch")
+
+        # 2. Backward-compatible direct entry at 'spec' and 'dev'
+        t2 = json.loads(self.run_cli("add", "acme-shop", "Direct spec entry", "--stage", "spec"))
+        self.assertEqual(t2["state"], "running")
+        self.assertEqual(t2["meta"]["stage"], "spec")
+
+        t3 = json.loads(self.run_cli("add", "acme-shop", "Direct dev entry", "--state", "dev"))
+        self.assertEqual(t3["state"], "running")
+        self.assertEqual(t3["meta"]["stage"], "dev")
+
+        # 3. Walk t1 through spec -> dev -> test -> review -> deploy (alias 'sre') -> done
+        for stage_arg, expected_state, expected_stage in (
+            ("spec", "running", "spec"),
+            ("dev", "running", "dev"),
+            ("test", "running", "test"),
+            ("review", "review", "review"),
+            ("sre", "running", "deploy"),
+        ):
+            u = json.loads(self.run_cli("update", t1["id"], stage_arg))
+            self.assertEqual(u["state"], expected_state)
+            self.assertEqual(u["meta"]["stage"], expected_stage)
+
+        # Filter board by stage alias 'ship' -> matches 'deploy'
+        dep_board = json.loads(self.run_cli("board", "acme-shop", "--stage", "ship", "--json"))
+        self.assertEqual(dep_board["count"], 1)
+        self.assertEqual(dep_board["tasks"][0]["id"], t1["id"])
+
+        # Close via done
+        u_done = json.loads(self.run_cli("update", t1["id"], "done", "--sha", "8f3c21a9"))
+        self.assertEqual(u_done["state"], "closed")
+        self.assertEqual(u_done["meta"]["stage"], "done")
+        self.assertEqual(u_done["meta"]["merge_sha"], "8f3c21a9")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,12 +62,15 @@ class TestInstallAndBootstrap(unittest.TestCase):
                 "f-task-sync",
                 "f-notify",
                 "f-new-project",
+                "f-decide",
+                "f-bootstrap",
+                "f-verify",
             ):
                 link = prefix / "bin" / tool
                 self.assertTrue(link.is_symlink(), f"missing symlink: {link}")
                 self.assertEqual(link.resolve(), (REPO_ROOT / "bin" / tool).resolve())
 
-            for skill in ("task-loop", "product-discovery", "grill-me"):
+            for skill in ("task-loop", "product-discovery", "grill-me", "pipeline-builder"):
                 self.assertTrue((fake_home / ".agents" / "skills" / skill).is_symlink())
                 self.assertTrue((fake_home / ".claude" / "skills" / skill).is_symlink())
                 self.assertTrue((fake_home / ".grok" / "skills" / skill).is_symlink())

@@ -1,0 +1,72 @@
+{
+  "schema_version": "1",
+  "id": "f-team-default-7stage",
+  "name": "F-Team 7-Stage Personal Software Factory Pipeline",
+  "description": "Canonical 7-stage delivery pipeline separating intake/routing (Dispatcher) from engineering execution (Project-Lead) and event-driven production rollout (SRE). Backward-compatible with tasks entering directly at spec or dev.",
+  "entry_stages": ["dispatch", "spec", "dev"],
+  "stages": [
+    {
+      "id": "dispatch",
+      "label": "Dispatch",
+      "aliases": ["triage", "assign"],
+      "owner_role": "Dispatcher",
+      "task_sync_state": "ready",
+      "purpose": "Anti-drop intake, priority/conflict triage via f-decide match, and routing to Project-Lead, Architect, Helpdesk, or SRE. Never writes code or engineering subtasks."
+    },
+    {
+      "id": "spec",
+      "label": "Spec",
+      "aliases": [],
+      "owner_role": "Project-Lead",
+      "task_sync_state": "running",
+      "purpose": "Read docs/CODEMAP.md, run f-decide match, clarify ambiguity via grill-me, freeze <=60-line active contract and vertical PR slices."
+    },
+    {
+      "id": "dev",
+      "label": "Dev",
+      "aliases": [],
+      "owner_role": "Project-Lead",
+      "task_sync_state": "running",
+      "purpose": "Implement vertical PR slice in isolated child worktree with f-pre-commit (<2s L2) and Reuse-First / Codemap-First craft."
+    },
+    {
+      "id": "test",
+      "label": "Test",
+      "aliases": [],
+      "owner_role": "Project-Lead",
+      "task_sync_state": "running",
+      "purpose": "Run f-check (pre-PR L2) and C0-C3 depth L3 tests (happy path, failure paths, regression, real browser for UI); record honest NOT_RUN."
+    },
+    {
+      "id": "review",
+      "label": "Review",
+      "aliases": [],
+      "owner_role": "Project-Lead",
+      "gates": {
+        "C0": ["ci-green"],
+        "C1": ["independent-review-ship", "ci-green"],
+        "C2": ["independent-review-ship", "ui-director-if-major-ui", "ci-green"],
+        "C3": ["independent-review-ship", "architect-final-gate", "ci-green"]
+      },
+      "task_sync_state": "review",
+      "purpose": "Independent review (CC /ship or local read-only /code-review; HIGH-only block) + same-SHA direct squash merge + f-verify-merge + f-gc."
+    },
+    {
+      "id": "deploy",
+      "label": "Deploy",
+      "aliases": ["sre", "ship"],
+      "owner_role": "SRE",
+      "optional_when_no_prod_rollout": true,
+      "task_sync_state": "running",
+      "purpose": "Event-woken SRE on <DEPLOY_HOST>: read-only checks auto-complete; high-risk mutations run read-only Preflight -> block -> Owner approval -> execute & verify."
+    },
+    {
+      "id": "done",
+      "label": "Done",
+      "aliases": ["closed"],
+      "owner_role": "Project-Lead",
+      "task_sync_state": "closed",
+      "purpose": "Verified merge_sha (and deployed SHA + healthcheck if deployed) recorded in f-task-sync; branch/worktree cleaned; advance immediately to next PR slice."
+    }
+  ]
+}

@@ -21,16 +21,18 @@ jobs:
         run: pip install ruff
 
       - name: Lint Python code (L2)
-        run: ruff check bin/f-guard-safety.py bin/f-codemap bin/f-gc bin/f-notify bin/f-task-sync tests
+        run: ruff check bin/f-guard-safety.py bin/f-codemap bin/f-gc bin/f-notify bin/f-task-sync bin/f-decide bin/f-verify templates/sre-webhook/sre-webhook-pusher.py.example tests
 
       - name: Check Shell syntax (L2)
-        run: bash -n install.sh bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project
+        run: bash -n install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project templates/workstation/backup-workstation.sh.example
 
-      - name: Validate JSON hook examples (L2)
+      - name: Validate JSON hooks & templates (L2)
         run: |
           python3 -c '
           import glob, json
-          for p in sorted(glob.glob("hooks/*.json")):
+          from pathlib import Path
+          files = sorted(glob.glob("hooks/*.json")) + sorted(str(p) for p in Path("templates").rglob("*.json"))
+          for p in files:
               json.load(open(p, encoding="utf-8"))
               print("OK:", p)
           '
@@ -38,5 +40,7 @@ jobs:
       - name: Run unit tests & OSS sanitization guard (L3)
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
 
-      - name: Smoke test installer dry-run
-        run: ./install.sh --dry-run
+      - name: Smoke test installer & bootstrap dry-run
+        run: |
+          ./install.sh --dry-run
+          ./bin/f-bootstrap --dry-run --with-skills --init-decisions

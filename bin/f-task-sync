@@ -69,13 +69,38 @@ CREATE TABLE IF NOT EXISTS event (
 );
 """
 
+PIPELINE_STAGES = ("dispatch", "spec", "dev", "test", "review", "deploy", "done")
+
+STAGE_ALIASES = {
+    "dispatch": "dispatch",
+    "triage": "dispatch",
+    "assign": "dispatch",
+    "spec": "spec",
+    "dev": "dev",
+    "test": "test",
+    "review": "review",
+    "deploy": "deploy",
+    "sre": "deploy",
+    "ship": "deploy",
+    "done": "done",
+}
+
 STATE_MAP = {
     "todo": "ready",
     "ready": "ready",
     "draft": "draft",
+    "dispatch": "ready",
+    "triage": "ready",
+    "assign": "ready",
+    "spec": "running",
+    "dev": "running",
+    "test": "running",
     "running": "running",
     "in-progress": "running",
     "review": "review",
+    "deploy": "running",
+    "sre": "running",
+    "ship": "running",
     "waiting": "waiting",
     "decision": "decision",
     "needs-you": "decision",
@@ -83,6 +108,16 @@ STATE_MAP = {
     "done": "closed",
     "closed": "closed",
 }
+
+
+def normalize_stage(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    key = raw.strip().lower()
+    if key not in STAGE_ALIASES:
+        allowed = ", ".join(sorted(STAGE_ALIASES.keys()))
+        raise ValueError(f"unknown stage '{raw}' (allowed: {allowed})")
+    return STAGE_ALIASES[key]
 
 
 def _read_config_env() -> dict[str, str]:
@@ -192,10 +227,19 @@ def cmd_add(args: argparse.Namespace) -> int:
     if args.runner:
         meta["harness"] = args.runner
 
-    state = STATE_MAP[args.state]
+    explicit_stage = normalize_stage(getattr(args, "stage", None))
+    inferred_stage = STAGE_ALIASES.get(args.state.lower())
+    stage = explicit_stage or inferred_stage
+    if stage:
+        meta["stage"] = stage
+
+    state_input = args.state
+    if explicit_stage and args.state == "todo":
+        state_input = explicit_stage
+    state = STATE_MAP[state_input]
     runner_col = "active" if state in ("running", "review") else "idle"
     next_act = args.next or ("in progress" if state == "running" else "ready for dispatch")
-    last_act = args.note or f"f-task-sync add ({args.complexity})"
+    last_act = args.note or f"f-task-sync add ({args.complexity}{f'/{stage}' if stage else ''})"
 
     with connect(Path(args.db)) as conn:
         conn.execute(
@@ -257,6 +301,15 @@ def cmd_update(args: argparse.Namespace) -> int:
             meta["item"] = str(args.item)
         if args.contract:
             meta["contract"] = args.contract
+
+        explicit_stage = normalize_stage(getattr(args, "stage", None))
+        inferred_stage = STAGE_ALIASES.get(args.state.lower())
+        if explicit_stage:
+            meta["stage"] = explicit_stage
+        elif inferred_stage:
+            meta["stage"] = inferred_stage
+        elif new_state == "closed":
+            meta["stage"] = "done"
 
         runner_col = "active" if new_state in ("running", "review") else "idle"
         next_act = (
@@ -339,6 +392,10 @@ def cmd_board(args: argparse.Namespace) -> int:
         )
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
 
+    stage_filter = normalize_stage(getattr(args, "stage", None))
+    if stage_filter:
+        rows = [r for r in rows if parse_meta(r.get("handoff_ref")).get("stage") == stage_filter]
+
     if args.json:
         print(json.dumps({"count": len(rows), "tasks": rows}, ensure_ascii=False, indent=2))
         return 0
@@ -356,6 +413,8 @@ def cmd_board(args: argparse.Namespace) -> int:
             print(f"\n[{cur_p}]")
         meta = parse_meta(r.get("handoff_ref"))
         tags = []
+        if meta.get("stage"):
+            tags.append(f"stage:{meta['stage']}")
         if meta.get("complexity"):
             tags.append(meta["complexity"])
         if meta.get("pr"):
@@ -501,6 +560,11 @@ def main() -> int:
     p_add.add_argument("--id")
     p_add.add_argument("--complexity", choices=("C0", "C1", "C2", "C3"), default="C1")
     p_add.add_argument("--state", choices=tuple(STATE_MAP.keys()), default="todo")
+    p_add.add_argument(
+        "--stage",
+        choices=tuple(sorted(STAGE_ALIASES.keys())),
+        help="7-stage pipeline stage (dispatch/triage/assign, spec, dev, test, review, deploy/sre/ship, done)",
+    )
     p_add.add_argument("--pr", type=int)
     p_add.add_argument("--repo", help="GitHub owner/repo for reconcile")
     p_add.add_argument("--item", type=int)
@@ -515,6 +579,11 @@ def main() -> int:
     p_upd = sub.add_parser("update", help="Update a task atomically in 1 command")
     p_upd.add_argument("id")
     p_upd.add_argument("state", choices=tuple(STATE_MAP.keys()))
+    p_upd.add_argument(
+        "--stage",
+        choices=tuple(sorted(STAGE_ALIASES.keys())),
+        help="Explicit 7-stage pipeline stage override",
+    )
     p_upd.add_argument("--pr", type=int)
     p_upd.add_argument("--repo", help="GitHub owner/repo for reconcile")
     p_upd.add_argument("--sha")
@@ -529,6 +598,7 @@ def main() -> int:
 
     p_brd = sub.add_parser("board", help="Print compact remaining-tasks checklist")
     p_brd.add_argument("project", nargs="?")
+    p_brd.add_argument("--stage", choices=tuple(sorted(STAGE_ALIASES.keys())), help="Filter by 7-stage pipeline stage")
     p_brd.add_argument("--json", action="store_true")
     p_brd.add_argument("--all", action="store_true")
     p_brd.set_defaults(func=cmd_board)

@@ -100,7 +100,7 @@ done
 echo ""
 
 echo "[2/4] Initializing user config & state directories (non-destructive)"
-run_step mkdir -p "$CONFIG_DIR" "${SHARE_DIR}/active" "${SHARE_DIR}/alerts" "${SHARE_DIR}/worktrees"
+run_step mkdir -p "$CONFIG_DIR" "${SHARE_DIR}/active" "${SHARE_DIR}/alerts" "${SHARE_DIR}/worktrees" "${HOME}/.cache/factory-tmp"
 if [ -f "$CONFIG_FILE" ]; then
   echo "  [keep] $CONFIG_FILE already exists (not overwritten)"
 else
@@ -153,5 +153,6 @@ case ":${PATH}:" in
 esac
 
 echo "Done! Next quick checks:"
+echo "  f-verify"
 echo "  f-check ."
 echo "  f-task-sync board"

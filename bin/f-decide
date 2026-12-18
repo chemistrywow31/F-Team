@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""f-decide — Zero-token SQLite Decision Brain CLI (F-Team).
+
+Implements the Decision-Before-Ask loop with zero third-party dependencies:
+1. Always evaluates active `security_redline` rules first (security redline always wins).
+2. Evaluates project-scoped and global (`*`) standing policies by keyword/tag match.
+3. Emits deterministic outcomes:
+   - AUTO_DECIDE         (execute and cite 1 line)
+   - DECIDE_AND_NOTIFY   (execute and send a brief heads-up)
+   - MUST_ASK            (pause and send a 4-line plain-language Decision Card)
+   - NO_MATCH_OR_CONFLICT(pause and send a 4-line plain-language Decision Card)
+4. Supports policy distillation (`put`), atomic replacement (`supersede`),
+   periodic staleness audit (`stale --days 90`), and review confirmation (`touch`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import uuid
+from pathlib import Path
+
+HOME = os.path.expanduser("~")
+CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+DATA_DIR = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS policy (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN
+    ('security_redline','architecture','workflow','ui','ops','product')),
+  action TEXT NOT NULL CHECK (action IN ('AUTO_DECIDE','DECIDE_AND_NOTIFY','MUST_ASK')),
+  title TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  keywords TEXT NOT NULL DEFAULT '',
+  rationale TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','archived')),
+  superseded_by TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  last_reviewed_at INTEGER NOT NULL
+);
+"""
+
+# Built-in baseline security redlines evaluated even on an empty/uninitialized DB
+BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
+    {
+        "id": "builtin-redline-prod-mutation",
+        "scope": "*",
+        "category": "security_redline",
+        "action": "MUST_ASK",
+        "title": "Production mutation or irreversible deploy requires Owner approval",
+        "rule": "Run read-only preflight first, block with a 4-line Decision Card, and wait for explicit Owner approval before mutating production.",
+        "keywords": "production,prod deploy,db migration,drop table,truncate,rollback,restart prod,live cutover",
+        "rationale": "Prevent unapproved production outages or irreversible data loss.",
+    },
+    {
+        "id": "builtin-redline-secrets",
+        "scope": "*",
+        "category": "security_redline",
+        "action": "MUST_ASK",
+        "title": "Secret handling or credential exposure is strictly blocked",
+        "rule": "Never read, log, commit, or transmit .env, private keys, API tokens, or credentials; escalate to Owner if access is required.",
+        "keywords": "secret,private key,api key,credential,token,.env,webhook secret,password",
+        "rationale": "Zero-leak security boundary across local repos, webhooks, and logs.",
+    },
+    {
+        "id": "builtin-redline-destructive-git",
+        "scope": "*",
+        "category": "security_redline",
+        "action": "MUST_ASK",
+        "title": "Destructive Git operations require explicit Owner approval",
+        "rule": "Never force-push, push directly to main/master, run git worktree prune, git gc --prune, or hard-reset shared history without Owner sign-off.",
+        "keywords": "force push,force-push,push main,push master,worktree prune,gc --prune,reset --hard",
+        "rationale": "Protect shared .git worktree metadata and main branch integrity.",
+    },
+    {
+        "id": "builtin-redline-billing-publish",
+        "scope": "*",
+        "category": "security_redline",
+        "action": "MUST_ASK",
+        "title": "Paid spend or external public release requires Owner approval",
+        "rule": "Never incur new paid cloud/API spend or publish external packages/releases without explicit Owner approval.",
+        "keywords": "billing,paid plan,purchase,public release,publish package,npm publish,pypi upload",
+        "rationale": "Prevent unexpected financial charges or irreversible public artifact publication.",
+    },
+]
+
+
+def _read_config_env() -> dict[str, str]:
+    cfg_path = os.environ.get("FTEAM_CONFIG") or os.path.join(CONFIG_DIR, "f-team", "config.env")
+    values: dict[str, str] = {}
+    p = Path(cfg_path)
+    if not p.is_file():
+        return values
+    try:
+        for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip("'\"")
+            v = v.replace("${HOME}", HOME).replace("$HOME", HOME)
+            if k:
+                values[k] = v
+    except OSError:
+        return values
+    return values
+
+
+def _get_setting(key: str, default: str = "") -> str:
+    if key in os.environ:
+        return os.environ[key]
+    return _read_config_env().get(key, default)
+
+
+def default_db_path() -> Path:
+    raw = _get_setting("FTEAM_DECISION_DB", os.path.join(DATA_DIR, "f-team", "decisions.sqlite3"))
+    return Path(os.path.expanduser(raw))
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.executescript(SCHEMA_SQL)
+    return conn
+
+
+def _normalize_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _tokenize(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9._-]+", text.lower()))
+
+
+def _policy_matches_query(policy: dict, query_text: str, query_tokens: set[str]) -> bool:
+    raw_kw = str(policy.get("keywords") or "")
+    keywords = [_normalize_text(k) for k in raw_kw.split(",") if k.strip()]
+    if not keywords:
+        title_tokens = {t for t in _tokenize(str(policy.get("title") or "")) if len(t) >= 4}
+        return bool(title_tokens and (title_tokens & query_tokens))
+
+    for kw in keywords:
+        if " " in kw or kw.startswith(".") or "--" in kw:
+            if kw in query_text:
+                return True
+        else:
+            if kw in query_tokens or re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", query_text):
+                return True
+    return False
+
+
+def format_decision_card(project: str, topic: str, recommended: str = "<Option A>", alternative: str = "<Option B>") -> str:
+    """Format the 4-line plain-language Decision Card (zero internal IDs, SHAs, or jargon)."""
+    return "\n".join(
+        [
+            f"1. Project & Context: {project} — {topic}",
+            "2. Blocking Question & Risk: <state the exact choice needed and the main downside if wrong>",
+            f"3. Recommended vs. Alternative: {recommended} (Recommended) vs. {alternative}",
+            "4. Save as Standing Policy?: Reply yes to remember this choice for future tasks (optional)",
+        ]
+    )
+
+
+def evaluate_match(
+    active_policies: list[dict],
+    project: str,
+    topic: str,
+    tags: list[str] | None = None,
+) -> dict:
+    """Pure policy-matching engine (separated from SQLite I/O for deterministic testing)."""
+    tag_list = [t.strip() for t in (tags or []) if t.strip()]
+    query_text = _normalize_text(" ".join([topic, *tag_list]))
+    query_tokens = _tokenize(query_text)
+
+    # 1. Always evaluate security_redline policies first (DB + baseline fallbacks)
+    seen_ids = {p["id"] for p in active_policies}
+    redline_pool = [p for p in active_policies if p.get("category") == "security_redline"]
+    for base in BASELINE_SECURITY_REDLINES:
+        if base["id"] not in seen_ids:
+            redline_pool.append(base)
+
+    redline_hits = [
+        p
+        for p in redline_pool
+        if p.get("scope") in ("*", project) and _policy_matches_query(p, query_text, query_tokens)
+    ]
+    if redline_hits:
+        top = redline_hits[0]
+        return {
+            "outcome": "MUST_ASK",
+            "reason": "security_redline",
+            "citation": f"Redline triggered: {top['title']}",
+            "matched": redline_hits,
+            "decision_card": format_decision_card(project, topic),
+        }
+
+    # 2. Match non-redline active policies scoped to project or '*'
+    proj_hits: list[dict] = []
+    global_hits: list[dict] = []
+    for p in active_policies:
+        if p.get("category") == "security_redline":
+            continue
+        scope = p.get("scope", "*")
+        if scope not in ("*", project):
+            continue
+        if _policy_matches_query(p, query_text, query_tokens):
+            if scope == project:
+                proj_hits.append(p)
+            else:
+                global_hits.append(p)
+
+    # Project-specific policies take precedence over global '*' policies when present
+    effective = proj_hits if proj_hits else global_hits
+    if not effective:
+        return {
+            "outcome": "NO_MATCH_OR_CONFLICT",
+            "reason": "no_matching_policy",
+            "citation": "",
+            "matched": [],
+            "decision_card": format_decision_card(project, topic),
+        }
+
+    actions = {p["action"] for p in effective}
+    if len(actions) > 1:
+        return {
+            "outcome": "NO_MATCH_OR_CONFLICT",
+            "reason": "conflicting_policies",
+            "citation": "Conflicting standing policies require Owner clarification",
+            "matched": effective,
+            "decision_card": format_decision_card(project, topic),
+        }
+
+    action = next(iter(actions))
+    primary = effective[0]
+    res = {
+        "outcome": action,
+        "reason": "policy_match",
+        "citation": f"Policy ({primary['scope']}/{primary['category']}): {primary['title']} — {primary['rule']}",
+        "matched": effective,
+    }
+    if action == "MUST_ASK":
+        res["decision_card"] = format_decision_card(project, topic)
+    return res
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    now = int(time.time())
+    inserted = 0
+    with connect(Path(args.db)) as conn:
+        for base in BASELINE_SECURITY_REDLINES:
+            exists = conn.execute("SELECT 1 FROM policy WHERE id = ?", (base["id"],)).fetchone()
+            if exists:
+                continue
+            conn.execute(
+                """
+                INSERT INTO policy (
+                  id, scope, category, action, title, rule, keywords, rationale,
+                  status, superseded_by, created_at, updated_at, last_reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?)
+                """,
+                (
+                    base["id"],
+                    base["scope"],
+                    base["category"],
+                    base["action"],
+                    base["title"],
+                    base["rule"],
+                    base["keywords"],
+                    base["rationale"],
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            inserted += 1
+        conn.commit()
+    print(json.dumps({"ok": True, "db": args.db, "seeded_redlines": inserted}, ensure_ascii=False))
+    return 0
+
+
+def cmd_put(args: argparse.Namespace) -> int:
+    now = int(time.time())
+    pid = args.id or f"pol-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6]}"
+    with connect(Path(args.db)) as conn:
+        conn.execute(
+            """
+            INSERT INTO policy (
+              id, scope, category, action, title, rule, keywords, rationale,
+              status, superseded_by, created_at, updated_at, last_reviewed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?)
+            """,
+            (
+                pid,
+                args.scope.strip(),
+                args.category,
+                args.action,
+                args.title.strip(),
+                args.rule.strip(),
+                args.keywords.strip(),
+                args.rationale.strip(),
+                now,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "id": pid,
+                "scope": args.scope.strip(),
+                "category": args.category,
+                "action": args.action,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_supersede(args: argparse.Namespace) -> int:
+    now = int(time.time())
+    new_id = args.new_id or f"pol-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6]}"
+    with connect(Path(args.db)) as conn:
+        old = conn.execute("SELECT * FROM policy WHERE id = ?", (args.old_id,)).fetchone()
+        if not old:
+            print(json.dumps({"ok": False, "error": f"policy not found: {args.old_id}"}, ensure_ascii=False), file=sys.stderr)
+            return 2
+
+        scope = args.scope.strip() if args.scope else old["scope"]
+        category = args.category or old["category"]
+        action = args.action or old["action"]
+        title = args.title.strip() if args.title else old["title"]
+        rule = args.rule.strip()
+        keywords = args.keywords.strip() if args.keywords is not None else old["keywords"]
+        rationale = args.rationale.strip() if args.rationale is not None else old["rationale"]
+
+        conn.execute(
+            """
+            INSERT INTO policy (
+              id, scope, category, action, title, rule, keywords, rationale,
+              status, superseded_by, created_at, updated_at, last_reviewed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?)
+            """,
+            (new_id, scope, category, action, title, rule, keywords, rationale, now, now, now),
+        )
+        conn.execute(
+            """
+            UPDATE policy
+            SET status = 'superseded', superseded_by = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_id, now, args.old_id),
+        )
+        conn.commit()
+    print(json.dumps({"ok": True, "old_id": args.old_id, "new_id": new_id, "action": action}, ensure_ascii=False))
+    return 0
+
+
+def cmd_match(args: argparse.Namespace) -> int:
+    db_path = Path(args.db)
+    active_policies: list[dict] = []
+    if db_path.is_file():
+        # Read-only lookup so match never mutates state
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute("SELECT * FROM policy WHERE status = 'active' ORDER BY updated_at DESC").fetchall()
+            active_policies = [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            active_policies = []
+        finally:
+            conn.close()
+
+    tags = [t.strip() for t in (args.tags or "").split(",") if t.strip()]
+    result = evaluate_match(active_policies, args.project.strip(), args.topic.strip(), tags)
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"OUTCOME: {result['outcome']} ({result['reason']})")
+    if result.get("citation"):
+        print(f"CITATION: {result['citation']}")
+    if result.get("decision_card"):
+        print("\n--- 4-Line Plain-Language Decision Card ---")
+        print(result["decision_card"])
+    return 0
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    with connect(Path(args.db)) as conn:
+        sql = "SELECT * FROM policy WHERE 1=1"
+        params: list[str] = []
+        if args.active_only:
+            sql += " AND status = 'active'"
+        if args.scope:
+            sql += " AND scope = ?"
+            params.append(args.scope.strip())
+        sql += " ORDER BY category ASC, scope ASC, updated_at DESC"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    if args.json:
+        print(json.dumps({"count": len(rows), "policies": rows}, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print("0 policies recorded.")
+        return 0
+    for r in rows:
+        print(f"- [{r['status'].upper()}] {r['id']} ({r['scope']}/{r['category']} -> {r['action']}): {r['title']}")
+    return 0
+
+
+def cmd_stale(args: argparse.Namespace) -> int:
+    now = int(time.time())
+    cutoff = now - int(args.days * 86400)
+    with connect(Path(args.db)) as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM policy WHERE status = 'active' AND last_reviewed_at <= ? ORDER BY last_reviewed_at ASC",
+                (cutoff,),
+            ).fetchall()
+        ]
+    if args.json:
+        print(json.dumps({"days": args.days, "stale_count": len(rows), "policies": rows}, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print(f"0 stale active policies (threshold: {args.days} days).")
+        return 0
+    print(f"{len(rows)} stale active policy(ies) older than {args.days} days:")
+    for r in rows:
+        age_d = (now - int(r["last_reviewed_at"])) // 86400
+        print(f"  - {r['id']} ({age_d}d old, {r['scope']}/{r['action']}): {r['title']}")
+    return 0
+
+
+def cmd_touch(args: argparse.Namespace) -> int:
+    now = int(time.time())
+    with connect(Path(args.db)) as conn:
+        cur = conn.execute(
+            "UPDATE policy SET last_reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'active'",
+            (now, now, args.id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            print(json.dumps({"ok": False, "error": f"active policy not found: {args.id}"}, ensure_ascii=False), file=sys.stderr)
+            return 2
+    print(json.dumps({"ok": True, "id": args.id, "last_reviewed_at": now}, ensure_ascii=False))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="f-decide",
+        description="Zero-token SQLite Decision Brain CLI (Decision-Before-Ask loop)",
+    )
+    ap.add_argument("--db", default=str(default_db_path()), help="Path to SQLite decisions database")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="Initialize DB and seed baseline security_redline rules")
+    p_init.set_defaults(func=cmd_init)
+
+    p_match = sub.add_parser("match", help="0-token policy lookup before asking the Owner")
+    p_match.add_argument("--project", default="*", help="Project slug (default: *)")
+    p_match.add_argument("--topic", required=True, help="Decision question or action description")
+    p_match.add_argument("--tags", default="", help="Optional comma-separated tags/keywords")
+    p_match.add_argument("--json", action="store_true")
+    p_match.set_defaults(func=cmd_match)
+
+    p_put = sub.add_parser("put", help="Distill an Owner decision into a standing policy")
+    p_put.add_argument("--id", help="Optional custom policy ID")
+    p_put.add_argument("--scope", default="*", help="Project slug or '*' for global")
+    p_put.add_argument(
+        "--category",
+        choices=("security_redline", "architecture", "workflow", "ui", "ops", "product"),
+        required=True,
+    )
+    p_put.add_argument("--action", choices=("AUTO_DECIDE", "DECIDE_AND_NOTIFY", "MUST_ASK"), required=True)
+    p_put.add_argument("--title", required=True)
+    p_put.add_argument("--rule", required=True)
+    p_put.add_argument("--keywords", default="", help="Comma-separated match keywords")
+    p_put.add_argument("--rationale", default="")
+    p_put.set_defaults(func=cmd_put)
+
+    p_sup = sub.add_parser("supersede", help="Atomically supersede an existing policy with a new one")
+    p_sup.add_argument("old_id", help="Policy ID to supersede")
+    p_sup.add_argument("--new-id", help="Optional custom ID for replacement policy")
+    p_sup.add_argument("--scope")
+    p_sup.add_argument("--category", choices=("security_redline", "architecture", "workflow", "ui", "ops", "product"))
+    p_sup.add_argument("--action", choices=("AUTO_DECIDE", "DECIDE_AND_NOTIFY", "MUST_ASK"))
+    p_sup.add_argument("--title")
+    p_sup.add_argument("--rule", required=True)
+    p_sup.add_argument("--keywords")
+    p_sup.add_argument("--rationale")
+    p_sup.set_defaults(func=cmd_supersede)
+
+    p_list = sub.add_parser("list", help="List recorded policies")
+    p_list.add_argument("--scope")
+    p_list.add_argument("--active-only", action="store_true")
+    p_list.add_argument("--json", action="store_true")
+    p_list.set_defaults(func=cmd_list)
+
+    p_stale = sub.add_parser("stale", help="Audit active policies unreviewed for >=N days")
+    p_stale.add_argument("--days", type=int, default=90)
+    p_stale.add_argument("--json", action="store_true")
+    p_stale.set_defaults(func=cmd_stale)
+
+    p_touch = sub.add_parser("touch", help="Confirm an active policy is still valid today")
+    p_touch.add_argument("id")
+    p_touch.set_defaults(func=cmd_touch)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

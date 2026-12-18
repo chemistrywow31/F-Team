@@ -1,0 +1,58 @@
+{
+  "schema_version": "1",
+  "description": "Standard SRE progress writeback payloads (start -> update heartbeat -> block after read-only preflight -> done with deployed SHA & healthcheck).",
+  "examples": [
+    {
+      "status": "start",
+      "project": "acme-shop",
+      "task_id": "acme-shop-0101-a1b2c3",
+      "stage": "deploy",
+      "host": "<DEPLOY_HOST>",
+      "target_sha": "8f3c21a9e4d1",
+      "summary": "Woke on verified webhook event; beginning read-only preflight."
+    },
+    {
+      "status": "update",
+      "project": "acme-shop",
+      "task_id": "acme-shop-0101-a1b2c3",
+      "stage": "deploy",
+      "host": "<DEPLOY_HOST>",
+      "target_sha": "8f3c21a9e4d1",
+      "summary": "Heartbeat: preflight checks 3/3 passed (commit verified, disk 62% free, DB backup fresh)."
+    },
+    {
+      "status": "block",
+      "project": "acme-shop",
+      "task_id": "acme-shop-0101-a1b2c3",
+      "stage": "deploy",
+      "host": "<DEPLOY_HOST>",
+      "target_sha": "8f3c21a9e4d1",
+      "preflight": {
+        "read_only": true,
+        "commit_matches_merge_sha": true,
+        "backup_verified": true,
+        "rollback_ready": true
+      },
+      "decision_card": [
+        "1. Project & Context: acme-shop refund webhook update passed read-only preflight and is ready to deploy.",
+        "2. Blocking Question & Risk: Approve live rollout and service reload (~3s reconnect window; rollback artifact verified)?",
+        "3. Recommended vs. Alternative: Approve rollout now (Recommended) vs. defer until off-peak window.",
+        "4. Save as Standing Policy?: Production mutations always remain MUST_ASK under security redline."
+      ]
+    },
+    {
+      "status": "done",
+      "project": "acme-shop",
+      "task_id": "acme-shop-0101-a1b2c3",
+      "stage": "done",
+      "host": "<DEPLOY_HOST>",
+      "deployed_sha": "8f3c21a9e4d1",
+      "healthcheck": {
+        "endpoint": "https://acme-shop.example.com/health",
+        "http_status": 200,
+        "error_rate_5m": "0.0%"
+      },
+      "summary": "Deployment verified live on <DEPLOY_HOST>; returning to 0-token idle."
+    }
+  ]
+}

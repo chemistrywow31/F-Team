@@ -14,7 +14,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-lc</string>
-    <string>mkdir -p "&lt;HOME_DIR&gt;/.cache/f-team-tmp" "&lt;HOME_DIR&gt;/.cache/f-team-logs" &amp;&amp; find "&lt;HOME_DIR&gt;/.cache/f-team-tmp" -mindepth 1 -mtime +7 -delete</string>
+    <string>mkdir -p "&lt;HOME_DIR&gt;/.cache/factory-tmp" "&lt;HOME_DIR&gt;/.cache/f-team-logs" &amp;&amp; find "&lt;HOME_DIR&gt;/.cache/factory-tmp" -mindepth 1 -mtime +7 -delete</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>

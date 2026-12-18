@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# f-bootstrap — Idempotent turnkey workstation bootstrapper for F-Team + Orca.
+#
+# Creates standard factory directories, delegates CLI/skill/config setup to install.sh,
+# optionally links a Pattern B local rules pointer across installed runners (with
+# graceful fallback), initializes the Decision Brain baseline redlines, and optionally
+# runs 100% read-only `f-verify`.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: f-bootstrap [OPTIONS]
+
+Options:
+  --dry-run            Preview planned actions without modifying any files
+  --verify             Run read-only `f-verify` after bootstrapping
+  --prefix DIR         Install CLIs under DIR/bin (default: $HOME/.local)
+  --with-skills        Link portable skills into $HOME/.agents/skills/
+  --with-claude        Also link skills/rules for Claude Code ($HOME/.claude/)
+  --with-grok          Also link skills/rules for Grok CLI ($HOME/.grok/)
+  --with-codex         Also link rules for Codex ($HOME/.codex/)
+  --with-agy           Also link rules for Antigravity / Gemini ($HOME/.gemini/)
+  --link-rules FILE    Symlink external Pattern B local pointer file to installed runners
+  --init-decisions     Seed baseline security_redline policies via `f-decide init`
+  -h, --help           Show this help message
+EOF
+}
+
+DRY_RUN=0
+DO_VERIFY=0
+PREFIX="${HOME}/.local"
+WITH_SKILLS=0
+WITH_CLAUDE=0
+WITH_GROK=0
+WITH_CODEX=0
+WITH_AGY=0
+LINK_RULES=""
+INIT_DECISIONS=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --verify) DO_VERIFY=1; shift ;;
+    --prefix)
+      [ $# -ge 2 ] || { echo "ERROR: --prefix requires a directory argument" >&2; exit 2; }
+      PREFIX="$2"; shift 2
+      ;;
+    --with-skills) WITH_SKILLS=1; shift ;;
+    --with-claude) WITH_CLAUDE=1; WITH_SKILLS=1; shift ;;
+    --with-grok) WITH_GROK=1; WITH_SKILLS=1; shift ;;
+    --with-codex) WITH_CODEX=1; shift ;;
+    --with-agy) WITH_AGY=1; shift ;;
+    --link-rules)
+      [ $# -ge 2 ] || { echo "ERROR: --link-rules requires a file path" >&2; exit 2; }
+      LINK_RULES="$2"; shift 2
+      ;;
+    --init-decisions) INIT_DECISIONS=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+resolve_self_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+run_step() {
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] $*"
+  else
+    "$@"
+  fi
+}
+
+link_rule_safe() {
+  local src="$1"
+  local dst="$2"
+  local label="$3"
+  local force_dir="$4"
+  local parent
+  parent="$(dirname "$dst")"
+
+  if [ ! -d "$parent" ] && [ "$force_dir" = "0" ]; then
+    echo "  [skip] ${label} not installed (${parent} absent; graceful fallback)"
+    return 0
+  fi
+
+  run_step mkdir -p "$parent"
+  if [ -L "$dst" ]; then
+    local cur
+    cur="$(readlink "$dst")"
+    if [ "$cur" = "$src" ]; then
+      echo "  [ok] ${label}: ${dst} -> ${src}"
+      return 0
+    fi
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  [dry-run] update symlink ${dst} -> ${src}"
+    else
+      ln -sfn "$src" "$dst"
+      echo "  [updated] ${label}: ${dst} -> ${src}"
+    fi
+  elif [ -e "$dst" ]; then
+    echo "  [skip] ${label}: ${dst} exists as regular file (refusing to overwrite)" >&2
+  else
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  [dry-run] ln -s ${src} ${dst}"
+    else
+      ln -s "$src" "$dst"
+      echo "  [linked] ${label}: ${dst} -> ${src}"
+    fi
+  fi
+}
+
+BIN_DIR="$(resolve_self_dir)"
+FTEAM_ROOT="${FTEAM_HOME:-$(cd "${BIN_DIR}/.." && pwd)}"
+INSTALLER="${FTEAM_ROOT}/install.sh"
+
+echo "=== F-Team Turnkey Workstation Bootstrap (mode: $([ "$DRY_RUN" = "1" ] && echo "dry-run" || echo "apply")) ==="
+
+echo "[1/4] Ensuring factory directory layout & hygiene roots"
+run_step mkdir -p \
+  "${HOME}/workspaces" \
+  "${PREFIX}/bin" \
+  "${HOME}/.agents/skills" \
+  "${HOME}/.cache/factory-tmp" \
+  "${HOME}/.cache/f-team-logs" \
+  "${XDG_CONFIG_HOME:-${HOME}/.config}/f-team"
+
+echo ""
+echo "[2/4] Running idempotent F-Team installer"
+INSTALL_ARGS=(--prefix "$PREFIX")
+[ "$DRY_RUN" = "1" ] && INSTALL_ARGS+=(--dry-run)
+[ "$WITH_SKILLS" = "1" ] && INSTALL_ARGS+=(--with-skills)
+[ "$WITH_CLAUDE" = "1" ] && INSTALL_ARGS+=(--with-claude)
+[ "$WITH_GROK" = "1" ] && INSTALL_ARGS+=(--with-grok)
+bash "$INSTALLER" "${INSTALL_ARGS[@]}"
+
+echo ""
+echo "[3/4] Optional Pattern B global rules mount & Decision Brain init"
+if [ -n "$LINK_RULES" ]; then
+  if [ ! -f "$LINK_RULES" ] && [ "$DRY_RUN" = "0" ]; then
+    echo "ERROR: --link-rules file not found: $LINK_RULES" >&2
+    exit 2
+  fi
+  link_rule_safe "$LINK_RULES" "${HOME}/.claude/CLAUDE.md" "Claude Code" "$WITH_CLAUDE"
+  link_rule_safe "$LINK_RULES" "${HOME}/.codex/AGENTS.md" "Codex" "$WITH_CODEX"
+  link_rule_safe "$LINK_RULES" "${HOME}/.gemini/GEMINI.md" "Antigravity / Gemini" "$WITH_AGY"
+  link_rule_safe "$LINK_RULES" "${HOME}/.grok/GROK.md" "Grok CLI" "$WITH_GROK"
+else
+  echo "  [skip] Pass --link-rules ~/.config/f-team/LOCAL-FACTORY-POINTER.md to symlink Pattern B rules."
+fi
+
+if [ "$INIT_DECISIONS" = "1" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  [dry-run] ${PREFIX}/bin/f-decide init"
+  else
+    python3 "${FTEAM_ROOT}/bin/f-decide" init
+  fi
+fi
+
+echo ""
+echo "[4/4] Verification"
+if [ "$DO_VERIFY" = "1" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  [dry-run] would run: f-verify --prefix ${PREFIX}"
+  else
+    python3 "${FTEAM_ROOT}/bin/f-verify" --prefix "$PREFIX"
+  fi
+else
+  echo "  Run 'f-verify' (100% read-only) or re-run with '--verify' to confirm 0 FAIL."
+fi

@@ -1,0 +1,37 @@
+# Local Factory Pointer (Machine-Local SSOT — NEVER Commit to Git)
+
+> **Pattern B Dual-Layer Rule Architecture**
+> - **Layer 1 (Portable, inside Git)**: Each repo has only a clean `AGENTS.md` (<=120 lines) + `CLAUDE.md` (`@AGENTS.md`) with ZERO personal paths, usernames, private repo names, or secrets.
+> - **Layer 2 (Machine-local, strictly outside Git)**: Copy this file to `~/.config/f-team/LOCAL-FACTORY-POINTER.md`, customize with your own local paths and bot handles, and symlink it into each installed runner's global rules file via:
+>   `f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"`
+
+## Machine-Local Paths
+- **Factory Tooling Repo**: `$HOME/workspaces/F-Team`
+- **Isolated Child Worktrees Root**: `$HOME/workspaces/<repo>/`
+- **Ephemeral Scratch & Temp Cache**: `$HOME/.cache/factory-tmp/<task>/`
+- **Active Scope Contracts (<=60 lines, 40% handoff)**: `$HOME/.local/share/f-team/active/<project>/<slug>.md`
+- **Anti-Drop Task Backlog (SQLite)**: `$HOME/.local/share/f-team/tasks.sqlite3` (`f-task-sync`)
+- **Decision Brain (0-Token Policy DB)**: `$HOME/.local/share/f-team/decisions.sqlite3` (`f-decide`)
+- **Unified Alert Inbox**: `$HOME/.local/share/f-team/alerts/` (`f-notify`)
+- **Global Portable Skills**: `$HOME/.agents/skills/`
+- **Workstation Architecture & Rebuild SSOT (Private)**: `$HOME/factory-private/WORKSTATION-SSOT.md`
+
+## Protected Repository Roots (Zero Stray Files / Zero Manual Worktrees)
+List your primary checkout roots (also mirrored in `~/.config/f-team/config.env` as `FTEAM_PROTECTED_ROOTS`):
+- `$HOME/repos`
+- `$HOME/projects`
+
+## Local Bot Routing Map
+- **Intake, Triage & Alerts (`dispatch`)**: `bot:Dispatcher` (`f-notify` hub; never writes code)
+- **C3 Final Gate, Flow B Discovery & Template Governance**: `bot:Architect`
+- **Major New UI / Redesign Gate**: `bot:UI-Director`
+- **Project Commanders (`spec -> done`)**: `bot:<PROJECT>-Lead`
+- **Sandbox / Ad-Hoc Utilities**: `bot:Helpdesk` (no premature merge/deploy/package)
+- **Deployment & Ops (`deploy` on `<DEPLOY_HOST>`)**: `bot:SRE` (0-token idle; read-only Preflight -> `block` -> Owner approval)
+
+## Local-Only / Confidential Repositories (NO Remote Push / NO GitHub PR)
+List any confidential or local-only repos here so every runner enforces local read-only review (`/code-review` or isolated read-only session) and NEVER pushes to a public/remote host:
+- `<confidential-repo-name>` (example placeholder — replace or delete if none)
+
+## Anti-Rot Rule
+Whenever you change background services (`launchd`/`cron`), hooks/CLIs, runner MCP or rule mounts, non-secret configs, protected roots, or bot routing, update `WORKSTATION-SSOT.md`, bootstrap/verify scripts, and zero-secret private backup in the SAME task and confirm `f-verify` passes with `0 FAIL`.

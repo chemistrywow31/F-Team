@@ -64,6 +64,9 @@ def iter_repo_files() -> list[Path]:
     for root, dirs, filenames in os.walk(REPO_ROOT):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for fn in sorted(filenames):
+            # In git worktrees, `.git` is a regular file containing `gitdir: ...`; skip it
+            if fn == ".git":
+                continue
             files.append(Path(root) / fn)
     return files
 
@@ -112,6 +115,42 @@ class TestOssSanitization(unittest.TestCase):
                 has_top_hooks or has_named_group,
                 f"missing top-level hooks or named PreToolUse hook group in {p.name}",
             )
+
+    def test_turnkey_templates_and_line_budgets_valid(self) -> None:
+        # 1. All 6 Orca Bot SOUL templates exist and are non-empty
+        for role in ("dispatcher", "architect", "ui-director", "project-lead", "helpdesk", "sre"):
+            soul = REPO_ROOT / "templates" / "orca-bots" / role / "SOUL.md"
+            self.assertTrue(soul.is_file(), f"missing Orca bot SOUL template: {soul}")
+            self.assertGreater(len(soul.read_text(encoding="utf-8").strip()), 100)
+
+        # 2. All template JSON files parse cleanly and 7-stage pipeline conforms to Schema v1
+        tpl_jsons = sorted((REPO_ROOT / "templates").rglob("*.json"))
+        self.assertGreaterEqual(len(tpl_jsons), 2)
+        for p in tpl_jsons:
+            json.loads(p.read_text(encoding="utf-8"))
+
+        pipe = json.loads((REPO_ROOT / "templates" / "pipelines" / "default-7stage.json").read_text(encoding="utf-8"))
+        self.assertEqual(pipe["schema_version"], "1")
+        stage_ids = [s["id"] for s in pipe["stages"]]
+        self.assertEqual(stage_ids, ["dispatch", "spec", "dev", "test", "review", "deploy", "done"])
+        self.assertTrue(all(e in stage_ids for e in pipe["entry_stages"]))
+        by_id = {s["id"]: s for s in pipe["stages"]}
+        self.assertIn("triage", by_id["dispatch"]["aliases"])
+        self.assertIn("assign", by_id["dispatch"]["aliases"])
+        self.assertIn("sre", by_id["deploy"]["aliases"])
+        self.assertIn("ship", by_id["deploy"]["aliases"])
+
+        # 3. Line-count hygiene invariants
+        self.assertLessEqual(len((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()), 120)
+        self.assertLessEqual(
+            len((REPO_ROOT / "templates" / "pattern-b" / "AGENTS.md").read_text(encoding="utf-8").splitlines()),
+            120,
+        )
+        self.assertLessEqual(
+            len((REPO_ROOT / "templates" / "pattern-b" / "active" / "CONTRACT-TEMPLATE.md").read_text(encoding="utf-8").splitlines()),
+            60,
+        )
+        self.assertLessEqual(len((REPO_ROOT / "docs" / "CODEMAP.md").read_text(encoding="utf-8").splitlines()), 160)
 
 
 if __name__ == "__main__":

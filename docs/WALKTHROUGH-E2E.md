@@ -1,0 +1,205 @@
+# End-to-End Walkthrough: `acme-shop`（7-Stage Pipeline 完整實戰演練）
+
+本文件以虛構電商專案 **`acme-shop`** 為例，從業主的一句需求一路走到正式機驗真上線，完整展示 **7 階段流水線（`dispatch -> spec -> dev -> test -> review -> deploy -> done`）**、**Decision-Before-Ask**、**C3 高危雙審**、**Same-SHA 直接 Squash 合併**、**安全清理** 與 **Webhook 喚醒 0-Token SRE** 的真實指令與產物流。
+
+> **虛構場景**：Owner 要求為 `acme-shop` 新增「金流 Webhook 驗簽自動退款」端點。因涉及金流與加密簽章驗證，複雜度自動定級為 **`C3`（高危）**，完整走過每一個品質與安全關卡。
+
+---
+
+## Stage 1 — `dispatch`：業主下單 → `Dispatcher` 接單、建檔、路由（絕不寫碼）
+
+**Owner 訊息給 `bot:Dispatcher`**：
+> 「幫 `acme-shop` 加上金流退款 Webhook，收到合法簽章的退款通知後自動更新訂單狀態並支援重試冪等，上線前先給我確認。」
+
+**`bot:Dispatcher` 執行（0 程式碼編輯、0 細部拆解）**：
+```bash
+# 1. 先查未完成任務防重複、防掉球
+f-task-sync board acme-shop
+
+# 2. 立即入帳（dispatch 階段，定級 C3）
+f-task-sync add acme-shop "Implement verified refund webhook with idempotency" \
+  --stage dispatch --complexity C3 --repo your-org/acme-shop --runner orca
+# 輸出: {"ok": true, "id": "acme-shop-0501-a1b2c3", "project": "acme-shop", "state": "ready", "meta": {"complexity": "C3", "repo": "your-org/acme-shop", "harness": "orca", "stage": "dispatch"}}
+
+# 3. 路由給專案指揮官（Dispatcher 職責到此為止，不拆工程子任務）
+orca orchestration send --to bot:acme-lead --type handoff \
+  --subject "acme-shop refund webhook (C3)" \
+  --body "Task acme-shop-0501-a1b2c3 logged at dispatch; please own spec -> done and route C3 final gate to Architect + deploy to SRE."
+```
+
+---
+
+## Stage 2 — `spec`：`Project-Lead` 讀地圖 → Decision Brain → `grill-me` → 凍結契約與切片
+
+**`bot:acme-lead` 接棒並推進至 `spec`**：
+```bash
+f-task-sync update acme-shop-0501-a1b2c3 spec --runner claude --next "Read CODEMAP, check policies, run grill-me"
+cat "$HOME/repos/acme-shop/docs/CODEMAP.md"
+```
+
+### 2.1 Decision-Before-Ask（先查 0-Token 政策庫，不無故打擾業主）
+```bash
+# 查詢 1：HMAC 簽章演算法是否有既定原則
+f-decide match --project acme-shop --topic "webhook signature verification algorithm"
+# 若已有常駐政策 -> OUTCOME: AUTO_DECIDE
+# CITATION: Policy (*/architecture): Standardize webhook HMAC-SHA256 with constant-time compare
+# -> Project-Lead 直接採用並在契約註記 1 行，不打擾業主！
+
+# 查詢 2：退款重試是否允許部分退款（查無既定政策）
+f-decide match --project acme-shop --topic "allow partial refund webhook or full refund only"
+# 輸出 -> OUTCOME: NO_MATCH_OR_CONFLICT (附帶 4 行白話決策卡)
+```
+
+**`Project-Lead` 透過 `grill-me` 只送出 1 張 4 行白話決策卡（零內部 ID、零 Commit SHA、零行話）**：
+> 1. **專案與背景**：`acme-shop` 正在規劃自動退款通知處理，程式碼裡訂單目前只記錄全額退款狀態。
+> 2. **卡關問題與風險**：這次要只支援全額退款，還是連部分退款一起做？做部分退款會動到帳務分錄表，風險與測試量加倍。
+> 3. **建議方案 vs. 替代方案**：先只做全額退款＋冪等防重（建議） vs. 一次做完部分退款。
+> 4. **是否存成常駐原則？**：若同意「v1 先做最小安全閉環、延伸需求拆 v2」，回覆「同意並存規則」即可記住。
+
+**Owner 回覆**：「同意全額退款先上，並存成規則。」
+
+**`Project-Lead` 立刻沉澱常駐政策，並凍結 ≤60 行契約**：
+```bash
+f-decide put --scope acme-shop --category product --action AUTO_DECIDE \
+  --title "Refund webhook v1 supports full refunds only" \
+  --rule "Limit v1 refund flows to full-order idempotent refunds; defer partial refunds to a separate scoped spec." \
+  --keywords "partial refund,full refund,refund scope"
+```
+
+凍結契約寫入 `$HOME/.local/share/f-team/active/acme-shop/refund-webhook.md`（≤60 行）：
+```markdown
+---
+project: acme-shop
+slug: refund-webhook
+stage: spec
+complexity: C3
+task_id: "acme-shop-0501-a1b2c3"
+owner_role: "Project-Lead"
+updated_at: "2026-05-01 10:15"
+---
+
+# Goal
+- Verify signed refund webhooks via HMAC-SHA256, apply idempotent full-order refund, and reject replay/invalid signatures.
+
+# Scope Fence
+- **In Scope**: signature middleware, idempotency key table/check, full-order refund handler, unit + replay tests.
+- **Out of Scope**: partial refunds, UI dashboard changes.
+
+# Invariants & Red Lines
+- Constant-time signature verify; duplicate webhook event IDs return 200 no-op; never log secret keys or payloads with tokens.
+
+# Ordered PR Slices
+- [ ] PR-1 (`C1`): Pure signature verifier + idempotency store helper (pure logic separated from HTTP I/O)
+- [ ] PR-2 (`C3`): DB migration + `/webhooks/refund` route + integration/replay tests + deploy handoff
+
+# Decisions Locked
+- 2026-05-01: HMAC-SHA256 constant-time compare (AUTO_DECIDE standing policy); v1 full-refund only (Owner approved & saved via f-decide put).
+```
+
+---
+
+## Stage 3 — `dev`：隔離 Child Worktree 開發 + L1/L2 自動守門
+
+`Project-Lead` 依循序垂直切片先執行 PR-1（合併清理後再從最新 `origin/main` 開 PR-2）；以下展示 PR-2（`C3`）在隔離工作樹的開發流程：
+
+```bash
+f-task-sync update acme-shop-0501-a1b2c3 dev --runner claude --next "Implement PR-2 in isolated child worktree"
+
+# 在受管理的 $HOME/workspaces/ 建立隔離子工作樹（絕不在 $HOME/repos/ 頂層建目錄）
+git -C "$HOME/repos/acme-shop" fetch origin main
+git -C "$HOME/repos/acme-shop" worktree add \
+  "$HOME/workspaces/acme-shop/feat-refund-webhook" -b feat/refund-webhook origin/main
+
+cd "$HOME/workspaces/acme-shop/feat-refund-webhook"
+# ... 實作完成後提交：.git/hooks/pre-commit 自動觸發 0-Token f-pre-commit (<2s 掃描 lint、語法與機密檔)
+git add src/webhooks/refund.py migrations/004_refund_events.sql tests/test_refund_webhook.py docs/CODEMAP.md
+git commit -m "feat(refund): add HMAC-verified idempotent refund webhook"
+```
+
+---
+
+## Stage 4 — `test`：L2 本地全檢 + C3 分級實測（誠實標註 `NOT_RUN`）
+
+```bash
+f-task-sync update acme-shop-0501-a1b2c3 test --next "Run L2 f-check + C3 security/idempotency tests"
+
+# Stage 2 of L2: 一鍵全倉靜態檢查（0 Token）
+f-check .
+
+# L3 C3 必測：主流程 + 無效簽章拒絕 + 重放冪等 + 併發重複請求
+pytest -v tests/test_refund_webhook.py
+gitleaks detect --no-git --source . --redact
+
+# 推送 feature branch（f-guard-safety.py 放行 feature branch，永遠阻擋 push main / --force）
+git push -u origin feat/refund-webhook
+gh pr create --title "feat(refund): verified idempotent refund webhook" --body "Implements PR-2 per active/acme-shop/refund-webhook.md. NOT_RUN: live gateway sandbox callback (verified via deterministic fixture)."
+```
+
+---
+
+## Stage 5 — `review`：CC `/ship` + C3 `Architect` 終審 → Same-SHA 直接 Squash 合併與清理
+
+```bash
+HEAD_SHA="$(git rev-parse --short HEAD)"   # 例: 8f3c21a9
+f-task-sync update acme-shop-0501-a1b2c3 review --pr 48 --sha "$HEAD_SHA" \
+  --next "Run CC /ship (high) + Architect C3 final gate on SHA $HEAD_SHA"
+```
+
+1. **獨立 PR Review**：
+   - 在標準 GitHub PR 上優先執行 Claude Code `/ship`（C3 對應推論深度 `high`）。
+   - *(若是保密／不推送專案，強制改跑本機唯讀 `/code-review`；若遇額度限制則切到 Codex / Antigravity / Grok 開獨立唯讀工作階段，絕不降級模型。)*
+   - 產出結果：`VERDICT: SHIP`（`head SHA: 8f3c21a9`，`0 HIGH`，1 條非阻擋 `ADVISORY`）。
+2. **C3 `Architect` 終審**：
+   - `bot:Architect` 核對同一顆 **`head SHA: 8f3c21a9`** 的 diff、遷移冪等性、測試證據與 `gitleaks` 輸出，給出 `VERDICT: SHIP`。
+3. **GitHub Actions CI（L2 第 3 段）**：同一顆 `8f3c21a9` 綠燈。
+4. **Same-SHA Approval & Direct Squash Merge Loop（自動閉環）**：
+   ```bash
+   # 同一個 head SHA 同時具備 Independent Review SHIP + Architect SHIP + CI 綠燈 -> 直接合併！
+   gh pr merge 48 --squash --delete-branch
+   MERGE_SHA="$(git -C "$HOME/repos/acme-shop" fetch origin main && git -C "$HOME/repos/acme-shop" rev-parse --short origin/main)"
+
+   # L4 合併驗真 + Squash-Safe 清理工作樹與分支（永不執行 worktree prune / gc --prune）
+   f-verify-merge "$HOME/repos/acme-shop" "$MERGE_SHA" --require-clean
+   f-gc "$HOME/repos/acme-shop" --pr 48
+
+   # 進入 Stage 6（deploy）並寫入 Durable Mailbox 觸發 SRE 喚醒
+   f-task-sync update acme-shop-0501-a1b2c3 deploy --sha "$MERGE_SHA" \
+     --next "Handoff to SRE on <DEPLOY_HOST> for read-only preflight + Owner deploy approval"
+   ```
+
+---
+
+## Stage 6 — `deploy`：Webhook 喚醒 0-Token `SRE` → 唯讀 Preflight → `block` 等拍板 → 執行驗真
+
+1. **Control Host 出站推送（`sre-webhook-pusher.py`）**：
+   - 以 SQLite 唯讀模式（`?mode=ro`）讀取 Mailbox 新增的 `deploy` 事件。
+   - 通過 **3 層機密／保密紅線過濾**（確認非保密專案、無私鑰或 Token）並經 15 秒去重合併窗後，使用 `chmod 0600` 的 `webhook.env` HMAC-SHA256 簽章送出 HTTPS POST。
+2. **`<DEPLOY_HOST>` 的 `bot:SRE` 事件喚醒（平時 0 Token）**：
+   - 回寫 **`start`**：確認喚醒，目標 `acme-shop` @ `MERGE_SHA`。
+   - 執行 **100% 唯讀 Preflight**（檢查目標 commit 存在、磁碟空間充足、資料庫備份新鮮、migration dry-run 通過、rollback 腳本就緒），回寫 **`update`** 心跳。
+   - 命中 `security_redline`（正式機高危變更）→ 回寫 **`block`** 並送出 1 張 **4 行白話決策卡**：
+     > 1. **專案與背景**：`acme-shop` 自動退款 Webhook 已完成合併並通過正式機唯讀部署前檢查（備份與回滾方案皆就緒）。
+     > 2. **卡關問題與風險**：是否核准套用資料庫遷移並重新載入線上服務（約 3 秒重連窗口）？
+     > 3. **建議方案 vs. 替代方案**：現在執行部署（建議） vs. 延後至離峰時段。
+     > 4. **是否存成常駐原則？**：正式機異動依安全紅線永遠維持人工核准（`MUST_ASK`）。
+3. **Owner 拍板核准**：「核准部署。」
+4. **`bot:SRE` 執行與線上驗真**：
+   - 拉取精確的 `MERGE_SHA`、套用遷移、重載服務、呼叫 `GET https://acme-shop.example.com/health` 確認 `200 OK` 且 5 分鐘錯誤率 `0.0%`。
+
+---
+
+## Stage 7 — `done`：SRE 回寫驗真證據 → 結案 → 立刻銜接下一顆切片
+
+```bash
+# SRE 回寫 done（附帶已部署 SHA 與 healthcheck 證據）並回到 0-Token 休眠
+# Control Host 同步看板結案：
+f-task-sync update acme-shop-0501-a1b2c3 done --sha "$MERGE_SHA" \
+  --note "Deployed on <DEPLOY_HOST> @ $MERGE_SHA; GET /health 200 OK, 0.0% 5m error rate"
+
+# 驗證剩餘看板並立即推進下一筆排程任務
+f-task-sync board acme-shop
+```
+
+整趟流程結束時：
+- 受保護母目錄 `$HOME/repos/` 零污染、隔離 worktree 與合併分支已由 `f-gc` 清空。
+- Owner 全程只介入了 **2 張 4 行白話決策卡**（產品邊界 1 次 + 正式機上線紅線 1 次），其中產品邊界已沉澱進 `f-decide`，下次同類問題直接 0-Token `AUTO_DECIDE`。

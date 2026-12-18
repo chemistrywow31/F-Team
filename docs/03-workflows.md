@@ -1,91 +1,123 @@
-# 03 — End-to-End Workflows（雙情境實戰工作流）
+# 03 — End-to-End Workflows（7 階段流水線、決策循環與 Same-SHA 合併閉環）
 
-本文件詳解 `F-Team` 在日常開發中的兩條主幹流程（Flow A、Flow B）、C0–C3 判級方式、40% Context 交接協議與 Squash-Safe 清理機制。
+本文件詳解 `F-Team` 的 7 階段流水線、Decision-Before-Ask 決策循環、C0–C3 複雜度與 PR 審查路由、Same-SHA 直接 Squash 合併閉環、Flow B 0-to-1 開案與 40% Context 交接協議。
+
+> 想看完整單一專案（`acme-shop`）的逐條指令與產物演練？請見 [`docs/WALKTHROUGH-E2E.md`](WALKTHROUGH-E2E.md)。
 
 ---
 
-## 1. Flow A：既有專案功能與多模組推進
+## 1. 7 階段流水線與職責邊界
 
-### Step 1 — Anti-Drop 建檔與讀地圖
-動手前先做兩件 0-Token 小事：
+```text
+dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (aliases: sre, ship) -> done
+```
+
+- **向後相容**：任務可由 `dispatch` 進入，也可直接由 `spec` 或 `dev` 進入；純函式庫或無需部署的變更可由 `review` 直達 `done`。
+- **角色分離**：`Dispatcher` 只管 `dispatch`（入帳、查詢政策、路由、異常匯流），**絕不寫碼或拆工程子任務**；`Project-Lead` 全權負責 `spec -> dev -> test -> review -> done`；`SRE` 負責 `deploy`。
+
+---
+
+## 2. Decision-Before-Ask 決策循環（0-Token Decision Brain）
+
+凡是遇到規格取捨、風險權衡或政策問題，**發問前必先跑 0-Token 查詢**（一律優先評估 `security_redline`）：
+
+```bash
+f-decide match --project <project> --topic "<question>"
+```
+
+| 查詢結果 | 處理動作 |
+|---|---|
+| **`AUTO_DECIDE`** | 直接執行，在契約／回覆中用 **1 行**引用既定政策，不打擾業主 |
+| **`DECIDE_AND_NOTIFY`** | 繼續推進，送業主 1 行簡短知會 |
+| **`MUST_ASK`** 或 **`NO_MATCH_OR_CONFLICT`** | 停下並送出 **1 張 4 行白話決策卡**（零內部 ID、零 Commit SHA、零欄位代號或行話） |
+
+**4 行白話決策卡固定格式**：
+1. **專案與背景**：用白話說清哪個專案、目前在哪一步。
+2. **卡關問題與風險**：需要決定的事與選錯的風險。
+3. **建議方案 vs. 替代方案**：明確標示「建議方案」與「替代方案」。
+4. **是否存成常駐原則？**：詢問業主是否寫入政策庫避免下次重複提問。
+
+**決策後沉澱與定期體檢**：
+```bash
+# 將業主拍板沉澱為常駐政策
+f-decide put --scope <project|*> --category <architecture|workflow|ui|ops|product|security_redline> \
+  --action <AUTO_DECIDE|DECIDE_AND_NOTIFY|MUST_ASK> --title "<title>" --rule "<rule>" --keywords "<csv>"
+
+# 規則變更時原子取代舊規則
+f-decide supersede <old_id> --rule "<new rule>"
+
+# 每季做一次過期政策稽核（預設 90 天未檢視）
+f-decide stale --days 90
+```
+
+---
+
+## 3. Flow A：既有專案功能與多模組推進
+
+### Step 1 (`dispatch` -> `spec`) — Anti-Drop 建檔、讀地圖、凍結契約（≤60 行）
 ```bash
 f-task-sync board <project>
+f-task-sync add <project> "Implement OAuth callback validation" --stage dispatch --complexity C2 --runner claude
 cat docs/CODEMAP.md
 ```
-若一次收到多項任務，立刻逐筆登記防掉球：
-```bash
-f-task-sync add <project> "實作 OAuth callback 錯誤處理" --complexity C2 --runner claude
-```
+1. 先讀實際受影響模組並查 `f-decide match`，能自己查到的絕不問人。
+2. 仍有歧義則套用 [`skills/grill-me/SKILL.md`](../skills/grill-me/SKILL.md) 做 1–2 輪精準收斂。
+3. 依 [`templates/pattern-b/active/CONTRACT-TEMPLATE.md`](../templates/pattern-b/active/CONTRACT-TEMPLATE.md) 凍結 ≤60 行契約於 `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md`。
 
-### Step 2 — 讀碼、精準釐清與凍結契約（≤60 行）
-1. 先讀實際受影響模組，能從程式碼查到的事實絕不問人。
-2. 若真有產品取捨或架構邊界歧義，套用 `skills/grill-me/SKILL.md` 做 1–2 輪精準對齊。
-3. 依 `templates/active-contract.template.md` 寫出 ≤60 行的契約檔，存放在 `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md`：
-   - **Goal**：2–3 行講清目標。
-   - **In Scope / Out of Scope**：防做歪、防過度設計。
-   - **Invariants & Red Lines**：不可破壞的底線。
-   - **Ordered PR Slices**：垂直切片順序（PR-1 → PR-N）。
-   - **File Ownership Matrix**：僅在多模組並行時填寫，確保每個 Worker 寫入路徑完全互斥。
+### Step 2 (`dev` -> `test`) — 隔離工作樹、三段 0-Token L2 與分級實測
+- **預設循序垂直切片**（C0 / C1 / 檔案重疊 C2）：PR-1 合併清理後才從最新 `origin/main` 開 PR-2。
+- **條件式並行**（檔案完全互斥的多模組 C2/C3）：先在契約鎖定 `File Ownership Matrix`，於 `$HOME/workspaces/<project>/` 開 2–3 條隔離 Worktree，完工後派駐唯讀 Verifier 做整合實測（最多 2 輪自動修補 `HIGH` 缺陷）。
+- **三段 0-Token L2 自動閘門**：
+  1. `f-pre-commit`（`git commit` 瞬間 <2 秒檢查 staged lint、語法、機密檔）
+  2. `f-check .`（開 PR 前全倉堆疊 Lint 與 Typecheck）
+  3. `.github/workflows/ci.yml`（遠端乾淨環境最終 L2 守門）
+- **誠實測試**：依 C0–C3 跑必測範圍（主流程 + 高危異常 + Bug 回歸 + 新 UI 真瀏覽器 0 console errors），未執行項目明確標註 `NOT_RUN`。
 
-### Step 3 — 執行切片與三段自動 Lint
-- **預設循序垂直推進**（C0 / C1 / 檔案重疊 C2）：PR-1 合併清理後，立刻從最新 `origin/main` 開 PR-2，徹底消除重綁風暴。
-- **條件式並行**（檔案邊界完全互斥的多模組 C2/C3）：鎖定 `File Ownership Matrix` 後在獨立 Worktree 並行，完工後派駐唯讀 Verifier 做整合實測。
-- **三段自動 Lint（0 Token）**：
-  1. `git commit` 瞬間自動執行 `f-pre-commit`（檢查 staged 檔語法、Lint 與機密外洩）。
-  2. 開 PR 前手動／由 Agent 執行 `f-check .`（完整專案堆疊檢查）。
-  3. 推送後由 `.github/workflows/ci.yml` 在乾淨雲端環境做最終 L2 守門。
+### Step 3 (`review`) — PR Code Review 路由政策與統一裁決
+- **統一裁決**：僅限 **`SHIP | NEEDS_WORK | BLOCKED`**。**只對 `HIGH` 嚴重缺陷、失敗檢查或外洩違規阻擋合併**；`MED`/`LOW` 列為非阻擋 `ADVISORY`。
+- **模型等級不降級紅線**：審查者模型絕不可低於實作者等級。
+- **審查執行器選擇**：
+  - **標準 GitHub PR**：優先使用 Claude Code 內建 `/ship`，推論深度對齊複雜度（`C1: low/medium`、`C2: medium/high`、`C3: high`）。
+  - **保密／本地限定／不可推送專案**：**強制使用本機唯讀 `/code-review` 或獨立唯讀工作階段，嚴禁 `git push` 或開遠端 PR**。
+  - **額度受限降級**：切換至另一個高階執行器（Codex / Antigravity / Grok）的獨立唯讀工作階段完成審查。
+- **高階終審門檻**：`C3` 必過 **`Architect` 終審**；**僅重大新頁或視覺大改版**加過 **`UI-Director`**。
 
-### Step 4 — C0–C3 實測、審查與合併閉環
-1. 依 C0–C3 級別跑對應深度測試（主流程 + 高危異常 + Bug 回歸測試；未跑項目誠實標註 `NOT_RUN`）。
-2. C1–C3 進行獨立 Review，產出統一裁決 `VERDICT: SHIP | NEEDS_WORK | BLOCKED`（僅 `HIGH` 阻擋合併）。
-3. Squash 合併後**立即執行三連閉環**：
+### Step 4 (`review` -> `deploy` / `done`) — Same-SHA 直接 Squash 合併與安全清理
+只要**同一顆 `head SHA`** 同時具備：獨立 Review `SHIP` + 適用終審（C3 `Architect`／重大 UI `UI-Director`）+ CI 綠燈 → **立即執行合併與清理四連閉環**：
 ```bash
 gh pr merge <N> --squash --delete-branch
-f-verify-merge . <merge-sha> --require-clean
-f-gc . --pr <N>
-f-task-sync update <task-id> done --sha <merge-sha>
+f-verify-merge <repo> <merge_sha> --require-clean
+f-gc <repo> --pr <N>
+f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則先 update deploy --sha <merge_sha>
 ```
-4. 更新契約檔中的 PR checklist 與 `Handoff State`，無阻塞則直接進入下一顆 PR。
+更新契約 checklist 與 `Handoff State` 後，無紅線阻塞即**立刻推進下一顆垂直 PR 切片**。
 
 ---
 
-## 2. Flow B：從零到一主題開案（Product Discovery -> Bootstrap）
-
-1. **精簡市場調研（`skills/product-discovery/SKILL.md`）**：
-   - 限定 3–5 個最接近競品或現有解法，聚焦痛點、MVP 切入點（wedge）與技術可行性。
-   - 產出 ≤100 行 `active/<slug>/opportunity-brief.md`，內含 3–5 顆 MVP 垂直 PR 路線與明確結論（`GO | PIVOT | KILL`）。
-2. **單一決策閘門**：請 Owner 拍板一次 GO 與 MVP 邊界（**拍板前不寫正式碼**）。
-3. **一鍵開案**：
+## 4. Flow B：從零到一主題開案（Product Discovery -> Bootstrap）
+1. 套用 [`skills/product-discovery/SKILL.md`](../skills/product-discovery/SKILL.md) 掃描 3–5 競品，寫出 ≤100 行 `opportunity-brief.md`（含 3–5 顆 MVP 垂直切片與 `GO | PIVOT | KILL`）。
+2. Owner 單次拍板 GO 與 MVP 邊界（**拍板前不寫正式碼**）。
+3. 一鍵開案並進入 7 階段 Flow A：
    ```bash
    f-new-project <slug> --stack python --gh-repo <owner>/<slug>
+   f-task-sync add <slug> "PR-1: Walking skeleton + CI" --stage spec --complexity C1 --repo <owner>/<slug>
    ```
-   自動放齊 `.git/hooks/pre-commit`、`AGENTS.md`、`CLAUDE.md`（`@AGENTS.md`）、`.github/workflows/ci.yml`、`docs/CODEMAP.md` 與 `active/<slug>/mvp.md`。
-4. **切入 Flow A**：用 `f-task-sync add` 登記 PR-1 ~ PR-N 後循序推進至上線。
 
 ---
 
-## 3. 40% Context 交接協議（跨 Runner 無縫切換）
-
-當單一對話上下文接近 **40%**、準備切換執行器（例如 Claude Code 換到 Antigravity 或 Grok Build CLI），或因阻塞暫停時：
-
-1. 確認工作樹狀態乾淨或已提交至 feature branch。
-2. 更新 `active/<project>/<slug>.md` 底部的 `Handoff State` 區塊：
-   - `Last Runner`
-   - `Branch / Head SHA`
-   - `Checks Run` 與 `NOT_RUN`
-   - `Next Exact Step`（下一棒一打開就知道立刻要跑什麼指令或改哪個檔）
-   - `Blocker`
-3. 用 `f-task-sync update <id> <state> --next "<下一步>"` 同步看板。
-4. 下一棒在新對話僅需讀取 `AGENTS.md` + `docs/CODEMAP.md` + `active/<project>/<slug>.md` + `git log -n 5` 即可 100% 接續（若文件與 Git 狀態衝突，以 Git 為準）。
+## 5. 40% Context 交接協議（跨 Runner 無縫切換）
+當單一對話接近 **40% 上下文**、切換執行器或因阻塞暫停時：
+1. 確保工作樹乾淨或已 commit 至 feature branch。
+2. 更新契約檔底部 `Handoff State`（`Last Runner`、`Branch / Head SHA`、`Checks Run`、`NOT_RUN`、`Next Exact Step`、`Blocker`）。
+3. 執行 `f-task-sync update <id> <stage> --next "<下一步>"`。
+4. 下一棒新對話只需讀 `AGENTS.md` + `docs/CODEMAP.md` + 契約檔 + `git log -n 5` 即可無縫接續（文件與 Git 衝突時以 Git 為準）。
 
 ---
 
-## 4. 為什麼需要 Squash-Safe `f-gc`？
-
-使用 GitHub Squash Merge 時，本地 feature branch 的 commit SHA 與 `main` 上的 squash commit 不同，傳統 `git branch --merged` 常漏刪分支；另一方面，在平行 Worktree 環境下誤跑 `git worktree prune` 或 `git gc --prune` 會破壞其他活躍 Worktree 共用的 `.git` 物件！
-
-`f-gc` 的四條安全不變量：
+## 6. 為什麼需要 Squash-Safe `f-gc`？
+GitHub Squash Merge 會產生新 SHA，傳統 `git branch --merged` 常漏刪分支；而在平行 Worktree 環境誤跑 `git worktree prune` 或 `git gc --prune` 會破壞共用 `.git` 物件！
+`f-gc` 嚴守四條不變量：
 1. **永不執行** `git worktree prune`、`git gc --prune`、`git reflog expire`。
 2. **永不動**主工作目錄、有任何未提交變更（dirty）的 Worktree、或仍有 Open PR 的分支。
-3. 透過 `gh pr view` / `gh pr list` 精準識別 Squash-merged 與 Closed PR 分支，先安全 `git worktree remove` 解鎖再刪本地分支。
-4. 支援 `--dry-run` 先看清單再清理。
+3. 透過 `gh pr view` / `gh pr list` 精準識別 Squash-merged 與 Closed PR 分支，先 `git worktree remove` 解鎖再刪本地分支。
+4. 支援 `--dry-run` 先預覽再清理。

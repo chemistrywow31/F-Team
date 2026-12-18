@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""sre-webhook-pusher.py.example — Reference outbound HTTPS webhook pusher (F-Team).
+
+Generic, self-hosted, zero-dependency Python 3 stdlib pattern for waking a 0-token idle
+SRE agent on <DEPLOY_HOST> from a control host's durable SQLite mailbox:
+1. Reads ~/.config/f-team/webhook.env (refuses to run if file permissions are wider than 0600).
+2. Opens the durable mailbox DB strictly in read-only SQLite URI mode (`?mode=ro`).
+3. Enforces Layer-1 confidential/secret redline blocking BEFORE any bytes leave the host.
+4. Deduplicates identical events and coalesces bursts within `SRE_COALESCE_SECONDS`.
+5. Delivers an HMAC-SHA256 signed JSON payload over HTTPS (no raw secrets, no confidential repos).
+
+Copy to ~/.local/bin/sre-webhook-pusher.py, chmod +x, and trigger via launchd/cron or a hook.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import sqlite3
+import stat
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = os.path.expanduser("~")
+DEFAULT_ENV = Path(os.environ.get("FTEAM_WEBHOOK_ENV") or os.path.join(HOME, ".config", "f-team", "webhook.env"))
+
+# Built-in Layer-1 secret & redline detectors (constructed cleanly without literal secrets)
+SECRET_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private-key-header", re.compile("-----BEGIN " + r"[A-Z0-9 ]*" + "PRIVATE " + "KEY-----")),
+    ("github-pat", re.compile(r"\b(" + "ghp" + "_" + r"[A-Za-z0-9]{20,}|" + "github" + "_pat_" + r"[A-Za-z0-9_]{20,})\b")),
+    ("api-sk-key", re.compile(r"\b" + "sk" + r"-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b")),
+    ("aws-access-key", re.compile(r"\b" + "AK" + "IA" + r"[0-9A-Z]{16}\b")),
+    ("env-assignment", re.compile(r"(?im)^(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*\S{8,}")),
+)
+
+
+def load_secure_env(env_path: Path) -> dict[str, str]:
+    """Load webhook.env and enforce chmod 0600 so secrets are never group/world readable."""
+    if not env_path.is_file():
+        raise FileNotFoundError(f"Missing webhook env file: {env_path}")
+    mode = stat.S_IMODE(env_path.stat().st_mode)
+    if mode & 0o077:
+        raise PermissionError(f"Refusing to read {env_path}: permissions {oct(mode)} too open (run chmod 0600)")
+    cfg: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip().strip("'\"").replace("${HOME}", HOME).replace("$HOME", HOME)
+        cfg[k.strip()] = v
+    return cfg
+
+
+def check_redline(event: dict, confidential_repos: set[str], extra_deny: list[str]) -> str | None:
+    """Layer-1 egress guard: block confidential repos and secret material before network send."""
+    project = str(event.get("project") or "").strip().lower()
+    if project and project in confidential_repos:
+        return f"blocked confidential project: {project}"
+
+    blob = json.dumps(event, ensure_ascii=False)
+    for label, pat in SECRET_REGEXES:
+        if pat.search(blob):
+            return f"blocked secret pattern: {label}"
+
+    lower_blob = blob.lower()
+    for term in extra_deny:
+        if term and term in lower_blob:
+            return f"blocked redline term: {term}"
+    return None
+
+
+def read_pending_mailbox_ro(db_path: Path, last_id: int) -> list[dict]:
+    """Read new SRE wakeup events from durable mailbox strictly in read-only URI mode."""
+    if not db_path.is_file():
+        return []
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, project, kind, target_role, subject, payload_json, created_at
+            FROM mailbox
+            WHERE id > ? AND target_role = 'sre'
+            ORDER BY id ASC
+            LIMIT 100
+            """,
+            (last_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def coalesce_and_dedup(events: list[dict], seen_hashes: set[str]) -> list[dict]:
+    """Deduplicate identical events and coalesce bursts per (project, kind) to avoid wakeup storms."""
+    by_bucket: dict[tuple[str, str], dict] = {}
+    for ev in events:
+        digest = hashlib.sha256(
+            f"{ev.get('project')}|{ev.get('kind')}|{ev.get('subject')}|{ev.get('payload_json')}".encode()
+        ).hexdigest()[:16]
+        if digest in seen_hashes:
+            continue
+        seen_hashes.add(digest)
+        bucket = (str(ev.get("project") or ""), str(ev.get("kind") or ""))
+        by_bucket[bucket] = {**ev, "dedup_hash": digest}
+    return list(by_bucket.values())
+
+
+def send_signed_webhook(url: str, secret: str, batch: list[dict], dry_run: bool = False) -> None:
+    if not url.startswith("https://"):
+        raise ValueError(f"Refusing non-HTTPS webhook URL: {url}")
+    ts = str(int(time.time()))
+    body = json.dumps({"ts": int(ts), "events": batch}, ensure_ascii=False).encode()
+    sig = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+
+    if dry_run:
+        print(json.dumps({"dry_run": True, "url": url, "count": len(batch), "signature_prefix": sig[:12]}))
+        return
+
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Factory-Timestamp": ts,
+            "X-Factory-Signature": f"sha256={sig}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        if resp.status >= 300:
+            raise RuntimeError(f"Webhook returned HTTP {resp.status}")
+
+
+def main() -> int:
+    dry_run = "--dry-run" in sys.argv[1:]
+    cfg = load_secure_env(DEFAULT_ENV)
+    url = cfg.get("SRE_WEBHOOK_URL", "")
+    secret = cfg.get("SRE_WEBHOOK_HMAC_SECRET", "")
+    db_path = Path(cfg.get("SRE_MAILBOX_DB", os.path.join(HOME, ".local", "share", "f-team", "mailbox.sqlite3")))
+    state_path = Path(cfg.get("SRE_PUSHER_STATE", os.path.join(HOME, ".local", "share", "f-team", "sre-pusher-state.json")))
+    coalesce_s = int(cfg.get("SRE_COALESCE_SECONDS", "15"))
+    confidential = {x.strip().lower() for x in cfg.get("SRE_CONFIDENTIAL_REPOS", "").split(",") if x.strip()}
+    extra_deny = [x.strip().lower() for x in cfg.get("SRE_REDLINE_DENY_PATTERNS", "").split(",") if x.strip()]
+
+    state = {"last_id": 0, "recent_hashes": []}
+    if state_path.is_file():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+
+    events = read_pending_mailbox_ro(db_path, int(state.get("last_id", 0)))
+    if not events:
+        return 0
+
+    if coalesce_s > 0 and not dry_run:
+        time.sleep(min(coalesce_s, 60))
+        events = read_pending_mailbox_ro(db_path, int(state.get("last_id", 0)))
+
+    safe_events: list[dict] = []
+    blocked_count = 0
+    for ev in events:
+        violation = check_redline(ev, confidential, extra_deny)
+        if violation:
+            blocked_count += 1
+            print(f"[REDLINE BLOCK] event_id={ev.get('id')} reason={violation}", file=sys.stderr)
+            continue
+        safe_events.append(ev)
+
+    seen_hashes = set(state.get("recent_hashes", [])[-200:])
+    batch = coalesce_and_dedup(safe_events, seen_hashes)
+    if batch:
+        send_signed_webhook(url, secret, batch, dry_run=dry_run)
+
+    if not dry_run:
+        state["last_id"] = max(int(ev["id"]) for ev in events)
+        state["recent_hashes"] = list(seen_hashes)[-200:]
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, state_path)
+
+    print(json.dumps({"ok": True, "sent": len(batch), "blocked_redline": blocked_count}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

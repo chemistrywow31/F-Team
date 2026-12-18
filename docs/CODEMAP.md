@@ -7,13 +7,13 @@
 <!-- MANUAL_NOTES_START -->
 | Layer / Area | Path | Responsibility & Boundaries |
 |---|---|---|
-| **Installer & Config** | `install.sh`, `config/f-team.env.example` | Idempotent symlink installer + user `FTEAM_*` env config (never overwrites runner hooks) |
-| **L1 Safety Hook** | `bin/f-guard-safety.py`, `hooks/` | Cross-runner PreToolUse guard (Claude/AGY/Grok/Codex) + declarative policy templates |
+| **Bootstrap & Verify** | `install.sh`, `bin/f-bootstrap`, `bin/f-verify`, `config/f-team.env.example` | Idempotent installer & workstation bootstrapper + 100% read-only verifier (`--json`, `0 FAIL`) |
+| **L1 Safety Hook** | `bin/f-guard-safety.py`, `hooks/` | Cross-runner PreToolUse guard (Claude/Codex/AGY/Grok) + declarative policy templates |
 | **L2 Auto-Lint** | `bin/f-pre-commit`, `bin/f-check`, `.github/workflows/ci.yml` | 3-stage 0-token lint/syntax/secret gates (commit -> pre-PR -> CI) |
-| **L3 Skills & Craft** | `skills/`, `bin/f-codemap`, `templates/` | Portable `task-loop` / `product-discovery` / `grill-me`, CODEMAP generator, project/SOUL templates |
+| **L3 Skills & Craft** | `skills/`, `bin/f-codemap`, `templates/pattern-b/`, `templates/orca-bots/` | Portable `task-loop`/`grill-me`/`product-discovery`/`pipeline-builder`, CODEMAP, 6-role Orca Bot SOULs |
 | **L4 Merge & GC** | `bin/f-verify-merge`, `bin/f-gc` | Offline first-parent merge verification + squash-aware safe branch/worktree GC |
-| **L5 Backlog & Alerts** | `bin/f-task-sync`, `bin/f-notify`, `bin/f-new-project` | Self-initializing SQLite backlog, 30m cooldown alert inbox, Flow B bootstrapper |
-| **Verification Suite** | `tests/` | Unit/integration tests + `test_oss_sanitization.py` public zero-leak guard |
+| **L5 Backlog, Brain & Ops** | `bin/f-task-sync`, `bin/f-decide`, `bin/f-notify`, `bin/f-new-project`, `templates/sre-webhook/`, `templates/workstation/` | 7-stage SQLite backlog, 0-token Decision Brain, 30m cooldown alerts, SRE webhook & zero-secret rebuild templates |
+| **Docs & Verification** | `docs/QUICKSTART-ORCA.md`, `docs/WALKTHROUGH-E2E.md`, `docs/01..05-*.md`, `tests/` | Turnkey Orca Quickstart, E2E walkthrough, unit/integration tests + `test_oss_sanitization.py` |
 
 - **Dependency invariant**: Pure Python 3 stdlib + POSIX/Bash only (zero third-party runtime dependencies).
 <!-- MANUAL_NOTES_END -->
@@ -29,5 +29,5 @@
 ## 4. Module Index (Directory -> Representative Files & Symbols)
 | Area | Files | Key Files & Symbols |
 |---|---:|---|
-| `bin` | 9 | `f-task-sync` (default_db_path, parse_repo_map, connect, parse_meta); `f-guard-safety.py` (load_protected_roots, detect_runtime, emit, expand_path); `f-codemap` (git_tracked_files, detect_script_kind, extract_py_symbols, extract_go_symbols); `f-gc` (run, get_live_orca_worktrees, list_worktrees, is_worktree_clean) |
+| `bin` | 12 | `f-task-sync` (normalize_stage, default_db_path, parse_repo_map, connect); `f-decide` (default_db_path, connect, format_decision_card, evaluate_match); `f-guard-safety.py` (load_protected_roots, detect_runtime, emit, expand_path); `f-codemap` (git_tracked_files, detect_script_kind, extract_py_symbols, extract_go_symbols) |
 | `(root)` | 1 | `install.sh` (usage, run_step, link_item) |
