@@ -101,7 +101,7 @@ Neither installer overwrites existing user hook configs. Merge `f-guard-safety.p
 
 ### Step 4 — Create the 6-Role Orca Bot Roster & Mount `SOUL.md`
 
-Propose the 6 bots using exact Orca CLI syntax (or create them in Orca UI **Bots → New Bot**). When using `--offer`, the **Owner must click Accept (Create bot)** on each card in Orca UI before copying `SOUL.md`:
+Run `orca bot create --offer` **from an existing Orca bot chat** (or create all 6 bots directly in Orca UI **Bots → New Bot**). When using `--offer`, the **Owner must click Accept (Create bot)** on each card in Orca UI before mounting `SOUL.md`:
 
 ```bash
 orca bot create --offer --name 'dispatcher'  --purpose 'Chief Dispatcher: intake, triage, routing, backlog and alert hub'
@@ -112,19 +112,37 @@ orca bot create --offer --name 'helpdesk'    --purpose 'Ad-hoc sandbox utility e
 orca bot create --offer --name 'sre'         --purpose 'Event-woken Deployment and Ops SRE (preflight -> block -> execute)'
 ```
 
-After every bot exists under `$HOME/.orca/bots/<role>/`, copy `SOUL.md` safely without clobbering existing files and optionally attach the 9-tool `tt-mcp` Hub server:
+After every bot exists under `$HOME/.orca/bots/<role>/`, mount each `F-Team` `SOUL.md` template safely (backing up Orca's 1-line `--purpose` starter file on brand-new bots while protecting any already-customized `SOUL.md`) and optionally attach the 9-tool `tt-mcp` Hub server:
 
 ```bash
 cd "$HOME/workspaces/F-Team"
 for role in dispatcher architect ui-director helpdesk sre; do
-  if [ -d "$HOME/.orca/bots/${role}" ] && [ ! -e "$HOME/.orca/bots/${role}/SOUL.md" ]; then
-    cp -n "templates/orca-bots/${role}/SOUL.md" "$HOME/.orca/bots/${role}/SOUL.md"
+  dir="$HOME/.orca/bots/${role}"
+  soul="${dir}/SOUL.md"
+  [ -d "$dir" ] || continue
+  if [ ! -e "$soul" ]; then
+    cp -n "templates/orca-bots/${role}/SOUL.md" "$soul"
+  elif [ "$(wc -l < "$soul")" -le 2 ] && [ ! -e "${soul}.bak" ]; then
+    # Brand-new bot seeded by Orca with a 1-line starter SOUL.md: back up before replacing
+    cp -n "$soul" "${soul}.bak"
+    cp "templates/orca-bots/${role}/SOUL.md" "$soul"
+  else
+    echo "[keep] ${soul} already customized (inspect & merge templates/orca-bots/${role}/SOUL.md manually)"
   fi
 done
 
 # Instantiate a Project-Lead SOUL per owned repo (replace acme-shop / acme-lead with your project)
-if [ -d "$HOME/.orca/bots/acme-lead" ] && [ ! -f "$HOME/.orca/bots/acme-lead/SOUL.md" ]; then
-  sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md > "$HOME/.orca/bots/acme-lead/SOUL.md"
+lead_dir="$HOME/.orca/bots/acme-lead"
+lead_soul="${lead_dir}/SOUL.md"
+if [ -d "$lead_dir" ]; then
+  if [ ! -e "$lead_soul" ]; then
+    sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md > "$lead_soul"
+  elif [ "$(wc -l < "$lead_soul")" -le 2 ] && [ ! -e "${lead_soul}.bak" ]; then
+    cp -n "$lead_soul" "${lead_soul}.bak"
+    sed 's/<PROJECT>/acme-shop/g' templates/orca-bots/project-lead/SOUL.md > "$lead_soul"
+  else
+    echo "[keep] ${lead_soul} already customized (inspect & merge templates/orca-bots/project-lead/SOUL.md manually)"
+  fi
 fi
 
 # Optional: mount 9-tool tt-mcp Hub into orchestration bots
@@ -133,7 +151,7 @@ for role in dispatcher architect acme-lead sre; do
 done
 ```
 
-> `cp -n` never overwrites an existing `SOUL.md` (protecting custom instructions; if Orca pre-created a 1-line `--purpose` starter `SOUL.md`, inspect and merge `templates/orca-bots/<role>/SOUL.md` deliberately). Full routing rules: [`templates/orca-bots/ROSTER-MANIFEST.md`](templates/orca-bots/ROSTER-MANIFEST.md).
+> **Starter vs. customized `SOUL.md`**: Because Orca seeds brand-new bots with a 1-line starter `SOUL.md` derived from `--purpose`, simply skipping any existing file would leave new bots without the full `F-Team` playbook. The snippet above backs up the starter file (`cp "$soul" "$soul.bak"`) before replacing it on new bots, while preserving any already-customized `SOUL.md` (inspect before replacing manually if unsure). Full routing rules: [`templates/orca-bots/ROSTER-MANIFEST.md`](templates/orca-bots/ROSTER-MANIFEST.md).
 
 ---
 
