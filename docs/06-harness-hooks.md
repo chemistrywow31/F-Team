@@ -87,6 +87,7 @@ Hook 指令一律寫成 `<prefix>/bin/...` 的絕對路徑（依你實際的 `--
 | **Grok 資料夾信任** | Grok 的全域 Hook 在資料夾受信任後才執行 | 在專案內執行 `/hooks-trust` |
 | **確認真的有觸發** | 「已接線」不等於「執行器已啟用」 | 開一個工作階段後執行 `f-hooks status`（或 `f-verify` 的 `hook_activity`） |
 | **既有 `[permission]` 或自訂規則檔** | 不改寫你的 TOML／非 F-Team 管理的檔案 | 依 `[manual]` 提示自行合併 |
+| **之後才裝 `tt` 自己的心跳 Hook** | 兩邊都送會重複回報；體檢以 `WARN`（heartbeat is sent twice）提醒 | 重跑 `f-hooks install`（自動停止轉送） |
 | **舊版 `~/.grok/hooks.json`** | Grok 不讀這個檔（全域 Hook 在 `~/.grok/hooks/*.json`） | 重跑 `f-hooks install` 後刪除舊檔 |
 
 ---

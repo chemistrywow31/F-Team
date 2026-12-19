@@ -190,6 +190,27 @@ class TestInstallMerge(HooksTestCase):
         self.assertEqual(len(life), 4)
         self.assertTrue(all(c.endswith("--no-heartbeat-forward") for c in life), "must not double-ping the tracker")
 
+    def test_heartbeat_hook_added_after_install_is_flagged_then_converged(self) -> None:
+        """The tracker's own installer may wire its heartbeat after ours: the doctor says so, a re-run fixes it."""
+        self.assertTrue(self.install("claude")["ok"])
+        settings = self.home / ".claude" / "settings.json"
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        data["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "/opt/tt/bin/tt-hook-ping.sh --runtime claude --event stop --quiet"}]})
+        settings.write_text(json.dumps(data), encoding="utf-8")
+
+        check = {c["id"]: c for c in hooks.collect_checks(self.home, self.prefix, ["claude"])}["hooks_claude"]
+        self.assertEqual(check["status"], "WARN")
+        self.assertIn("sent twice", check["detail"])
+        self.assertIn("f-hooks install", check["detail"])
+
+        self.assertTrue(self.install("claude")["ok"])
+        cmds = self.commands(".claude/settings.json")
+        life = [c for c in cmds if "f-hook-lifecycle" in c]
+        self.assertTrue(all(c.endswith("--no-heartbeat-forward") for c in life))
+        self.assertEqual(sum("tt-hook-ping.sh" in c for c in cmds), 1, "the tracker's own hook is kept")
+        check = {c["id"]: c for c in hooks.collect_checks(self.home, self.prefix, ["claude"])}["hooks_claude"]
+        self.assertEqual(check["status"], "PASS")
+
 
 class TestRulesAndPolicies(HooksTestCase):
     def test_existing_rules_file_gets_a_managed_block_and_keeps_user_text(self) -> None:

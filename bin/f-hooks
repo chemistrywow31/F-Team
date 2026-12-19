@@ -49,6 +49,8 @@ TRUST_NOTE = {
 GUARD_SIG = "f-guard-safety.py"
 LIFE_SIG = "f-hook-lifecycle"
 TT_PING_SIG = "tt-hook-ping"
+NO_FORWARD_FLAG = "--no-heartbeat-forward"
+HEARTBEAT_KINDS = ("session-start", "post-tool", "stop")  # lifecycle events that forward a tracker heartbeat
 BLOCK_BEGIN = "<!-- F-TEAM:GUARDRAILS:BEGIN"
 BLOCK_END = "<!-- F-TEAM:GUARDRAILS:END -->"
 CODEX_RULES_HEADER = "# F-Team Open-Source Codex ExecPolicy Safety Rules"
@@ -99,7 +101,7 @@ def hook_specs(runner: str, bin_dir: Path, forward_heartbeat: bool = True) -> li
 
     def life(event: str) -> str:
         cmd = f"{shlex.quote(str(bin_dir / LIFE_SIG))} --runtime {runner} --event {event}"
-        return cmd if forward_heartbeat else cmd + " --no-heartbeat-forward"
+        return cmd if forward_heartbeat else f"{cmd} {NO_FORWARD_FLAG}"
 
     if runner == "claude":
         target, guard_matcher, any_matcher = ".claude/settings.json", "Bash|Read|Write|Edit|MultiEdit|NotebookEdit", "*"
@@ -200,6 +202,17 @@ def has_separate_heartbeat(data: dict, runner: str) -> bool:
                 if TT_PING_SIG in hook["command"] and LIFE_SIG not in hook["command"]:
                     return True
     return False
+
+
+def double_heartbeat(parsed: dict[str, dict], found: dict[str, dict], runner: str) -> bool:
+    """True when a separate tracker heartbeat hook exists and our lifecycle hooks still forward too."""
+    if not any(has_separate_heartbeat(data, runner) for data in parsed.values()):
+        return False
+    return any(
+        NO_FORWARD_FLAG not in hook["command"]
+        for kind, hook in found.items()
+        if kind in HEARTBEAT_KINDS
+    )
 
 
 # --------------------------------------------------------------------------- file I/O
@@ -673,6 +686,12 @@ def check_runner_hooks(runner: str, home: Path, bin_dir: Path, checks: list[dict
         _check(checks, f"hooks_{runner}", "FAIL", f"{label} hook command(s) broken: {'; '.join(broken)}; run `f-hooks install`")
     elif missing:
         _check(checks, f"hooks_{runner}", "WARN", f"{label} hooks not wired in {where}: {', '.join(missing)}; run `f-hooks install`")
+    elif double_heartbeat(parsed, found, runner):
+        _check(
+            checks, f"hooks_{runner}", "WARN",
+            f"{label} heartbeat is sent twice (the tracker's own heartbeat hook was added after F-Team started forwarding); "
+            f"run `f-hooks install` to stop forwarding",
+        )
     else:
         _check(checks, f"hooks_{runner}", "PASS", f"{label} safety guard + {len(specs) - 1} lifecycle hooks wired in {where}{note}")
 
@@ -751,7 +770,12 @@ def check_runner_extras(runner: str, home: Path, checks: list[dict]) -> None:
         if "git worktree prun" in text:
             _check(checks, "grok_permissions", "PASS", f"Grok declarative permission rules present ({dst})")
         else:
-            _check(checks, "grok_permissions", "WARN", f"Grok permission rules not found in {dst}; run `f-hooks install` or merge hooks/grok-config.example.toml")
+            own_table = bool(re.search(r"^\s*\[permission\]", text, re.MULTILINE))
+            fix = (
+                "it has your own [permission] table, which is never rewritten: merge hooks/grok-config.example.toml by hand"
+                if own_table else "run `f-hooks install`"
+            )
+            _check(checks, "grok_permissions", "WARN", f"Grok permission rules not found in {dst}; {fix}")
         legacy = home / ".grok" / "hooks.json"
         if legacy.exists():
             _check(checks, "grok_legacy_hooks_file", "WARN", f"{legacy} is not read by Grok (global hooks live in ~/.grok/hooks/*.json); run `f-hooks install` and delete it")

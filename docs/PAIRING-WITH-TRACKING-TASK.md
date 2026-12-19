@@ -74,7 +74,7 @@ FTEAM_TASK_DB="$HOME/.local/state/tt/tasks.sqlite3"
 
 ### Step 4：多執行器 Hook（已自動接線）與選配 9 工具 MCP（含 1–2 執行器優雅降級）
 
-Step 2 的 `f-bootstrap` 已把 `F-Team` 的 **PreToolUse 安全閘門**（`f-guard-safety.py`）與**生命週期 Hook**（`f-hook-lifecycle`）合併進你**實際有安裝**的執行器。生命週期 Hook 偵測到 `tt-hook-ping.sh` 在 `PATH`（或同一個 `bin/`）時，會自動把 `session_start` / `tool_use` / `stop` 心跳轉送給 `tt`，**不需要再另外合併 `tt` 的心跳 Hook**；若你先前已手動合併過 `tt` 的心跳範例，`f-hooks install` 會偵測到並自動關閉轉送，避免重複回報。
+Step 2 的 `f-bootstrap` 已把 `F-Team` 的 **PreToolUse 安全閘門**（`f-guard-safety.py`）與**生命週期 Hook**（`f-hook-lifecycle`）合併進你**實際有安裝**的執行器。生命週期 Hook 偵測到 `tt-hook-ping.sh` 在 `PATH`（或同一個 `bin/`）時，會自動把 `session_start` / `tool_use` / `stop` 心跳轉送給 `tt`，**不需要再另外合併 `tt` 的心跳 Hook**；若 `tt` 自己的心跳 Hook 也已接線（手動合併其範例，或升級版 `tt` 的 `tt onboard install`），請在那之後重跑一次 `f-hooks install`：它會偵測到並自動關閉轉送；在你重跑之前，`f-hooks verify` 會以 `WARN`（heartbeat is sent twice）提醒，不會默默重複回報。
 
 ```bash
 f-hooks install && f-hooks verify     # 任何時候都可重跑；未安裝的執行器標示 SKIP 而維持 0 FAIL

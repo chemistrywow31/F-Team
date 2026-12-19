@@ -84,6 +84,7 @@ tt-sync update <id> <current_state> --note "<added requirement>" --no-wake   # o
 | Area | Commands |
 |---|---|
 | Backlog | `tt-sync board [project] [--json] [--all]` · `tt-sync add <project> "<title>" [--stage] [--complexity] [--state] [--priority 0-3] [--contract] [--after] [--next] [--note] [--no-wake]` · `tt-sync update <id> [state] [--title] [--append-note] [--stage] [--pr] [--sha] [--runner] [--after] [--wait-for] [--next] [--note] [--no-wake]` |
+| Split and onboarding (upgraded `tt` only — probe with `tt onboard --help`) | `tt-sync split <parent_id> "<child title>" "<child title>" [--chain\|--parallel] [--parent-state waiting\|running\|closed]` · `tt onboard install [--harness auto\|all\|<csv>] [--dry-run]` (heartbeat hooks, Hub MCP, rules block; merges, never overwrites) · `tt onboard doctor [--strict] [--json]` · `tt onboard rules` |
 | Maintenance | `tt-sync reconcile [--dry-run]` · `tt-sync archive-stale --older-than-hours 24 [--dry-run]` · `tt-sync pipelines list\|validate\|apply` |
 | Sensing | `tt-sense --dry-run --no-nudge --json` (read-only pulse) · `tt-sense` (scheduled run) |
 | Merge and cleanup | `tt-verify-merge <repo> <merge_sha> [--ref origin/main] [--no-fetch]` · `tt-gc <repo> --pr <N> [--dry-run]` · `tt-gc <repo> --all-merged --dry-run` |
@@ -91,6 +92,8 @@ tt-sync update <id> <current_state> --note "<added requirement>" --no-wake   # o
 | Memory and mail | `tt-mem put\|match\|search\|list\|supersede\|stale\|export-summary` · `tt-mail send\|inbox\|claim\|ack\|reply\|status\|flush-offline` |
 | MCP and hub | `tt-mcp` (9 tools: `mem_match`, `mem_search`, `mem_put`, `mem_list`, `mail_send`, `mail_inbox`, `mail_claim`, `mail_ack`, `sense_status`) · `tt-hub-mcp` · `tt-hubd` · `tt-hub-sync status\|push\|pull\|sync` · `tt-hub-webhook-pusher` |
 | Board and core | `tt-serve --port 8764` · `tt-track <subcommand>` · `tt-hook-ping.sh --runtime <r> --event <session_start\|tool_use\|stop>` |
+
+When both installers are used, run `tt onboard install` first and `f-hooks install` after it (or simply re-run `f-hooks install`): F-Team then stops forwarding the heartbeat because the tracker's own hook already sends it. `f-hooks verify` reports `WARN` ("heartbeat is sent twice") until you do.
 
 Most of these are also reachable as `tt <subcommand>` (for example `tt sync board`, `tt mem match`). Operate the tracker only through these CLIs or MCP tools; never write its SQLite tables directly.
 
