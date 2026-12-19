@@ -1,4 +1,4 @@
-# fteam-onboard-hooks-fable — Architecture & Helper Map (CODEMAP)
+# F-Team — Architecture & Helper Map (CODEMAP)
 
 > **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.
 > **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).
@@ -30,5 +30,5 @@
 ## 4. Module Index (Directory -> Representative Files & Symbols)
 | Area | Files | Key Files & Symbols |
 |---|---:|---|
-| `bin` | 14 | `f-hooks` (repo_root, config_home, state_home, default_pointer); `f-hook-lifecycle` (read_config_env, get_setting, readonly_mode, state_root); `f-task-sync` (normalize_stage, default_db_path, parse_repo_map, connect); `f-decide` (default_db_path, connect, format_decision_card, evaluate_match) |
+| `bin` | 14 | `f-hooks` (repo_root, config_home, state_home, default_pointer); `f-hook-lifecycle` (config_path, read_config_env, get_setting, readonly_mode); `f-task-sync` (normalize_stage, default_db_path, parse_repo_map, connect); `f-decide` (default_db_path, connect, format_decision_card, evaluate_match) |
 | `(root)` | 1 | `install.sh` (usage, run_step, link_item) |

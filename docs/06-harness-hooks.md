@@ -74,7 +74,8 @@ Hook 指令一律寫成 `<prefix>/bin/...` 的絕對路徑（依你實際的 `--
 | `stop` | 轉送心跳 |
 
 - 永遠以結束碼 `0` 結束、不會擋住執行器；遇到壞輸入一律靜默略過。
-- 視窗大小：優先用執行器回報值；否則 `200000`，用量超過時視為 `1000000`；可用 `FTEAM_CONTEXT_WINDOW` 覆寫。
+- 視窗大小依序決定：`FTEAM_CONTEXT_WINDOW`（全域覆寫）→ 執行器回報值（Codex 會回報）→ `FTEAM_MODEL_WINDOWS`（依模型，例：`"my-model-*=1m"`，只有 `*` 是萬用字元）→ 模型名稱帶 `[1m]` 標記 → 預設 `200000`；同一個工作階段只要曾超過該視窗（目前用量、先前紀錄或壓縮前用量），之後一律視為 `1000000`。
+- Claude 格式的對話紀錄不會記錄視窗大小，所以**未設定**的 1M 工作階段在用量超過 20 萬前仍以 20 萬計算；這時提醒會寫明 `of an assumed 200,000-token window` 並附上可貼進 `config.env` 的 `FTEAM_MODEL_WINDOWS` 設定。
 - 暫時停用：`touch ~/.config/f-team/DISABLED_LIFECYCLE_HOOKS`（安全閘門另有 `DISABLED_SAFETY_GUARD`）。
 
 ---
@@ -87,7 +88,8 @@ Hook 指令一律寫成 `<prefix>/bin/...` 的絕對路徑（依你實際的 `--
 | **Grok 資料夾信任** | Grok 的全域 Hook 在資料夾受信任後才執行 | 在專案內執行 `/hooks-trust` |
 | **確認真的有觸發** | 「已接線」不等於「執行器已啟用」 | 開一個工作階段後執行 `f-hooks status`（或 `f-verify` 的 `hook_activity`） |
 | **既有 `[permission]` 或自訂規則檔** | 不改寫你的 TOML／非 F-Team 管理的檔案 | 依 `[manual]` 提示自行合併 |
-| **之後才裝 `tt` 自己的心跳 Hook** | 兩邊都送會重複回報；體檢以 `WARN`（heartbeat is sent twice）提醒 | 重跑 `f-hooks install`（自動停止轉送） |
+| **之後才裝 `tt` 自己的心跳 Hook** | 兩邊都送會重複回報；體檢以 `WARN`（heartbeat is sent twice）提醒 | 重跑 `f-hooks install`（自動停止轉送；Grok 會檢查 `~/.grok/hooks/` 下所有 `*.json`，與檔名無關） |
+| **全域規則檔是指向他處的符號連結** | `F-Team` 不會改寫不屬於它管理的檔案；體檢 `guardrails_<runner>` 以 `WARN` 提醒 | 把 `templates/pattern-b/RUNNER-GUARDRAILS.md` 的護欄區塊親手貼進該檔，或用 `f-hooks install --pointer <file>` 指定你自己的指標檔 |
 | **舊版 `~/.grok/hooks.json`** | Grok 不讀這個檔（全域 Hook 在 `~/.grok/hooks/*.json`） | 重跑 `f-hooks install` 後刪除舊檔 |
 
 ---

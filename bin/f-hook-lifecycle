@@ -10,7 +10,9 @@ What it does per event:
                  project, update-in-place rule, Decision-Before-Ask, 40% context
                  handoff, protected roots) and forwards a heartbeat.
   user-prompt    Checks context usage and injects a one-time handoff reminder per
-                 10% step once usage reaches FTEAM_HANDOFF_PCT (default 40).
+                 10% step once usage reaches FTEAM_HANDOFF_PCT (default 40) of the
+                 context window (FTEAM_CONTEXT_WINDOW / FTEAM_MODEL_WINDOWS, else the
+                 size the runner reports, else 200k).
   post-tool      Same context check (throttled) and forwards a heartbeat.
   stop           Forwards a heartbeat.
 
@@ -29,12 +31,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
@@ -61,10 +65,13 @@ POST_TOOL_THROTTLE_SEC = 20
 OPEN_STATES = ("running", "review", "decision", "ready", "waiting", "blocked", "draft")
 
 
+def config_path() -> str:
+    return os.environ.get("FTEAM_CONFIG") or os.path.join(CONFIG_DIR, "f-team", "config.env")
+
+
 def read_config_env() -> dict[str, str]:
-    cfg_path = os.environ.get("FTEAM_CONFIG") or os.path.join(CONFIG_DIR, "f-team", "config.env")
     values: dict[str, str] = {}
-    p = Path(cfg_path)
+    p = Path(config_path())
     if not p.is_file():
         return values
     try:
@@ -202,16 +209,31 @@ def read_tail_lines(path: Path) -> list[str]:
     return data.decode("utf-8", errors="replace").splitlines()
 
 
-def usage_from_transcript(path: Path) -> tuple[int, int] | None:
-    """Return (context_tokens_in_use, reported_window_or_0) from a session transcript.
+class Usage(NamedTuple):
+    used: int        # context tokens in use at the newest model call
+    window: int      # window the runner reported itself, or 0
+    model: str       # model id the transcript names, or ""
+    compacted: int   # largest pre-compaction size recorded in the transcript tail, or 0
+
+
+def usage_from_transcript(path: Path) -> Usage | None:
+    """Read the newest context usage (plus any hint about the window size) from a session transcript.
 
     Understands two JSONL shapes:
-    - Claude-format: {"type": "assistant", "message": {"usage": {input_tokens, cache_*}}}
+    - Claude-format: {"type": "assistant", "message": {"model": ..., "usage": {input_tokens, cache_*}}}
+      and {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": N}}
     - Codex rollout: {"payload": {"type": "token_count", "info": {last_token_usage, model_context_window}}}
     """
+    found: tuple[int, int, str] | None = None
+    compacted = 0
     for line in reversed(read_tail_lines(path)):
         line = line.strip()
-        if not line or ("usage" not in line and "token_count" not in line):
+        if not line:
+            continue
+        if "compact_boundary" in line:
+            compacted = max(compacted, compact_pre_tokens(line))
+            continue
+        if found is not None or ("usage" not in line and "token_count" not in line):
             continue
         try:
             obj = json.loads(line)
@@ -226,7 +248,7 @@ def usage_from_transcript(path: Path) -> tuple[int, int] | None:
             used = last.get("input_tokens")
             if isinstance(used, int) and used > 0:
                 window = info.get("model_context_window")
-                return used, window if isinstance(window, int) else 0
+                found = (used, window if isinstance(window, int) else 0, "")
             continue
         msg = obj.get("message")
         usage = msg.get("usage") if isinstance(msg, dict) else None
@@ -237,23 +259,90 @@ def usage_from_transcript(path: Path) -> tuple[int, int] | None:
                 if isinstance((v := usage.get(k)), int)
             )
             if used > 0:
-                return used, 0
-    return None
+                found = (used, 0, model_name(msg.get("model")))
+    return Usage(*found, compacted) if found else None
 
 
-def context_percent(used: int, reported_window: int, cfg: dict[str, str]) -> float:
-    explicit = get_setting("FTEAM_CONTEXT_WINDOW", cfg, "")
-    window = 0
+def compact_pre_tokens(line: str) -> int:
+    """Context size just before a compaction, from a Claude-format `compact_boundary` entry (else 0)."""
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return 0
+    if not isinstance(obj, dict) or obj.get("subtype") != "compact_boundary":
+        return 0
+    meta = obj.get("compactMetadata")
+    pre = meta.get("preTokens") if isinstance(meta, dict) else None
+    return pre if isinstance(pre, int) and not isinstance(pre, bool) and pre > 0 else 0
+
+
+def model_name(value: object) -> str:
+    """A model id from a transcript or hook payload field (plain string, or an object carrying `id`)."""
+    if isinstance(value, dict):
+        value = value.get("id")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def parse_tokens(raw: str) -> int:
+    """`200000`, `200k` or `1m` -> token count; 0 when unset or malformed."""
+    text = raw.strip().lower().replace("_", "").replace(",", "")
+    scale = 1
+    if text[-1:] in ("k", "m"):
+        scale = 1_000 if text.endswith("k") else 1_000_000
+        text = text[:-1]
+    try:
+        val = float(text) * scale
+    except ValueError:
+        return 0
+    return int(val) if 0 < val < float("inf") else 0
+
+
+def model_window(model: str, spec: str) -> int:
+    """Window for `model` from FTEAM_MODEL_WINDOWS ("pattern=tokens,..."), first match wins, else 0.
+
+    Patterns match the whole model id, ignore case, and treat only `*` as a wildcard, so a literal
+    id such as `some-model[1m]` matches itself. Malformed entries are skipped.
+    """
+    if not model:
+        return 0
+    for entry in spec.split(","):
+        pattern, sep, raw = entry.rpartition("=")
+        pattern = pattern.strip()
+        tokens = parse_tokens(raw) if sep else 0
+        if not pattern or not tokens:
+            continue
+        regex = ".*".join(re.escape(part) for part in pattern.split("*"))
+        if re.fullmatch(regex, model, re.IGNORECASE):
+            return tokens
+    return 0
+
+
+def resolve_window(used: int, reported: int, model: str, peak: int, cfg: dict[str, str]) -> tuple[int, str]:
+    """Pick the context window to measure against; returns (tokens, basis).
+
+    Order: FTEAM_CONTEXT_WINDOW (`configured`) > the window the runner reports (`reported`) >
+    FTEAM_MODEL_WINDOWS or a `[1m]` model id (`model`) > the 200k default (`assumed`).
+    A session seen holding more tokens than that window (now, earlier, or just before a
+    compaction) is an extended-context session (`observed`).
+    """
+    explicit = parse_tokens(get_setting("FTEAM_CONTEXT_WINDOW", cfg, ""))
     if explicit:
-        try:
-            window = int(float(explicit))
-        except ValueError:
-            window = 0
-    if window <= 0:
-        window = reported_window if reported_window > 0 else DEFAULT_WINDOW
-        if used > window:
-            window = LARGE_WINDOW  # extended-context session
-    return used * 100.0 / window
+        return explicit, "configured"
+    if reported > 0:
+        window, basis = reported, "reported"
+    elif mapped := model_window(model, get_setting("FTEAM_MODEL_WINDOWS", cfg, "")):
+        window, basis = mapped, "model"
+    elif "[1m]" in model.lower():
+        window, basis = LARGE_WINDOW, "model"
+    else:
+        window, basis = DEFAULT_WINDOW, "assumed"
+    if window < LARGE_WINDOW and max(used, peak) > window:
+        return LARGE_WINDOW, "observed"
+    return window, basis
+
+
+def positive_int(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def ctx_state_file(session_id: str) -> Path:
@@ -295,12 +384,22 @@ def context_reminder(payload: dict, event: str, cwd: str, cfg: dict[str, str]) -
     usage = usage_from_transcript(Path(os.path.expanduser(transcript)))
     if usage is None:
         return ""
-    pct = context_percent(usage[0], usage[1], cfg)
+    # A session that ever held more than the window stays "extended" after it compacts back down.
+    peak = max(usage.used, usage.compacted, positive_int(state.get("peak_tokens")))
+    model = model_name(payload.get("model")) or usage.model or model_name(state.get("model"))
+    window, basis = resolve_window(usage.used, usage.window, model, peak, cfg)
+    pct = usage.used * 100.0 / window
     threshold = handoff_pct(cfg)
     bucket = int(pct // 10) * 10 if pct >= threshold else 0
+    if positive_int(state.get("window")) not in (0, window):
+        state["reminded_bucket"] = 0  # steps counted against another window size say nothing about this one
     reminded = int(state.get("reminded_bucket") or 0)
     state["checked_at"] = now
     state["last_pct"] = round(pct, 1)
+    state["peak_tokens"] = peak
+    state["window"] = window
+    if model:
+        state["model"] = model
 
     message = ""
     if bucket and bucket > reminded:
@@ -308,12 +407,18 @@ def context_reminder(payload: dict, event: str, cwd: str, cfg: dict[str, str]) -
         project = detect_project(cwd) or "<project>"
         active_dir = get_setting("FTEAM_ACTIVE_DIR", cfg, os.path.join(DATA_DIR, "f-team", "active"))
         upd_cmd = "tt-sync update" if shutil.which("tt-sync") else "f-task-sync update"
+        size = f"an assumed {window:,}-token window" if basis == "assumed" else f"a {window:,}-token window"
         message = (
-            f"[F-Team context handoff] Context usage is ~{pct:.0f}% (handoff threshold {threshold}%). "
+            f"[F-Team context handoff] Context usage is ~{pct:.0f}% of {size} (handoff threshold {threshold}%). "
             f"Finish the current step, commit to the feature branch, flush `Handoff State` into the active contract "
             f"({active_dir}/{project}/<slug>.md, <=60 lines), run `{upd_cmd} <id> --next \"<next exact step>\"`, "
             f"then continue in a fresh session that reads AGENTS.md + docs/CODEMAP.md + the contract."
         )
+        if basis == "assumed":
+            message += (
+                f" (This runner does not report its window; if this session has a larger one, set "
+                f"`FTEAM_MODEL_WINDOWS=\"{model or '<model-id>'}=1m\"` in {config_path()} to stop early reminders.)"
+            )
     save_json(sfile, state)
     return message
 

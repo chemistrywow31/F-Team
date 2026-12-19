@@ -327,6 +327,11 @@ def grok_existing_guard(home: Path) -> bool:
     return False
 
 
+def grok_dropins(home: Path) -> list[str]:
+    """Home-relative paths of every hook file Grok loads from its drop-in directory."""
+    return sorted(str(p.relative_to(home)) for p in (home / ".grok" / "hooks").glob("*.json"))
+
+
 def install_runner_hooks(runner: str, home: Path, bin_dir: Path, dry_run: bool, actions: list[str]) -> list[str]:
     problems: list[str] = []
     probe_specs = hook_specs(runner, bin_dir)
@@ -341,10 +346,15 @@ def install_runner_hooks(runner: str, home: Path, bin_dir: Path, dry_run: bool, 
     if problems:
         return problems
 
-    forward = not any(has_separate_heartbeat(d, runner) for d in loaded.values())
+    # Same view of the config as the doctor: for Grok that is every drop-in, whatever its file name.
+    seen = dict(loaded)
     if runner == "grok":
-        hb = home / ".grok" / "hooks" / "tt-heartbeat.json"
-        forward = forward and not hb.exists()
+        for rel in grok_dropins(home):
+            if rel not in seen:
+                data, _problem = load_json_file(home / rel)
+                if data:  # an unreadable foreign drop-in is the doctor's business, not a reason to stop here
+                    seen[rel] = data
+    forward = not any(has_separate_heartbeat(d, runner) for d in seen.values())
     specs = hook_specs(runner, bin_dir, forward_heartbeat=forward)
     if runner == "grok" and grok_existing_guard(home):
         specs = [s for s in specs if s["kind"] != "guard"]
@@ -654,7 +664,7 @@ def check_runner_hooks(runner: str, home: Path, bin_dir: Path, checks: list[dict
     broken: list[str] = []
     files = list(dict.fromkeys(s["file"] for s in specs))
     if runner == "grok":
-        files = sorted(str(p.relative_to(home)) for p in (home / ".grok" / "hooks").glob("*.json")) or files
+        files = grok_dropins(home) or files
     parsed: dict[str, dict] = {}
     for rel in files:
         data, problem = load_json_file(home / rel)
@@ -752,7 +762,16 @@ def check_runner_guardrails(runner: str, home: Path, checks: list[dict]) -> None
     if present and not without:
         _check(checks, f"guardrails_{runner}", "PASS", f"{label} global rules carry the F-Team guardrail block ({', '.join(present)})")
     elif present or without:
-        _check(checks, f"guardrails_{runner}", "WARN", f"{label} global rules lack the guardrail block ({', '.join(without)}); run `f-hooks install`")
+        pointer = os.path.realpath(default_pointer(home))
+        foreign = [p for p in without if os.path.islink(p) and os.path.realpath(p) != pointer]
+        if foreign:
+            fix = (
+                f"{', '.join(foreign)} symlinks to a file F-Team does not manage, which is never edited: paste "
+                f"templates/pattern-b/RUNNER-GUARDRAILS.md into it by hand (or pass your own pointer with `f-hooks install --pointer <file>`)"
+            )
+        else:
+            fix = "run `f-hooks install`"
+        _check(checks, f"guardrails_{runner}", "WARN", f"{label} global rules lack the guardrail block ({', '.join(without)}); {fix}")
     else:
         _check(checks, f"guardrails_{runner}", "WARN", f"{label} has no global rules file ({home / RULE_FILES[runner][0]}); run `f-hooks install`")
 

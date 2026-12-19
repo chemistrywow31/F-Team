@@ -74,7 +74,7 @@ cat docs/CODEMAP.md
 
 ### Step 2 (`dev` -> `test`) — 隔離工作樹、三段 0-Token L2 與分級實測
 - **預設循序垂直切片**（C0 / C1 / 檔案重疊 C2）：PR-1 合併清理後才從最新 `origin/main` 開 PR-2。
-- **`--after` 自動接力**：把後續切片先掛在前一顆之後，前一顆 `done` 時自動由 `waiting` 轉為可開工，不需要人工記得接續：
+- **`--after` 自動接力**：把後續切片先掛在前一顆之後，前一顆結案時（`update <id> done`、`reconcile` 偵測到 PR 已合併，或 `archive-stale` 封存）自動由 `waiting` 轉為可開工，不需要人工記得接續：
   ```bash
   PR1="$(f-task-sync add <project> "PR-1: schema" --stage spec --complexity C2 | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
   f-task-sync add <project> "PR-2: API" --stage spec --complexity C2 --after "$PR1"   # state=waiting, wait_for=after:<PR1>

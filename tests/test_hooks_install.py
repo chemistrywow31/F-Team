@@ -190,6 +190,39 @@ class TestInstallMerge(HooksTestCase):
         self.assertEqual(len(life), 4)
         self.assertTrue(all(c.endswith("--no-heartbeat-forward") for c in life), "must not double-ping the tracker")
 
+    def test_grok_tracker_dropin_converges_whatever_its_file_name(self) -> None:
+        """Grok loads every ~/.grok/hooks/*.json, so the tracker heartbeat may live under any name."""
+        tracker = {"hooks": {event: [{"hooks": [{"type": "command", "command": f"/opt/tt/bin/tt-hook-ping.sh --runtime grok --event {name} --quiet"}]}]
+                             for event, name in (("SessionStart", "session_start"), ("PostToolUse", "tool_use"), ("Stop", "stop"))}}
+        for file_name in ("zz-tracker.json", "tt-heartbeat.json", "00 my hooks.json"):
+            with self.subTest(dropin=file_name):
+                hooks_dir = self.home / ".grok" / "hooks"
+                for old in hooks_dir.glob("*.json") if hooks_dir.exists() else []:
+                    old.unlink()
+                self.assertTrue(self.install("grok")["ok"])
+                life = hooks_dir / "f-team-lifecycle.json"
+                self.assertNotIn("--no-heartbeat-forward", life.read_text(encoding="utf-8"))
+
+                dropin = hooks_dir / file_name
+                dropin.write_text(json.dumps(tracker), encoding="utf-8")
+                check = {c["id"]: c for c in hooks.collect_checks(self.home, self.prefix, ["grok"])}["hooks_grok"]
+                self.assertEqual(check["status"], "WARN")
+                self.assertIn("sent twice", check["detail"])
+
+                self.assertTrue(self.install("grok")["ok"], "re-install is the advertised fix and must work")
+                data = json.loads(life.read_text(encoding="utf-8"))
+                forwarding = [
+                    h["command"] for c in hooks.event_containers(data, "grok") for e in c.values() for h in hooks.iter_hook_dicts(e)
+                    if any(f"--event {k}" in h["command"] for k in hooks.HEARTBEAT_KINDS) and hooks.NO_FORWARD_FLAG not in h["command"]
+                ]
+                self.assertEqual(forwarding, [])
+                self.assertEqual(json.loads(dropin.read_text(encoding="utf-8")), tracker, "the tracker drop-in is never edited")
+                check = {c["id"]: c for c in hooks.collect_checks(self.home, self.prefix, ["grok"])}["hooks_grok"]
+                self.assertEqual(check["status"], "PASS")
+                before = life.read_text(encoding="utf-8")
+                self.assertTrue(self.install("grok")["ok"])
+                self.assertEqual(life.read_text(encoding="utf-8"), before, "converged state is idempotent")
+
     def test_heartbeat_hook_added_after_install_is_flagged_then_converged(self) -> None:
         """The tracker's own installer may wire its heartbeat after ours: the doctor says so, a re-run fixes it."""
         self.assertTrue(self.install("claude")["ok"])
@@ -257,6 +290,13 @@ class TestRulesAndPolicies(HooksTestCase):
         self.assertEqual(checks["guardrails_claude"]["status"], "PASS")
         self.assertEqual(checks["guardrails_codex"]["status"], "WARN", "silent drop is not allowed: doctor must flag it")
         self.assertEqual(checks["runner_codex"]["status"], "WARN")
+        # The advice must be something that can actually clear the warning
+        detail = checks["guardrails_codex"]["detail"]
+        self.assertIn("by hand", detail)
+        self.assertNotIn("run `f-hooks install`", detail)
+        foreign.write_text("# dotfiles rules\n\n" + hooks.guardrail_block(), encoding="utf-8")
+        checks = {c["id"]: c for c in hooks.collect_checks(self.home, self.prefix)}
+        self.assertEqual(checks["guardrails_codex"]["status"], "PASS")
 
     def test_grok_permission_table_is_appended_only_when_absent(self) -> None:
         grok = self.home / ".grok"

@@ -12,6 +12,7 @@ Subcommands:
   update         Single atomic write-back from any runner. The state is optional: omit it to
                  edit a task in place (`--title`, `--append-note`, `--next`, ...) without any
                  state transition. Closing a task auto-relays tasks waiting on it to `ready`
+                 (the same relay runs when `reconcile` or `archive-stale` closes the parent)
   show           Print one task with its appended notes and recent events
   reconcile      Auto-close tracked tasks whose GitHub PR is already MERGED
   archive-stale  Archive abandoned stale tasks (>N hours untouched)
@@ -220,37 +221,52 @@ def open_parents(conn: sqlite3.Connection, parent_ids: list[str]) -> tuple[list[
     return missing, still_open
 
 
-def relay_children(conn: sqlite3.Connection, closed_id: str, now: int) -> list[str]:
-    """0-token auto-relay: move tasks waiting on `closed_id` to `ready` once every parent is closed."""
+RELAY_CAUSES = {
+    "done": "done",
+    "reconcile": "closed by reconcile (PR merged)",
+    "archived": "archived as stale: confirm this task is still needed before starting",
+    "sweep": "found already closed by reconcile",
+    "edit": "already closed",
+}
+
+
+def relay_children(conn: sqlite3.Connection, closed_id: str | None, now: int, cause: str = "done") -> list[str]:
+    """0-token auto-relay: move tasks queued with `--after` to `ready` once every parent is closed.
+
+    `closed_id` limits the sweep to that task's children; `None` sweeps the whole board, which also
+    heals children whose parent was closed by another path or tool. Only rows that are still `waiting`
+    on an `after:` reason are touched (a manual `--wait-for` reason is left alone), so the call is
+    idempotent: however many close paths run, a child is relayed, and therefore woken, at most once.
+    """
     relayed: list[str] = []
     rows = conn.execute(
-        "SELECT id, state, handoff_ref FROM task WHERE state = 'waiting' AND handoff_ref LIKE ?",
-        (f"%after=%{closed_id}%",),
+        "SELECT id, handoff_ref FROM task WHERE state = 'waiting' AND wait_for LIKE 'after:%' AND handoff_ref LIKE ?",
+        (f"%after=%{closed_id}%" if closed_id else "%after=%",),
     ).fetchall()
     for r in rows:
-        meta = parse_meta(r["handoff_ref"])
-        parents = [x for x in meta.get("after", "").split(",") if x]
-        if closed_id not in parents:
+        parents = [x for x in parse_meta(r["handoff_ref"]).get("after", "").split(",") if x]
+        if not parents or (closed_id and closed_id not in parents):
             continue
         _missing, still_open = open_parents(conn, parents)
         if still_open:
             continue
+        source = closed_id or ",".join(parents)
         conn.execute(
             """
             UPDATE task
             SET state = 'ready', rev = rev + 1, ui_rev = ui_rev + 1, wait_for = NULL,
                 next_action = ?, last_action = ?, last_at = ?, check_at = ?
-            WHERE id = ?
+            WHERE id = ? AND state = 'waiting'
             """,
             (
-                f"unblocked: prerequisite(s) done ({','.join(parents)})",
-                f"f-task-sync auto-relay after {closed_id}",
+                f"unblocked: prerequisite(s) {','.join(parents)} closed ({RELAY_CAUSES.get(cause, cause)})",
+                f"f-task-sync auto-relay after {source}",
                 now,
                 now + 86400,
                 r["id"],
             ),
         )
-        insert_event(conn, r["id"], "relay", f"waiting->ready after {closed_id}", now)
+        insert_event(conn, r["id"], "relay", f"waiting->ready after {source} ({cause})", now)
         relayed.append(r["id"])
     return relayed
 
@@ -355,6 +371,9 @@ def cmd_add(args: argparse.Namespace) -> int:
             ),
         )
         insert_event(conn, task_id, "add", f"{args.title.strip()} [{format_meta(meta)}]", now)
+        if args.note and args.note.strip():
+            # First entry of the note history, so a later --append-note adds to it instead of replacing it
+            insert_event(conn, task_id, "note", args.note.strip(), now)
         conn.commit()
 
     print(json.dumps({"ok": True, "id": task_id, "project": proj, "state": state, "meta": meta}, ensure_ascii=False))
@@ -401,6 +420,7 @@ def cmd_update(args: argparse.Namespace) -> int:
             meta["contract"] = args.contract
 
         wait_override = None
+        unqueued = False
         if args.after is not None:
             parents = parse_after(args.after)
             if args.id in parents:
@@ -417,6 +437,9 @@ def cmd_update(args: argparse.Namespace) -> int:
             if still_open and new_state in ("ready", "waiting"):
                 new_state = "waiting"
                 wait_override = "after:" + ",".join(still_open)
+            elif in_place and row["state"] == "waiting" and str(row["wait_for"] or "").startswith("after:"):
+                unqueued = True  # every prerequisite is already closed: nothing left to wait for
+                new_state = "ready"
 
         explicit_stage = normalize_stage(getattr(args, "stage", None))
         inferred_stage = None if in_place else STAGE_ALIASES.get(args.state.lower())
@@ -429,11 +452,12 @@ def cmd_update(args: argparse.Namespace) -> int:
 
         title = args.title.strip() if args.title is not None and args.title.strip() else row["title"]
         append_note = args.append_note.strip() if args.append_note else ""
-        next_act = (
-            args.next
-            if args.next is not None
-            else ("completed" if new_state == "closed" and not in_place else row["next_action"])
-        )
+        if args.next is not None:
+            next_act = args.next
+        elif unqueued:
+            next_act = f"unblocked: prerequisite(s) {meta['after']} closed ({RELAY_CAUSES['edit']})"
+        else:
+            next_act = "completed" if new_state == "closed" and not in_place else row["next_action"]
         if args.note:
             last_act = args.note
         elif append_note:
@@ -445,7 +469,8 @@ def cmd_update(args: argparse.Namespace) -> int:
 
         if in_place:
             runner_col = row["runner"]
-            wait_for = args.wait_for if args.wait_for is not None else (wait_override or row["wait_for"])
+            kept_wait = None if unqueued else row["wait_for"]
+            wait_for = args.wait_for if args.wait_for is not None else (wait_override or kept_wait)
             term_val = row["term"]
         else:
             runner_col = "active" if new_state in ("running", "review") else "idle"
@@ -496,14 +521,18 @@ def cmd_update(args: argparse.Namespace) -> int:
         if title != row["title"]:
             insert_event(conn, args.id, "retitle", f"{row['title']} -> {title}", now)
         relayed: list[str] = []
-        if in_place or new_state == row["state"]:
+        if unqueued:
+            insert_event(conn, args.id, "relay", f"waiting->ready after {meta['after']} (edit)", now)
+        elif in_place or new_state == row["state"]:
             if not append_note and title == row["title"]:
                 insert_event(conn, args.id, "edit", f"{last_act} | {format_meta(meta)}", now)
         else:
             ev_kind = "closed" if new_state == "closed" else "progress"
             insert_event(conn, args.id, ev_kind, f"{row['state']}->{new_state} | {last_act} | {format_meta(meta)}", now)
-            if new_state == "closed":
-                relayed = relay_children(conn, args.id, now)
+        if new_state == "closed" and not in_place:
+            # Also on an already-closed task: an explicit `done` re-runs the (idempotent) relay, so children
+            # left behind by an older close path are picked up. A pure in-place edit never relays.
+            relayed = relay_children(conn, args.id, now)
         conn.commit()
 
     out = {
@@ -665,7 +694,13 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                         (f"f-task-sync reconcile: PR #{pr_num} merged ({msha})", now, format_meta(meta), r["id"]),
                     )
                     insert_event(conn, r["id"], "closed", f"reconcile PR #{pr_num} merged {msha}", now)
+        relayed: list[str] = []
         if not args.dry_run:
+            for item in closed_ids:
+                relayed.extend(relay_children(conn, item["id"], now, cause="reconcile"))
+            # Board-wide sweep: heals any child left waiting on parents that were already closed
+            # (by an older version, or by another tool sharing this DB).
+            relayed.extend(relay_children(conn, None, now, cause="sweep"))
             conn.commit()
 
     print(
@@ -676,6 +711,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                 "checked_prs": checked,
                 "auto_closed": len(closed_ids),
                 "items": closed_ids,
+                "relayed": relayed,
             },
             ensure_ascii=False,
             indent=2,
@@ -693,6 +729,7 @@ def cmd_archive_stale(args: argparse.Namespace) -> int:
             (cutoff,),
         ).fetchall()
         ids = [r["id"] for r in rows]
+        relayed: list[str] = []
         if not args.dry_run and ids:
             for tid in ids:
                 conn.execute(
@@ -714,6 +751,9 @@ def cmd_archive_stale(args: argparse.Namespace) -> int:
                     (now, tid),
                 )
                 insert_event(conn, tid, "closed", "archived-stale (stale backlog cleanup)", now)
+            # Relay only after every stale task is closed, so a stale child is archived, not woken first.
+            for tid in ids:
+                relayed.extend(relay_children(conn, tid, now, cause="archived"))
             conn.commit()
 
     print(
@@ -723,6 +763,7 @@ def cmd_archive_stale(args: argparse.Namespace) -> int:
                 "dry_run": args.dry_run,
                 "older_than_hours": args.older_than_hours,
                 "archived_count": len(ids),
+                "relayed": relayed,
             },
             ensure_ascii=False,
         )

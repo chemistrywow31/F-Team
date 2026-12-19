@@ -51,6 +51,21 @@ class TestCodemap(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_title_uses_the_project_name_even_when_run_inside_a_linked_worktree(self) -> None:
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "commit", "-q", "-m", "init"], cwd=self.repo, check=True, capture_output=True)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        worktree = Path(scratch.name) / "scratch-branch-folder"
+        subprocess.run([*git, "worktree", "add", "-q", "-b", "wt", str(worktree)], cwd=self.repo, check=True, capture_output=True)
+
+        primary = subprocess.run([sys.executable, str(BIN), str(self.repo)], check=True, capture_output=True, text=True).stdout
+        linked = subprocess.run([sys.executable, str(BIN), str(worktree)], check=True, capture_output=True, text=True).stdout
+        expected = f"# {self.repo.resolve().name} — Architecture & Helper Map (CODEMAP)"
+        self.assertEqual(primary.splitlines()[0], expected)
+        self.assertEqual(linked.splitlines()[0], expected, "a worktree folder name must never become the title")
+        self.assertNotIn("scratch-branch-folder", linked)
+
     def test_generates_compact_map_and_preserves_manual_notes(self) -> None:
         subprocess.run([sys.executable, str(BIN), str(self.repo), "--write"], check=True, capture_output=True)
         cmap = self.repo / "docs" / "CODEMAP.md"

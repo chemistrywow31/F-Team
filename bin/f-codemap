@@ -145,9 +145,32 @@ def group_key(rel: Path) -> str:
     return parts[0]
 
 
+def project_name(repo: Path) -> str:
+    """Project name for the map title.
+
+    In a linked worktree the folder name is a local scratch name, not the project: resolve the shared
+    git dir back to the primary checkout so a map refreshed from a worktree never publishes that name.
+    A primary checkout, a plain directory or a sub-directory keeps its own name.
+    """
+    if not (repo / ".git").is_file():
+        return repo.name
+    p = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False
+    )
+    raw = p.stdout.strip()
+    if p.returncode != 0 or not raw:
+        return repo.name
+    common = Path(raw)
+    if not common.is_absolute():
+        common = (repo / common).resolve()
+    if common.name == ".git":
+        return common.parent.name or repo.name
+    return common.name.removesuffix(".git") or repo.name
+
+
 def generate_codemap(repo: Path, max_lines: int = 160) -> str:
     repo = repo.resolve()
-    name = repo.name
+    name = project_name(repo)
     files = git_tracked_files(repo)
 
     groups: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)

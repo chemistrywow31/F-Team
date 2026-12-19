@@ -220,6 +220,139 @@ class TestTaskSync(unittest.TestCase):
         b3 = json.loads(self.run_cli("board", "--json"))
         self.assertEqual(b3["count"], 0)
 
+    # ------------------------------------------------------------------ relay on every close path
+    def events(self, task_id: str, kind: str) -> list[str]:
+        conn = sqlite3.connect(str(self.db))
+        try:
+            rows = conn.execute(
+                "SELECT evidence_ref FROM event WHERE task_id = ? AND kind = ? ORDER BY rowid", (task_id, kind)
+            ).fetchall()
+            return [r[0] for r in rows]
+        finally:
+            conn.close()
+
+    def gh_merged_shim(self) -> dict[str, str]:
+        shim_dir = self.base / "shim-bin"
+        shim_dir.mkdir(exist_ok=True)
+        gh_shim = shim_dir / "gh"
+        gh_shim.write_text(
+            '#!/usr/bin/env bash\necho \'{"state":"MERGED","mergeCommit":{"oid":"deadbeef1234567890"}}\'\n',
+            encoding="utf-8",
+        )
+        gh_shim.chmod(gh_shim.stat().st_mode | stat.S_IEXEC)
+        return {"PATH": f"{shim_dir}:{os.environ.get('PATH', '')}"}
+
+    def age_task(self, task_id: str, hours: float) -> None:
+        conn = sqlite3.connect(str(self.db))
+        try:
+            conn.execute("UPDATE task SET last_at = ? WHERE id = ?", (int(time.time() - hours * 3600), task_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_reconcile_closing_a_parent_relays_its_waiting_children_exactly_once(self) -> None:
+        self.run_cli("add", "demo", "PR-1 parent", "--id", "P1", "--pr", "77", "--repo", "example-org/demo")
+        self.run_cli("add", "demo", "PR-2 child", "--id", "C1", "--after", "P1")
+        self.run_cli("add", "demo", "PR-3 grandchild", "--id", "G1", "--after", "C1")
+        self.run_cli("add", "demo", "Other open work", "--id", "X1")
+        self.run_cli("add", "demo", "PR-4 needs both", "--id", "B1", "--after", "P1,X1")
+        self.assertEqual(self.task_row("C1")["state"], "waiting")
+
+        env = self.gh_merged_shim()
+        dry = json.loads(self.run_cli("reconcile", "--dry-run", env_override=env))
+        self.assertEqual((dry["auto_closed"], dry["relayed"]), (1, []))
+        self.assertEqual(self.task_row("C1")["state"], "waiting", "dry-run must not relay")
+
+        rec = json.loads(self.run_cli("reconcile", env_override=env))
+        self.assertEqual(rec["auto_closed"], 1)
+        self.assertEqual(rec["relayed"], ["C1"])
+        child = self.task_row("C1")
+        self.assertEqual((child["state"], child["wait_for"]), ("ready", None))
+        self.assertIn("P1", child["next_action"])
+        self.assertIn("PR merged", child["next_action"])
+        self.assertEqual(self.task_row("G1")["state"], "waiting", "a grandchild waits for its own parent")
+        self.assertEqual(self.task_row("B1")["state"], "waiting", "a child with another open parent keeps waiting")
+
+        # No duplicate wake: every later close path leaves the already-relayed child alone
+        again = json.loads(self.run_cli("reconcile", env_override=env))
+        self.assertEqual(again["relayed"], [])
+        late_done = json.loads(self.run_cli("update", "P1", "done", "--sha", "abc1234"))
+        self.assertNotIn("relayed", late_done)
+        self.assertEqual(len(self.events("C1", "relay")), 1)
+
+    def test_archive_stale_closing_a_parent_relays_fresh_children_and_archives_stale_ones(self) -> None:
+        self.run_cli("add", "demo", "Abandoned parent", "--id", "P2")
+        self.run_cli("add", "demo", "Fresh child", "--id", "C2", "--after", "P2")
+        self.run_cli("add", "demo", "Stale child", "--id", "C3", "--after", "P2")
+        self.age_task("P2", 48)
+        self.age_task("C3", 48)
+
+        dry = json.loads(self.run_cli("archive-stale", "--older-than-hours", "24", "--dry-run"))
+        self.assertEqual((dry["archived_count"], dry["relayed"]), (2, []))
+        self.assertEqual(self.task_row("C2")["state"], "waiting")
+
+        out = json.loads(self.run_cli("archive-stale", "--older-than-hours", "24"))
+        self.assertEqual(out["archived_count"], 2)
+        self.assertEqual(out["relayed"], ["C2"])
+        fresh = self.task_row("C2")
+        self.assertEqual((fresh["state"], fresh["wait_for"]), ("ready", None))
+        self.assertIn("archived as stale", fresh["next_action"], "the owner is told why the prerequisite closed")
+        self.assertEqual(self.task_row("C3")["state"], "closed")
+        self.assertEqual(self.events("C3", "relay"), [], "a stale child is archived, never woken first")
+
+        self.assertEqual(json.loads(self.run_cli("archive-stale", "--older-than-hours", "24"))["relayed"], [])
+        self.assertEqual(len(self.events("C2", "relay")), 1)
+
+    def test_children_left_waiting_on_closed_parents_are_healed(self) -> None:
+        """A board written before the relay covered every close path still recovers."""
+        self.run_cli("add", "demo", "Parent", "--id", "P3")
+        self.run_cli("add", "demo", "Stuck child", "--id", "C4", "--after", "P3")
+        self.run_cli("add", "demo", "Parked on purpose", "--id", "C5", "--after", "P3")
+        self.run_cli("update", "C5", "waiting", "--wait-for", "quota reset 18:00")
+        conn = sqlite3.connect(str(self.db))
+        try:  # simulate a parent closed without any relay (older version or another tool on the same DB)
+            conn.execute("UPDATE task SET state = 'closed' WHERE id = 'P3'")
+            conn.commit()
+        finally:
+            conn.close()
+
+        # An explicit `done` on the already-closed parent re-runs the relay
+        healed = json.loads(self.run_cli("update", "P3", "done"))
+        self.assertEqual((healed["state_changed"], healed["relayed"]), (False, ["C4"]))
+        self.assertEqual(self.task_row("C5")["state"], "waiting", "a manual wait reason is never auto-relayed")
+
+        # reconcile sweeps the whole board; an in-place edit of a closed task never relays
+        self.run_cli("add", "demo", "Parent 2", "--id", "P4")
+        self.run_cli("add", "demo", "Stuck child 2", "--id", "C6", "--after", "P4")
+        conn = sqlite3.connect(str(self.db))
+        try:
+            conn.execute("UPDATE task SET state = 'closed' WHERE id = 'P4'")
+            conn.commit()
+        finally:
+            conn.close()
+        edit = json.loads(self.run_cli("update", "P4", "--append-note", "post-mortem link"))
+        self.assertNotIn("relayed", edit)
+        self.assertEqual(self.task_row("C6")["state"], "waiting")
+        self.assertEqual(json.loads(self.run_cli("reconcile"))["relayed"], ["C6"])
+        self.assertIn("found already closed", self.task_row("C6")["next_action"])
+        self.assertNotIn("PR merged", self.task_row("C6")["next_action"], "no PR was merged for P4")
+
+        # Pointing a queued task at prerequisites that are already closed un-queues it
+        self.run_cli("add", "demo", "Parent 3", "--id", "P5")
+        self.run_cli("add", "demo", "Child 3", "--id", "C7", "--after", "P5")
+        moved = json.loads(self.run_cli("update", "C7", "--after", "P3,P4"))
+        self.assertEqual((moved["prev_state"], moved["state"], moved["state_changed"]), ("waiting", "ready", True))
+        self.assertIsNone(self.task_row("C7")["wait_for"])
+
+    def test_initial_note_survives_the_first_append(self) -> None:
+        self.run_cli("add", "demo", "Export report", "--id", "N1", "--note", "Owner: CSV first, weekly cadence")
+        self.run_cli("update", "N1", "--append-note", "Also add XLSX")
+        self.run_cli("update", "N1", "--append-note", "And a monthly rollup")
+        shown = json.loads(self.run_cli("show", "N1", "--json"))
+        self.assertEqual(shown["notes"], ["Owner: CSV first, weekly cadence", "Also add XLSX", "And a monthly rollup"])
+        self.assertEqual(shown["task"]["state"], "ready")
+        self.assertIn("note 1: Owner: CSV first, weekly cadence", self.run_cli("show", "N1"))
+
     def test_reconcile_auto_closes_merged_pr_using_gh_shim(self) -> None:
         r = json.loads(
             self.run_cli(

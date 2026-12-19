@@ -177,6 +177,11 @@ class DocsAlignmentTests(unittest.TestCase):
         lines = (REPO / "docs" / "CODEMAP.md").read_text(encoding="utf-8").splitlines()
         self.assertLessEqual(len(lines), 160)
 
+    def test_codemap_title_names_the_project_not_a_checkout_folder(self) -> None:
+        """Regenerating the map inside a linked worktree must not publish that folder's name."""
+        title = (REPO / "docs" / "CODEMAP.md").read_text(encoding="utf-8").splitlines()[0]
+        self.assertEqual(title, "# F-Team — Architecture & Helper Map (CODEMAP)")
+
 
 if __name__ == "__main__":
     unittest.main()

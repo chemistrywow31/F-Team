@@ -50,14 +50,14 @@ dispatch (triage, assign) -> spec -> dev -> test -> review -> deploy (sre, ship)
 
 ```bash
 f-task-sync board <project>                                   # always first
-f-task-sync add <project> "<title>" --stage dispatch --complexity <C0|C1|C2|C3>
+f-task-sync add <project> "<title>" --stage dispatch --complexity <C0|C1|C2|C3> [--note "<detail>"]
 f-task-sync add <project> "PR-2: <title>" --after <pr1_id>     # queued as waiting until pr1 closes
 f-task-sync update <id> dev --runner <agent> --next "<next exact step>"
 f-task-sync update <id> review --pr <N> --sha <head_sha>
 f-task-sync update <id> waiting --wait-for "<reason>" --next "<unblock condition>"
 f-task-sync update <id> done --sha <merge_sha>                 # auto-relays tasks waiting on <id>
 f-task-sync show <id>                                          # task + appended notes
-f-task-sync reconcile [--dry-run]                              # close tasks whose PR already merged
+f-task-sync reconcile [--dry-run]                              # close tasks whose PR already merged; relays their waiting children
 f-task-sync archive-stale --older-than-hours 24 --dry-run      # preview closing open tasks untouched for 24h (always dry-run first)
 ```
 
@@ -71,7 +71,7 @@ f-task-sync update <id> --title "<clearer title>" --append-note "<why it changed
 ```
 
 - Omitting the state is a pure edit: no stage change, no relay, no wake.
-- `--append-note` accumulates; it never replaces earlier notes. `--title` replaces the title.
+- `--append-note` accumulates; it never replaces earlier notes, including the one given to `add --note`. `--title` replaces the title.
 - Use `add` only for a genuinely separate deliverable, and link it with `--after` when it depends on the first.
 - Already `running` or in `review`? Append the note too, then tell the owner of that task; split a new slice only if the scope no longer fits the frozen contract.
 
@@ -131,11 +131,21 @@ Never review with a weaker tier than the builder, and never silently downgrade. 
 3. `f-task-sync update <id> --next "<next exact step>"`.
 4. The next session reads only `AGENTS.md` + `docs/CODEMAP.md` + the contract + `git log -n 5`. When the contract and Git disagree, Git wins.
 
-Tune with `FTEAM_HANDOFF_PCT` and `FTEAM_CONTEXT_WINDOW` in `~/.config/f-team/config.env`.
+Tune with `FTEAM_HANDOFF_PCT` in `~/.config/f-team/config.env`.
+
+The percentage is measured against the session's context window, resolved in this order:
+
+1. `FTEAM_CONTEXT_WINDOW` (tokens, e.g. `500000`, `500k`, `1m`) — one size for every session.
+2. The window the runner reports in its transcript (Codex does).
+3. `FTEAM_MODEL_WINDOWS="<model-id pattern>=<tokens>,..."` — per model; `*` is the only wildcard, first match wins.
+4. A model id that carries the `[1m]` marker.
+5. Otherwise 200,000 — raised to 1,000,000 for the rest of the session once it is seen holding more than that (now, earlier, or just before a compaction).
+
+Claude-format transcripts do not record the window, so an unconfigured extended-context session is measured against 200,000 until it grows past it. The reminder then says `of an assumed 200,000-token window` and names the setting to pin: add the model to `FTEAM_MODEL_WINDOWS` to stop the early reminders.
 
 ## 6. Slicing and Relay (no dropped ball between phases)
 
-- Default to sequential vertical PR slices. Register all slices up front and chain them: `add ... --after <previous_id>`. Queued slices sit in `waiting` and become `ready` automatically when their prerequisite closes.
+- Default to sequential vertical PR slices. Register all slices up front and chain them: `add ... --after <previous_id>`. Queued slices sit in `waiting` and become `ready` automatically when their prerequisite closes — by `update <id> done`, by `reconcile` (PR merged) or by `archive-stale`; each of those prints the woken ids as `"relayed"`, and a slice is woken once. A slice woken because its prerequisite was archived says so in its next action: confirm it is still needed before starting.
 - Parallelise only disjoint modules: lock a `File Ownership Matrix` in the contract, fan out 2–3 isolated worktrees, then run one read-only verifier.
 - After each merge: `f-verify-merge` -> `f-gc` -> `update <id> done --sha <merge_sha>` -> start the slice that was just relayed. Do not wait for a prompt.
 
