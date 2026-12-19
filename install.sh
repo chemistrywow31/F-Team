@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # install.sh — Idempotent zero-to-one installer for F-Team.
 # Symlinks CLI tools into <prefix>/bin, optionally links portable skills,
-# creates ~/.config/f-team/config.env if missing, and NEVER overwrites user hook JSONs.
+# creates ~/.config/f-team/config.env if missing, and (with --with-hooks) merges the safety
+# guard + lifecycle hooks into each installed runner via `f-hooks install` — an idempotent,
+# backup-first, append-only merge that never clobbers existing user hooks or rules.
 set -euo pipefail
 
 usage() {
@@ -13,8 +15,12 @@ Options:
   --prefix DIR    Install binaries into DIR/bin (default: $HOME/.local)
   --force         Replace existing symlinks pointing to a different target (prints previous target)
   --with-skills   Symlink portable skills into $HOME/.agents/skills/
-  --with-claude   Also link skills into $HOME/.claude/skills/ and print Claude hook snippet
-  --with-grok     Also link skills into $HOME/.grok/skills/ and print Grok hook/config snippets
+  --with-claude   Also link skills into $HOME/.claude/skills/ (and wire Claude Code with --with-hooks)
+  --with-grok     Also link skills into $HOME/.grok/skills/ (and wire Grok CLI with --with-hooks)
+  --with-codex    Also link skills into $HOME/.codex/skills/ (and wire Codex with --with-hooks)
+  --with-agy      Force-wire Antigravity / Gemini with --with-hooks
+  --with-hooks    Merge safety guard + lifecycle hooks + guardrail rules into every installed
+                  runner (idempotent, non-destructive; see `f-hooks install --help`)
   -h, --help      Show this help message
 EOF
 }
@@ -25,6 +31,9 @@ PREFIX="${HOME}/.local"
 WITH_SKILLS=0
 WITH_CLAUDE=0
 WITH_GROK=0
+WITH_CODEX=0
+WITH_AGY=0
+WITH_HOOKS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,6 +46,9 @@ while [ $# -gt 0 ]; do
     --with-skills) WITH_SKILLS=1; shift ;;
     --with-claude) WITH_CLAUDE=1; WITH_SKILLS=1; shift ;;
     --with-grok) WITH_GROK=1; WITH_SKILLS=1; shift ;;
+    --with-codex) WITH_CODEX=1; WITH_SKILLS=1; shift ;;
+    --with-agy) WITH_AGY=1; shift ;;
+    --with-hooks) WITH_HOOKS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -114,8 +126,9 @@ else
   if [ "$DRY_RUN" = "1" ]; then
     echo "  [dry-run] cp ${SCRIPT_DIR}/config/f-team.env.example $CONFIG_FILE"
   else
-    cp "${SCRIPT_DIR}/config/f-team.env.example" "$CONFIG_FILE"
-    echo "  [created] $CONFIG_FILE (edit FTEAM_PROTECTED_ROOTS / FTEAM_NOTIFY_CMD as needed)"
+    (umask 077 && cp "${SCRIPT_DIR}/config/f-team.env.example" "$CONFIG_FILE")
+    chmod 600 "$CONFIG_FILE"
+    echo "  [created] $CONFIG_FILE (0600; edit FTEAM_PROTECTED_ROOTS / FTEAM_NOTIFY_CMD as needed)"
   fi
 fi
 echo ""
@@ -135,18 +148,30 @@ if [ "$WITH_SKILLS" = "1" ]; then
       run_step mkdir -p "${HOME}/.grok/skills"
       link_item "$sdir" "${HOME}/.grok/skills/${sname}"
     fi
+    if [ "$WITH_CODEX" = "1" ]; then
+      run_step mkdir -p "${HOME}/.codex/skills"
+      link_item "$sdir" "${HOME}/.codex/skills/${sname}"
+    fi
   done
 else
-  echo "  [skip] Re-run with --with-skills (plus optional --with-claude / --with-grok) to install skills."
+  echo "  [skip] Re-run with --with-skills (plus optional --with-claude / --with-codex / --with-grok) to install skills."
 fi
 echo ""
 
-echo "[4/4] Runner Safety Hooks (NEVER auto-overwritten)"
-echo "Merge the snippet matching your runner(s) manually:"
-echo "  - Claude Code : ${SCRIPT_DIR}/hooks/claude-settings.example.json -> ~/.claude/settings.json"
-echo "  - Antigravity : ${SCRIPT_DIR}/hooks/antigravity-hooks.example.json -> ~/.gemini/config/hooks.json"
-echo "  - Grok Build  : ${SCRIPT_DIR}/hooks/grok-hook.example.json + ${SCRIPT_DIR}/hooks/grok-config.example.toml"
-echo "  - Codex       : ${SCRIPT_DIR}/hooks/codex-hooks.example.json + ${SCRIPT_DIR}/hooks/codex-safety.example.rules"
+echo "[4/4] Runner hooks & guardrail rules (idempotent merge; existing user hooks are preserved)"
+if [ "$WITH_HOOKS" = "1" ]; then
+  HOOK_RUNNERS="auto"
+  [ "$WITH_CLAUDE" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},claude"
+  [ "$WITH_CODEX" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},codex"
+  [ "$WITH_AGY" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},agy"
+  [ "$WITH_GROK" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},grok"
+  HOOK_ARGS=(install --prefix "$PREFIX" --runners "$HOOK_RUNNERS")
+  [ "$DRY_RUN" = "1" ] && HOOK_ARGS+=(--dry-run)
+  python3 "${SCRIPT_DIR}/bin/f-hooks" "${HOOK_ARGS[@]}"
+else
+  echo "  [skip] Re-run with --with-hooks (or run 'f-hooks install') to wire the safety guard,"
+  echo "         lifecycle hooks and guardrail rules into Claude Code / Codex / Antigravity / Grok."
+fi
 echo ""
 
 case ":${PATH}:" in
@@ -160,6 +185,7 @@ case ":${PATH}:" in
 esac
 
 echo "Done! Next quick checks:"
-echo "  f-verify"
+echo "  f-verify          # full read-only workstation doctor"
+echo "  f-hooks verify    # hook wiring doctor only"
 echo "  f-check ."
 echo "  f-task-sync board"
