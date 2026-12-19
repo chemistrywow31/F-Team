@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""f-hook-lifecycle — Cross-runtime lifecycle hook for the F-Team factory loop.
+
+One 0-token, non-blocking entrypoint wired into each runner's lifecycle events by
+`f-hooks install` (SessionStart / UserPromptSubmit / PostToolUse / Stop, or the
+runner's closest equivalent). It never blocks the host tool: every path exits 0.
+
+What it does per event:
+  session-start  Injects the factory guardrail reminder (open backlog for this
+                 project, update-in-place rule, Decision-Before-Ask, 40% context
+                 handoff, protected roots) and forwards a heartbeat.
+  user-prompt    Checks context usage and injects a one-time handoff reminder per
+                 10% step once usage reaches FTEAM_HANDOFF_PCT (default 40) of the
+                 context window (FTEAM_CONTEXT_WINDOW / FTEAM_MODEL_WINDOWS, else the
+                 size the runner reports, else 200k).
+  post-tool      Same context check (throttled) and forwards a heartbeat.
+  stop           Forwards a heartbeat.
+
+Heartbeats are forwarded to `tt-hook-ping` when the tracking-task CLI is installed
+(pass --no-heartbeat-forward when that hook is already wired separately).
+
+Read-only by design: task/decision databases are opened with `?mode=ro` and never
+created. The only writes are small marker files under the F-Team state directory,
+and FTEAM_HOOK_READONLY=1 (used by `f-verify`) disables even those.
+
+Owner override: touch ~/.config/f-team/DISABLED_LIFECYCLE_HOOKS
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+HOME = os.path.expanduser("~")
+CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+DATA_DIR = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+STATE_DIR = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
+DISABLE_FLAG = os.path.join(CONFIG_DIR, "f-team", "DISABLED_LIFECYCLE_HOOKS")
+
+EVENTS = ("session-start", "user-prompt", "post-tool", "stop")
+# Event name each Claude-format runner expects back in hookSpecificOutput.
+HOOK_EVENT_NAMES = {
+    "session-start": "SessionStart",
+    "user-prompt": "UserPromptSubmit",
+    "post-tool": "PostToolUse",
+}
+# tracking-task heartbeat vocabulary.
+HEARTBEAT_EVENTS = {"session-start": "session_start", "post-tool": "tool_use", "stop": "stop"}
+HEARTBEAT_RUNTIMES = {"agy": "gemini"}
+
+DEFAULT_WINDOW = 200_000
+LARGE_WINDOW = 1_000_000
+DEFAULT_HANDOFF_PCT = 40
+TAIL_BYTES = 512 * 1024
+POST_TOOL_THROTTLE_SEC = 20
+OPEN_STATES = ("running", "review", "decision", "ready", "waiting", "blocked", "draft")
+
+
+def config_path() -> str:
+    return os.environ.get("FTEAM_CONFIG") or os.path.join(CONFIG_DIR, "f-team", "config.env")
+
+
+def read_config_env() -> dict[str, str]:
+    values: dict[str, str] = {}
+    p = Path(config_path())
+    if not p.is_file():
+        return values
+    try:
+        for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            v = v.strip().strip("'\"").replace("${HOME}", HOME).replace("$HOME", HOME)
+            if k.strip():
+                values[k.strip()] = v
+    except OSError:
+        return values
+    return values
+
+
+def get_setting(key: str, cfg: dict[str, str], default: str = "") -> str:
+    if key in os.environ:
+        return os.environ[key]
+    return cfg.get(key, default)
+
+
+def readonly_mode() -> bool:
+    return os.environ.get("FTEAM_HOOK_READONLY", "") == "1"
+
+
+def state_root() -> Path:
+    return Path(STATE_DIR) / "f-team" / "hooks"
+
+
+def detect_project(cwd: str) -> str:
+    """Project slug = basename of the primary checkout (works inside linked worktrees)."""
+    try:
+        cur = Path(cwd).resolve()
+    except OSError:
+        return ""
+    for d in (cur, *cur.parents):
+        marker = d / ".git"
+        if marker.is_dir():
+            return d.name
+        if marker.is_file():
+            try:
+                text = marker.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                return d.name
+            if text.startswith("gitdir:"):
+                gitdir = text.split(":", 1)[1].strip()
+                parts = Path(gitdir).parts
+                if ".git" in parts:
+                    idx = len(parts) - 1 - parts[::-1].index(".git")
+                    if idx >= 1:
+                        return parts[idx - 1]
+            return d.name
+    return ""
+
+
+def open_backlog(db_path: Path, project: str, limit: int = 3) -> tuple[int, list[tuple[str, str, str]]]:
+    """Read-only backlog peek. Returns (open_count, top rows). Never creates the database."""
+    if not project or not db_path.is_file():
+        return 0, []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+    except sqlite3.Error:
+        return 0, []
+    try:
+        rows = conn.execute(
+            "SELECT id, state, title FROM task WHERE project = ? AND state != 'closed' "
+            "ORDER BY CASE state WHEN 'running' THEN 1 WHEN 'review' THEN 2 WHEN 'decision' THEN 3 "
+            "WHEN 'ready' THEN 4 WHEN 'waiting' THEN 5 ELSE 9 END, last_at DESC",
+            (project,),
+        ).fetchall()
+    except sqlite3.Error:
+        return 0, []
+    finally:
+        conn.close()
+    top = [(str(r[0]), str(r[1]), str(r[2])) for r in rows[:limit]]
+    return len(rows), top
+
+
+def build_session_reminder(cwd: str, cfg: dict[str, str]) -> str:
+    project = detect_project(cwd)
+    paired = shutil.which("tt-sync") is not None
+    board_cmd = "tt-sync board" if paired else "f-task-sync board"
+    add_cmd = "tt-sync add" if paired else "f-task-sync add"
+    upd_cmd = "tt-sync update" if paired else "f-task-sync update"
+    mem_cmd = 'tt-mem match "<question>" --project <project>' if paired else 'f-decide match --project <project> --topic "<question>"'
+    put_cmd = "tt-mem put" if paired else "f-decide put"
+
+    task_db = Path(get_setting("FTEAM_TASK_DB", cfg, os.path.join(DATA_DIR, "f-team", "tasks.sqlite3")))
+    active_dir = get_setting("FTEAM_ACTIVE_DIR", cfg, os.path.join(DATA_DIR, "f-team", "active"))
+    roots = get_setting("FTEAM_PROTECTED_ROOTS", cfg, "")
+    pct = handoff_pct(cfg)
+
+    lines = ["[F-Team factory guardrails]"]
+    count, top = open_backlog(task_db, project)
+    scope = project or "<project>"
+    if count:
+        shown = "; ".join(f"{tid} [{state}] {title[:60]}" for tid, state, title in top)
+        lines.append(f"- Backlog: {count} open task(s) for {scope} — {shown}. Run `{board_cmd} {scope}` before starting.")
+    else:
+        lines.append(f"- Backlog: run `{board_cmd} {scope}` before starting; register new work at once with `{add_cmd}` (chain serial slices with `--after <id>`).")
+    lines.append(
+        f"- Same topic, task not started yet (waiting/ready/todo): edit it in place with `{upd_cmd} <id> --append-note \"...\"` "
+        f"(or `--title`); do not `add` a duplicate task."
+    )
+    lines.append(f"- Decision-Before-Ask: `{mem_cmd}` before asking the Owner; record the answer with `{put_cmd}`.")
+    lines.append(
+        f"- Context: at ~{pct}% usage flush `Handoff State` into the active contract "
+        f"({active_dir}/{scope}/<slug>.md, <=60 lines) and hand off to a fresh session."
+    )
+    if roots:
+        lines.append(f"- Protected roots (no stray files, scratch dirs or manual worktrees): {roots}")
+    return "\n".join(lines)
+
+
+def handoff_pct(cfg: dict[str, str]) -> int:
+    raw = get_setting("FTEAM_HANDOFF_PCT", cfg, str(DEFAULT_HANDOFF_PCT))
+    try:
+        val = int(float(raw))
+    except ValueError:
+        return DEFAULT_HANDOFF_PCT
+    return val if 1 <= val <= 99 else DEFAULT_HANDOFF_PCT
+
+
+def read_tail_lines(path: Path) -> list[str]:
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > TAIL_BYTES:
+                fh.seek(size - TAIL_BYTES)
+                fh.readline()  # drop the partial first line
+            data = fh.read()
+    except OSError:
+        return []
+    return data.decode("utf-8", errors="replace").splitlines()
+
+
+class Usage(NamedTuple):
+    used: int        # context tokens in use at the newest model call
+    window: int      # window the runner reported itself, or 0
+    model: str       # model id the transcript names, or ""
+    compacted: int   # largest pre-compaction size recorded in the transcript tail, or 0
+
+
+def usage_from_transcript(path: Path) -> Usage | None:
+    """Read the newest context usage (plus any hint about the window size) from a session transcript.
+
+    Understands two JSONL shapes:
+    - Claude-format: {"type": "assistant", "message": {"model": ..., "usage": {input_tokens, cache_*}}}
+      and {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": N}}
+    - Codex rollout: {"payload": {"type": "token_count", "info": {last_token_usage, model_context_window}}}
+    """
+    found: tuple[int, int, str] | None = None
+    compacted = 0
+    for line in reversed(read_tail_lines(path)):
+        line = line.strip()
+        if not line:
+            continue
+        if "compact_boundary" in line:
+            compacted = max(compacted, compact_pre_tokens(line))
+            continue
+        if found is not None or ("usage" not in line and "token_count" not in line):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        payload = obj.get("payload")
+        if isinstance(payload, dict) and payload.get("type") == "token_count":
+            info = payload.get("info") or {}
+            last = info.get("last_token_usage") or {}
+            used = last.get("input_tokens")
+            if isinstance(used, int) and used > 0:
+                window = info.get("model_context_window")
+                found = (used, window if isinstance(window, int) else 0, "")
+            continue
+        msg = obj.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if isinstance(usage, dict):
+            used = sum(
+                v
+                for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+                if isinstance((v := usage.get(k)), int)
+            )
+            if used > 0:
+                found = (used, 0, model_name(msg.get("model")))
+    return Usage(*found, compacted) if found else None
+
+
+def compact_pre_tokens(line: str) -> int:
+    """Context size just before a compaction, from a Claude-format `compact_boundary` entry (else 0)."""
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return 0
+    if not isinstance(obj, dict) or obj.get("subtype") != "compact_boundary":
+        return 0
+    meta = obj.get("compactMetadata")
+    pre = meta.get("preTokens") if isinstance(meta, dict) else None
+    return pre if isinstance(pre, int) and not isinstance(pre, bool) and pre > 0 else 0
+
+
+def model_name(value: object) -> str:
+    """A model id from a transcript or hook payload field (plain string, or an object carrying `id`)."""
+    if isinstance(value, dict):
+        value = value.get("id")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def parse_tokens(raw: str) -> int:
+    """`200000`, `200k` or `1m` -> token count; 0 when unset or malformed."""
+    text = raw.strip().lower().replace("_", "").replace(",", "")
+    scale = 1
+    if text[-1:] in ("k", "m"):
+        scale = 1_000 if text.endswith("k") else 1_000_000
+        text = text[:-1]
+    try:
+        val = float(text) * scale
+    except ValueError:
+        return 0
+    return int(val) if 0 < val < float("inf") else 0
+
+
+def model_window(model: str, spec: str) -> int:
+    """Window for `model` from FTEAM_MODEL_WINDOWS ("pattern=tokens,..."), first match wins, else 0.
+
+    Patterns match the whole model id, ignore case, and treat only `*` as a wildcard, so a literal
+    id such as `some-model[1m]` matches itself. Malformed entries are skipped.
+    """
+    if not model:
+        return 0
+    for entry in spec.split(","):
+        pattern, sep, raw = entry.rpartition("=")
+        pattern = pattern.strip()
+        tokens = parse_tokens(raw) if sep else 0
+        if not pattern or not tokens:
+            continue
+        regex = ".*".join(re.escape(part) for part in pattern.split("*"))
+        if re.fullmatch(regex, model, re.IGNORECASE):
+            return tokens
+    return 0
+
+
+def resolve_window(used: int, reported: int, model: str, peak: int, cfg: dict[str, str]) -> tuple[int, str]:
+    """Pick the context window to measure against; returns (tokens, basis).
+
+    Order: FTEAM_CONTEXT_WINDOW (`configured`) > the window the runner reports (`reported`) >
+    FTEAM_MODEL_WINDOWS or a `[1m]` model id (`model`) > the 200k default (`assumed`).
+    A session seen holding more tokens than that window (now, earlier, or just before a
+    compaction) is an extended-context session (`observed`).
+    """
+    explicit = parse_tokens(get_setting("FTEAM_CONTEXT_WINDOW", cfg, ""))
+    if explicit:
+        return explicit, "configured"
+    if reported > 0:
+        window, basis = reported, "reported"
+    elif mapped := model_window(model, get_setting("FTEAM_MODEL_WINDOWS", cfg, "")):
+        window, basis = mapped, "model"
+    elif "[1m]" in model.lower():
+        window, basis = LARGE_WINDOW, "model"
+    else:
+        window, basis = DEFAULT_WINDOW, "assumed"
+    if window < LARGE_WINDOW and max(used, peak) > window:
+        return LARGE_WINDOW, "observed"
+    return window, basis
+
+
+def positive_int(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def ctx_state_file(session_id: str) -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in session_id)[:80] or "unknown"
+    return state_root() / "ctx" / f"{safe}.json"
+
+
+def load_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_json(path: Path, data: dict) -> None:
+    if readonly_mode():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return
+
+
+def context_reminder(payload: dict, event: str, cwd: str, cfg: dict[str, str]) -> str:
+    transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        return ""
+    session_id = str(payload.get("session_id") or Path(transcript).stem)
+    sfile = ctx_state_file(session_id)
+    state = load_json(sfile)
+    now = time.time()
+    if event == "post-tool" and now - float(state.get("checked_at") or 0) < POST_TOOL_THROTTLE_SEC:
+        return ""
+
+    usage = usage_from_transcript(Path(os.path.expanduser(transcript)))
+    if usage is None:
+        return ""
+    # A session that ever held more than the window stays "extended" after it compacts back down.
+    peak = max(usage.used, usage.compacted, positive_int(state.get("peak_tokens")))
+    model = model_name(payload.get("model")) or usage.model or model_name(state.get("model"))
+    window, basis = resolve_window(usage.used, usage.window, model, peak, cfg)
+    pct = usage.used * 100.0 / window
+    threshold = handoff_pct(cfg)
+    bucket = int(pct // 10) * 10 if pct >= threshold else 0
+    if positive_int(state.get("window")) not in (0, window):
+        state["reminded_bucket"] = 0  # steps counted against another window size say nothing about this one
+    reminded = int(state.get("reminded_bucket") or 0)
+    state["checked_at"] = now
+    state["last_pct"] = round(pct, 1)
+    state["peak_tokens"] = peak
+    state["window"] = window
+    if model:
+        state["model"] = model
+
+    message = ""
+    if bucket and bucket > reminded:
+        state["reminded_bucket"] = bucket
+        project = detect_project(cwd) or "<project>"
+        active_dir = get_setting("FTEAM_ACTIVE_DIR", cfg, os.path.join(DATA_DIR, "f-team", "active"))
+        upd_cmd = "tt-sync update" if shutil.which("tt-sync") else "f-task-sync update"
+        size = f"an assumed {window:,}-token window" if basis == "assumed" else f"a {window:,}-token window"
+        message = (
+            f"[F-Team context handoff] Context usage is ~{pct:.0f}% of {size} (handoff threshold {threshold}%). "
+            f"Finish the current step, commit to the feature branch, flush `Handoff State` into the active contract "
+            f"({active_dir}/{project}/<slug>.md, <=60 lines), run `{upd_cmd} <id> --next \"<next exact step>\"`, "
+            f"then continue in a fresh session that reads AGENTS.md + docs/CODEMAP.md + the contract."
+        )
+        if basis == "assumed":
+            message += (
+                f" (This runner does not report its window; if this session has a larger one, set "
+                f"`FTEAM_MODEL_WINDOWS=\"{model or '<model-id>'}=1m\"` in {config_path()} to stop early reminders.)"
+            )
+    save_json(sfile, state)
+    return message
+
+
+def forward_heartbeat(runtime: str, event: str, raw_payload: str) -> bool:
+    hb_event = HEARTBEAT_EVENTS.get(event)
+    if not hb_event or readonly_mode():
+        return False
+    self_dir = Path(sys.argv[0]).parent
+    ping = None
+    for name in ("tt-hook-ping.sh", "tt-hook-ping"):
+        cand = self_dir / name
+        if cand.exists() and os.access(cand, os.X_OK):
+            ping = str(cand)
+            break
+        found = shutil.which(name)
+        if found:
+            ping = found
+            break
+    if not ping:
+        return False
+    try:
+        subprocess.run(
+            [ping, "--runtime", HEARTBEAT_RUNTIMES.get(runtime, runtime), "--event", hb_event, "--quiet"],
+            input=raw_payload,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def mark_fired(runtime: str, event: str) -> None:
+    """Record that the runner really invoked this hook (evidence for `f-hooks status`)."""
+    save_json(state_root() / "fired" / f"{runtime}.{event}.json", {"runtime": runtime, "event": event, "at": int(time.time())})
+
+
+def emit(runtime: str, event: str, message: str) -> None:
+    if runtime == "agy":
+        # Antigravity / Gemini require a JSON object on stdout for every hook.
+        sys.stdout.write('{"decision":""}\n' if event == "stop" else "{}\n")
+        return
+    name = HOOK_EVENT_NAMES.get(event)
+    if message and name:
+        out = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": message}}
+        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+
+
+def read_stdin() -> str:
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        return sys.stdin.read()
+    except (OSError, ValueError):
+        return ""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="f-hook-lifecycle", description="F-Team cross-runtime lifecycle hook (always exits 0)")
+    ap.add_argument("--runtime", default="claude", choices=("claude", "codex", "grok", "agy"))
+    ap.add_argument("--event", required=True, choices=EVENTS)
+    ap.add_argument("--no-heartbeat-forward", action="store_true", help="Skip tt-hook-ping forwarding")
+    args = ap.parse_args()
+
+    if os.path.exists(DISABLE_FLAG):
+        emit(args.runtime, args.event, "")
+        return 0
+
+    raw = read_stdin()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) and payload.get("cwd") else os.getcwd()
+    cfg = read_config_env()
+
+    message = ""
+    if args.event == "session-start":
+        message = build_session_reminder(cwd, cfg)
+    elif args.event in ("user-prompt", "post-tool"):
+        message = context_reminder(payload, args.event, cwd, cfg)
+
+    if not args.no_heartbeat_forward:
+        forward_heartbeat(args.runtime, args.event, raw)
+    mark_fired(args.runtime, args.event)
+    emit(args.runtime, args.event, message)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except SystemExit:  # argparse usage errors must not block the host tool
+        code = 0
+    except Exception:  # noqa: BLE001 - a lifecycle hook must never break the runner
+        code = 0
+    sys.exit(code)

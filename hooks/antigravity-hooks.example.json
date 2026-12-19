@@ -1,5 +1,5 @@
 {
-  "_comment": "Merge this hook group into ~/.gemini/config/hooks.json (do not overwrite existing hook groups).",
+  "_comment": "Reference shape only: `f-hooks install` adds the equivalent named group (plus f-team-lifecycle) to ~/.gemini/config/hooks.json automatically without touching other groups.",
   "f-team-safety-guard": {
     "PreToolUse": [
       {

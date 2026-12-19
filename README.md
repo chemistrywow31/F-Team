@@ -4,13 +4,14 @@
 
 👉 **已經裝好 Orca？直接照下方指南從頭執行到底（免翻子文件）**：
 - **端到端雙倉建置主手冊（下方直接內嵌）**：[`#llm-executable-two-repo-setup-guideline-f-team--tracking-task`](#llm-executable-two-repo-setup-guideline-f-team--tracking-task)（給任何 LLM 或開發者照順序複製貼上即可完成整套個人 AI 軟體工廠）
+- **LLM／代理人日常操作手冊（8 大機制怎麼用）**：[`docs/LLM-OPERATIONS.md`](docs/LLM-OPERATIONS.md)｜**各執行器 Hook 盤點、自動安裝與體檢**：[`docs/06-harness-hooks.md`](docs/06-harness-hooks.md)
 - **進階與專題子手冊**：[`docs/QUICKSTART-ORCA.md`](docs/QUICKSTART-ORCA.md)（獨立 `F-Team` 詳解）｜[`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md)（雙倉進階與完整 CLI 對照）｜[`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md)（`acme-shop` 7 階段＋SRE 實戰演練）
 
 ---
 
 ## LLM-Executable Two-Repo Setup Guideline (`F-Team` + `tracking-task`)
 
-> **Execution Contract for LLMs & Humans**: Execute **Prerequisites -> Steps 1–5 -> Verification** top-to-bottom on a fresh machine. Every command is copy-pasteable, idempotent, zero third-party Python dependencies, and never clobbers existing user hooks or foreign symlinks.
+> **Execution Contract for LLMs & Humans**: Execute **Prerequisites -> Steps 1–5 -> Verification** top-to-bottom on a fresh machine. Every command is copy-pasteable, idempotent, zero third-party Python dependencies, and never clobbers existing user settings, hooks, rules files or foreign symlinks (hooks are merged append-only with a backup).
 
 ### 0. Prerequisites & Side-by-Side Directory Layout
 
@@ -37,26 +38,26 @@ git clone https://github.com/chemistrywow31/tracking-task.git "$HOME/workspaces/
 
 ---
 
-### Step 1 — Initialize Pattern B Local Pointer & Bootstrap `F-Team`
+### Step 1 — Bootstrap `F-Team` (CLIs, Skills, Pattern B Pointer, Hooks, Doctor)
 
 ```bash
 cd "$HOME/workspaces/F-Team"
-mkdir -p "$HOME/.config/f-team"
-[ -e "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" ] || \
-  cp -n templates/pattern-b/LOCAL-FACTORY-POINTER.md.example \
-        "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 
 # Optional dry-run preview (modifies nothing):
-# ./bin/f-bootstrap --dry-run --with-skills --init-decisions --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+# ./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
-./bin/f-bootstrap --with-skills --init-decisions \
-  --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-chmod 600 "$HOME/.config/f-team/config.env"
+./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
 ```
 
-- `LOCAL-FACTORY-POINTER.md` lives strictly outside Git; edit it with your local paths and bot routing.
-- `f-bootstrap` links all 12 `f-*` CLIs into `~/.local/bin/`, links portable skills (`task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`, creates `~/.config/f-team/config.env` if absent, seeds `security_redline` policies (`f-decide init`), and symlinks global rules only into installed runners (**graceful fallback; skips existing foreign user symlinks/files unless `--force` is passed**). Add `--with-claude` / `--with-grok` if you also use runner-specific skill directories.
-- Edit `~/.config/f-team/config.env` to set `FTEAM_PROTECTED_ROOTS="$HOME/repos"` (and optional `FTEAM_REPO_MAP`).
+That single command is idempotent and does all of the following:
+
+- Links all 14 `f-*` CLIs into `~/.local/bin/` and the portable skills (`task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`.
+- Creates `~/.config/f-team/config.env` (`0600`, `FTEAM_PROTECTED_ROOTS="$HOME/repos"`) and `~/.config/f-team/LOCAL-FACTORY-POINTER.md` if absent — both live strictly outside Git; edit them with your own paths and bot routing.
+- Symlinks the pointer into each **installed** runner's global rules file (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md`, `~/.grok/AGENTS.md`). Existing user files and foreign symlinks are never replaced (pass `--force` only to replace a foreign symlink).
+- Runs `f-hooks install`: merges the safety guard and lifecycle hooks into each installed runner and upserts the managed guardrail block into its rules file (see Step 3).
+- Seeds the `security_redline` policies (`f-decide init`) and runs the read-only doctor (`f-verify`).
+
+A runner counts as installed when its config directory exists (`~/.claude`, `~/.codex`, `~/.gemini`, `~/.grok`). Add `--with-claude` / `--with-codex` / `--with-agy` / `--with-grok` to wire a runner before its first launch and to link runner-specific skill directories. Use `--no-hooks` to skip hook wiring, or `--link-rules <file>` to mount a pointer file kept elsewhere.
 
 ---
 
@@ -84,18 +85,26 @@ tt-sync board
 
 ---
 
-### Step 3 — Wire Multi-Runner Hooks & Optional 9-Tool Hub MCP
+### Step 3 — Runner Hooks (Automatic), Heartbeat & Optional 9-Tool Hub MCP
 
-Neither installer overwrites existing user hook configs. Merge `f-guard-safety.py` (`PreToolUse` safety guard) + `tt-hook-ping.sh` (`<30ms` non-blocking heartbeat) + optional 9-tool `tt mcp` (`tracking-task/examples/hub-mcp-client-configs.json`) **only for the AI runner(s) installed on this machine** (skip uninstalled runners):
+Hooks were already wired by Step 1. Re-run and check them any time (both commands are idempotent / read-only):
 
-| Runner | Hook Config File | Safety Hook (`F-Team` `PreToolUse`) | Heartbeat Hook (`tracking-task` `SessionStart`/`PostToolUse`/`Stop`) | Optional 9-Tool Hub MCP (`tt mcp`) |
+```bash
+f-hooks install     # append-only merge with backup; a second run changes nothing
+f-hooks verify      # PASS / WARN / SKIP / FAIL per runner, executes the installed commands read-only
+```
+
+| Runner | Hook config written | Rules file | Declarative policy | What fires |
 |---|---|---|---|---|
-| **Claude Code** | `~/.claude/settings.json` | `$HOME/.local/bin/f-guard-safety.py --runtime claude` (`F-Team/hooks/claude-settings.example.json`) | `tt-hook-ping.sh --runtime claude --event session_start\|tool_use\|stop` (`tracking-task/hooks/claude-settings.example.json`) | `claude mcp add tt-hub -- tt mcp` (or `~/.claude.json`) |
-| **Codex CLI** | `~/.codex/hooks.json` + `~/.codex/rules/f-team-safety.rules` | `$HOME/.local/bin/f-guard-safety.py --runtime codex` (`F-Team/hooks/codex-hooks.example.json` + `codex-safety.example.rules`) | `tt-hook-ping.sh --runtime codex --event session_start\|tool_use\|stop` (`tracking-task/hooks/codex-hooks.example.json`) | `codex mcp add tt-hub -- tt mcp` (or `~/.codex/config.toml`) |
-| **Antigravity / Gemini** | `~/.gemini/config/hooks.json` | `$HOME/.local/bin/f-guard-safety.py --runtime agy` (`F-Team/hooks/antigravity-hooks.example.json`) | `tt-hook-ping.sh --runtime gemini --event session_start\|tool_use\|stop` (`tracking-task/hooks/gemini-hooks.example.json`) | Merge `antigravity` (`~/.gemini/antigravity/mcp_config.json`) or `gemini-cli` (`~/.gemini/settings.json`) from `hub-mcp-client-configs.json` |
-| **Grok CLI** | `~/.grok/hooks.json` + `~/.grok/config.toml` | `$HOME/.local/bin/f-guard-safety.py --runtime grok` (`F-Team/hooks/grok-hook.example.json` + `grok-config.example.toml`) | `tt-hook-ping.sh --runtime grok --event session_start\|tool_use\|stop` (`tracking-task/hooks/grok-hook.example.json`) | Merge `grok` block from `hub-mcp-client-configs.json` into `~/.grok/config.toml` |
+| **Claude Code** | `~/.claude/settings.json` | `~/.claude/CLAUDE.md` | — | `PreToolUse` guard · `SessionStart` reminder · `UserPromptSubmit` + `PostToolUse` 40% context check · `Stop` |
+| **Codex CLI** | `~/.codex/hooks.json` | `~/.codex/AGENTS.md` | `~/.codex/rules/f-team-safety.rules` | same events (approve the new hooks when Codex asks on first launch) |
+| **Antigravity / Gemini** | `~/.gemini/config/hooks.json` (named groups) | `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md` | — | `PreToolUse` guard · `PreInvocation` / `PostToolUse` / `Stop` heartbeat; reminders come from the rules block |
+| **Grok CLI** | `~/.grok/hooks/f-team-safety-guard.json`, `~/.grok/hooks/f-team-lifecycle.json` | `~/.grok/AGENTS.md` | `~/.grok/config.toml` `[permission]` | same events as Claude Code (global hooks run after `/hooks-trust`) |
 
-> For each managed Git repository, attach the 0-token L2 pre-commit hook once: `ln -sf "$HOME/.local/bin/f-pre-commit" <repo>/.git/hooks/pre-commit`. Copy-pasteable merged JSON blocks are in `tracking-task/docs/PAIRING-WITH-F-TEAM.md` and [`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md).
+- **Heartbeat to the live board**: once Step 2 has put `tt-hook-ping.sh` on `PATH`, the lifecycle hook forwards `session_start` / `tool_use` / `stop` to it automatically — no separate heartbeat hook to merge. If `tracking-task`'s own heartbeat hooks are wired too (its hook examples, or `tt onboard install` on upgraded versions), re-run `f-hooks install` afterwards: it detects them and stops forwarding, and `f-hooks verify` warns ("heartbeat is sent twice") until you do.
+- **Runners without a matching native hook** follow the same rules from the managed guardrail block in their rules file; the doctor reports `WARN` whenever that block is missing, so nothing drops silently. Full inventory: [`docs/06-harness-hooks.md`](docs/06-harness-hooks.md).
+- **Optional 9-tool Hub MCP** (`tt mcp`; the CLIs give full parity without it): `claude mcp add tt-hub -- tt mcp` · `codex mcp add tt-hub -- tt mcp` · for Antigravity, Gemini CLI and Grok merge the matching block from `tracking-task/examples/hub-mcp-client-configs.json`.
+- **Per-repo L2 pre-commit hook**: `f-hooks install --repo <repo>` (new projects created by `f-new-project` already have it).
 
 ---
 
@@ -176,9 +185,10 @@ Run all 5 checks with `tt-serve --port 8764` active:
 # 1. Zero "command not found" across both repos
 command -v f-guard-safety.py f-check f-verify tt tt-sync tt-sense tt-hook-ping.sh tt-sre tt-mem tt-mail tt-mcp tt-serve
 
-# 2. 100% read-only F-Team workstation readiness
+# 2. 100% read-only F-Team workstation readiness (includes every hook-like config)
 f-verify
 f-verify --json
+f-hooks verify
 
 # 3. Live 7-stage task lifecycle + 0-token background sensing
 TASK_ID="$(tt-sync add demo "Verify two-repo factory" --stage dispatch --no-wake | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
@@ -198,7 +208,7 @@ readlink "$HOME/.agents/skills/pipeline-builder"
 | Check | Exact Pass Criterion |
 |---|---|
 | **CLIs on `PATH`** | `command -v ...` resolves every `f-*` and `tt-*` binary and exits `0` |
-| **`f-verify`** | Exits `0` with **`0 FAIL`** (`f-verify --json` reports `"ok": true` and `summary.fail == 0`; uninstalled runners `SKIP` is expected) |
+| **`f-verify`** | Exits `0` with **`0 FAIL`** (`f-verify --json` reports `"ok": true` and `summary.fail == 0`; uninstalled runners `SKIP` is expected). For each installed runner `hooks_<runner>`, `hook_exec_<runner>` and `guardrails_<runner>` are `PASS`; `f-verify --strict` also fails on `WARN` |
 | **`tt-sync` + `tt-sense`** | `add` (`stage=dispatch`, `state=ready`) -> `update <id> dev` (`state=running`) -> `update <id> done` (`state=closed`) + `tt-sense --dry-run` all exit `0` |
 | **Live Board (`127.0.0.1:8764`)** | `GET /` prints **`200`**, `GET /api/tasks` exits `0` (**HTTP 200** JSON), `HEAD /api/events` returns **HTTP 200** (note: `tt-serve` does not serve `/api/health` or `HEAD /`; `GET /health` belongs to optional `tt-hubd`) |
 | **`pipeline-builder` symlink** | `readlink "$HOME/.agents/skills/pipeline-builder"` ends with `tracking-task/skills/pipeline-builder` |
@@ -207,12 +217,13 @@ readlink "$HOME/.agents/skills/pipeline-builder"
 
 ### Mandatory Guardrails & Optional Components Boundary
 
+- **Backlog First, Update In Place (Never Duplicate)**: run `tt-sync board` (standalone: `f-task-sync board`) before starting anything. When appending requirements to an unstarted/queued task (`waiting` / `ready` / `todo`) on the same topic, prefer `tt-sync update` in-place rather than creating duplicate tasks via `tt-sync add` — `tt-sync update <id> --append-note "<requirement>" [--title "<title>"]` with the state omitted keeps the current state and triggers no transition or wake (standalone: `f-task-sync update <id> --append-note ...`; version probe and older-`tt` fallback in [`docs/LLM-OPERATIONS.md`](docs/LLM-OPERATIONS.md)). Queue dependent slices with `--after <id>` so they relay automatically.
 - **Pattern B (Never Commit Private State)**: `LOCAL-FACTORY-POINTER.md`, `~/.config/f-team/config.env`, `~/.config/tt/{local.json,pipelines.json,factory.toml}`, and `~/.orca/bots/*` (`SOUL.md` & bot memories) stay **strictly outside Git**. Public/project repos only keep portable `AGENTS.md` (≤120 lines) + `CLAUDE.md` (`@AGENTS.md`).
 - **Zero Secrets in Git**: Store all tokens, API keys, and HMAC secrets only in external `chmod 600` `.env`/token files (`f-guard-safety.py` blocks secret reads/writes). Run `gitleaks detect --no-git --source . --redact` before pushing.
 - **Optional Components Boundary**:
-  - **Standalone `F-Team` (No `tracking-task`)**: Works 100% standalone via Step 1 + Step 3 (`f-guard-safety.py` only) + Step 4 (without `tt-mcp`) + `f-verify` (`f-task-sync`, `f-decide`, `f-notify` replace `tt-*`).
+  - **Standalone `F-Team` (No `tracking-task`)**: Works 100% standalone via Step 1 (hooks included) + Step 4 (without `tt-mcp`) + `f-verify` (`f-task-sync`, `f-decide`, `f-notify` replace `tt-*`).
   - **1–2 AI Runners & Zero MCP**: Uninstalled runners degrade gracefully (`SKIP` in `f-verify`, `0 FAIL`); `tt mcp` is optional (full feature parity via CLIs).
-  - **Second Always-On SRE Host (`tt-hubd` + Outbound Webhook Pusher + `tt-sre --remote`)**: Strictly opt-in and **disabled by default (`WEBHOOK_ENABLED=0`)** in both `templates/sre-webhook/webhook.env.example` and `tracking-task/deploy/selfhost-hub/webhook-pusher-env.example` (see [`docs/05-sre-deployment-and-workstation.md`](docs/05-sre-deployment-and-workstation.md)).
+  - **Second Always-On SRE Host (`tt-hubd` + Outbound Webhook Pusher + `tt-sre dispatch --remote`)**: Strictly opt-in and **disabled by default (`WEBHOOK_ENABLED=0`)** in both `templates/sre-webhook/webhook.env.example` and `tracking-task/deploy/selfhost-hub/webhook-pusher-env.example` (see [`docs/05-sre-deployment-and-workstation.md`](docs/05-sre-deployment-and-workstation.md)).
 
 ---
 
@@ -255,13 +266,14 @@ flowchart TD
 
 | 類別 | 路徑 | 一句話用途 |
 |---|---|---|
-| **Bootstrap / Verify** | [`bin/f-bootstrap`](bin/f-bootstrap), [`bin/f-verify`](bin/f-verify), [`install.sh`](install.sh) | 冪等工作站初始化（支援 `--dry-run` / `--link-rules` / `--verify`）與 100% 唯讀就緒驗證（`--json`） |
+| **Bootstrap / Verify** | [`bin/f-bootstrap`](bin/f-bootstrap), [`bin/f-verify`](bin/f-verify), [`install.sh`](install.sh) | 冪等工作站初始化（支援 `--dry-run` / `--init-pointer` / `--link-rules` / `--no-hooks` / `--verify`）與 100% 唯讀就緒驗證（`--json` / `--strict`） |
+| **Harness Hooks** | [`bin/f-hooks`](bin/f-hooks), [`bin/f-hook-lifecycle`](bin/f-hook-lifecycle), [`templates/pattern-b/RUNNER-GUARDRAILS.md`](templates/pattern-b/RUNNER-GUARDRAILS.md) | 四執行器 Hook／規則護欄的冪等附加式合併（`install`）、唯讀體檢（`verify`）、觸發紀錄（`status`）；生命週期 Hook 注入防掉球與決策記憶提醒、40% Context 交接提醒並轉送 `tt` 心跳 |
 | **Config** | [`config/f-team.env.example`](config/f-team.env.example) | `FTEAM_*` 本機環境設定範本（受保護母目錄、工作樹、SQLite DB、告警與暫存目錄） |
 | **L1 Safety** | [`bin/f-guard-safety.py`](bin/f-guard-safety.py), [`hooks/`](hooks/) | 跨四執行器（Claude / Codex / AGY / Grok）PreToolUse 安全閘門與宣告式權限範本 |
 | **L2 Auto-Lint** | [`bin/f-pre-commit`](bin/f-pre-commit), [`bin/f-check`](bin/f-check) | 0-Token 提交前（<2s）與開 PR 前完整堆疊 Lint／語法／機密檔攔截 |
 | **Craft & Flow B** | [`bin/f-codemap`](bin/f-codemap), [`bin/f-new-project`](bin/f-new-project) | 0-Token 產生 ≤160 行 `docs/CODEMAP.md`；一鍵開案（Pattern B `AGENTS.md` + CI + 契約） |
 | **L4 Merge & GC** | [`bin/f-verify-merge`](bin/f-verify-merge), [`bin/f-gc`](bin/f-gc) | 離線 `git` 第一父系合併驗真；Squash-Merge 感知安全 Worktree／分支清理器 |
-| **L5 Backlog & Brain** | [`bin/f-task-sync`](bin/f-task-sync), [`bin/f-decide`](bin/f-decide), [`bin/f-notify`](bin/f-notify) | 7 階段 SQLite 防掉球看板、0-Token Decision Brain 政策庫、30 分鐘去重告警收件匣 |
+| **L5 Backlog & Brain** | [`bin/f-task-sync`](bin/f-task-sync), [`bin/f-decide`](bin/f-decide), [`bin/f-notify`](bin/f-notify) | 7 階段 SQLite 防掉球看板（`--after` 依賴串接自動接力、`update` 原地更新）、0-Token Decision Brain 政策庫、30 分鐘去重告警收件匣 |
 | **Skills** | [`skills/`](skills/) | 跨執行器標準技能：`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` |
 | **Bot Roster** | [`templates/orca-bots/`](templates/orca-bots/) | 6 份即貼即用 Orca Bot `SOUL.md`（Dispatcher / Architect / UI-Director / Project-Lead / Helpdesk / SRE）與路由清單 |
 | **Pattern B & Ops** | [`templates/pattern-b/`](templates/pattern-b/), [`templates/pipelines/`](templates/pipelines/), [`templates/sre-webhook/`](templates/sre-webhook/), [`templates/workstation/`](templates/workstation/) | Pattern B 雙層規則、7 階段 Pipeline Schema JSON、SRE Mailbox 寫入器與 Webhook 推送器、零機密重建與備份範本 |
@@ -290,6 +302,8 @@ flowchart TD
 - **端到端實戰演練（`acme-shop` 走完 7 階段與 SRE 部署）**：[`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md)
 - **架構總覽（倒金字塔 L1–L5、6 角色分離與工程基本功）**：[`docs/01-architecture.md`](docs/01-architecture.md)
 - **進階安裝、Hook 串接與背景排程**：[`docs/02-setup-0-to-1.md`](docs/02-setup-0-to-1.md)
+- **各執行器 Hook 盤點、自動安裝與體檢**：[`docs/06-harness-hooks.md`](docs/06-harness-hooks.md)
+- **LLM／代理人操作手冊（決策記憶、任務追蹤、`tt-*` 指令、模型選擇、40% 交接、切片接力、多代理協作、護欄）**：[`docs/LLM-OPERATIONS.md`](docs/LLM-OPERATIONS.md)
 - **工作流詳解（7 階段、Decision Brain、C0–C3、Same-SHA 合併與 40% 交接）**：[`docs/03-workflows.md`](docs/03-workflows.md)
 - **私有設定 Overlay 與 Pattern B 分離架構**：[`docs/04-private-overlay.md`](docs/04-private-overlay.md)
 - **跨機事件驅動 SRE 部署與可重現工作站 Anti-Rot 指南**：[`docs/05-sre-deployment-and-workstation.md`](docs/05-sre-deployment-and-workstation.md)

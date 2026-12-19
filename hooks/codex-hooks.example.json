@@ -1,5 +1,5 @@
 {
-  "_comment": "Merge this PreToolUse hook into ~/.codex/hooks.json (alongside hooks/codex-safety.example.rules).",
+  "_comment": "Reference shape only: `f-hooks install` merges the equivalent hook without a matcher (plus the lifecycle hooks) into ~/.codex/hooks.json and installs ~/.codex/rules/f-team-safety.rules automatically.",
   "hooks": {
     "PreToolUse": [
       {

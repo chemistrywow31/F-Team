@@ -13,6 +13,8 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -35,6 +37,8 @@ EXPECTED_CLIS = (
     "f-decide",
     "f-bootstrap",
     "f-verify",
+    "f-hooks",
+    "f-hook-lifecycle",
 )
 
 EXPECTED_SKILLS = ("task-loop", "grill-me", "product-discovery", "pipeline-builder")
@@ -74,68 +78,17 @@ def _expand(raw: str, home: str) -> Path:
     return Path(s)
 
 
-def _check_runner_mount(
-    checks: list[dict],
-    check_id: str,
-    runner_name: str,
-    root_dir: Path,
-    hook_file: Path,
-    rule_file: Path,
-) -> None:
-    if not root_dir.exists():
-        checks.append(
-            {
-                "id": check_id,
-                "status": "SKIP",
-                "detail": f"{runner_name} config dir not present ({root_dir}); graceful fallback active",
-            }
-        )
-        return
-
-    issues: list[str] = []
-    if hook_file.is_symlink() and not hook_file.exists():
-        checks.append(
-            {
-                "id": check_id,
-                "status": "FAIL",
-                "detail": f"{runner_name} hook symlink is broken ({hook_file} -> {os.readlink(hook_file)})",
-            }
-        )
-        return
-    if not hook_file.is_file():
-        issues.append(f"hook file missing ({hook_file})")
-    else:
-        try:
-            text = hook_file.read_text(encoding="utf-8")
-            json.loads(text)
-            if "f-guard-safety.py" not in text:
-                issues.append(f"f-guard-safety.py not referenced in {hook_file}")
-        except (OSError, ValueError) as exc:
-            checks.append(
-                {
-                    "id": check_id,
-                    "status": "FAIL",
-                    "detail": f"{runner_name} hook JSON invalid ({hook_file}): {exc}",
-                }
-            )
-            return
-
-    if rule_file.is_symlink() and not rule_file.exists():
-        checks.append(
-            {
-                "id": check_id,
-                "status": "FAIL",
-                "detail": f"{runner_name} global rule symlink is broken ({rule_file} -> {os.readlink(rule_file)})",
-            }
-        )
-        return
-    if not rule_file.exists():
-        issues.append(f"Pattern B global rule symlink not mounted ({rule_file})")
-
-    if issues:
-        checks.append({"id": check_id, "status": "WARN", "detail": f"{runner_name}: " + "; ".join(issues)})
-    else:
-        checks.append({"id": check_id, "status": "PASS", "detail": f"{runner_name} safety hook + global rule mounted"})
+def _load_hooks_doctor():
+    """Load the sibling `f-hooks` tool so both doctors share one implementation."""
+    sys.dont_write_bytecode = True  # keep the read-only invariant (no __pycache__)
+    path = Path(__file__).resolve().parent / "f-hooks"
+    loader = importlib.machinery.SourceFileLoader("f_hooks_doctor", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    if spec is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 def _check_sqlite_ro(checks: list[dict], check_id: str, label: str, db_path: Path, table: str) -> None:
@@ -276,39 +229,11 @@ def run_verification(prefix: Path, home_dir: Path, config_dir: Path, data_dir: P
         except (OSError, subprocess.SubprocessError) as exc:
             checks.append({"id": "safety_guard_smoke", "status": "FAIL", "detail": f"smoke execution failed: {exc}"})
 
-    # 6. Multi-runner mounts (graceful fallback when a runner isn't installed)
-    _check_runner_mount(
-        checks,
-        "runner_claude",
-        "Claude Code",
-        home_dir / ".claude",
-        home_dir / ".claude" / "settings.json",
-        home_dir / ".claude" / "CLAUDE.md",
-    )
-    _check_runner_mount(
-        checks,
-        "runner_agy",
-        "Antigravity / Gemini",
-        home_dir / ".gemini",
-        home_dir / ".gemini" / "config" / "hooks.json",
-        home_dir / ".gemini" / "GEMINI.md",
-    )
-    _check_runner_mount(
-        checks,
-        "runner_codex",
-        "Codex",
-        home_dir / ".codex",
-        home_dir / ".codex" / "hooks.json",
-        home_dir / ".codex" / "AGENTS.md",
-    )
-    _check_runner_mount(
-        checks,
-        "runner_grok",
-        "Grok CLI",
-        home_dir / ".grok",
-        home_dir / ".grok" / "hooks.json",
-        home_dir / ".grok" / "GROK.md",
-    )
+    # 6. Runner hooks, guardrail rules & declarative policies (shared with `f-hooks verify`)
+    try:
+        checks.extend(_load_hooks_doctor().collect_checks(home_dir, prefix))
+    except (ImportError, OSError, SyntaxError) as exc:
+        checks.append({"id": "runner_hooks", "status": "FAIL", "detail": f"hook doctor unavailable: {exc}"})
 
     # 7. Optional Orca bot roster check
     bots_dir = home_dir / ".orca" / "bots"

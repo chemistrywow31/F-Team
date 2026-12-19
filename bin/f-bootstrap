@@ -2,9 +2,11 @@
 # f-bootstrap — Idempotent turnkey workstation bootstrapper for F-Team + Orca.
 #
 # Creates standard factory directories, delegates CLI/skill/config setup to install.sh,
-# optionally links a Pattern B local rules pointer across installed runners (with
-# graceful fallback), initializes the Decision Brain baseline redlines, and optionally
-# runs 100% read-only `f-verify`.
+# links a Pattern B local rules pointer across installed runners (with graceful
+# fallback), merges the safety guard + lifecycle hooks + guardrail rules into every
+# installed runner (`f-hooks install`: idempotent, backup-first, never clobbering),
+# initializes the Decision Brain baseline redlines, and optionally runs the 100%
+# read-only `f-verify` doctor.
 set -euo pipefail
 
 usage() {
@@ -18,9 +20,14 @@ Options:
   --with-skills        Link portable skills into $HOME/.agents/skills/
   --with-claude        Also link skills/rules for Claude Code ($HOME/.claude/)
   --with-grok          Also link skills/rules for Grok CLI ($HOME/.grok/)
-  --with-codex         Also link rules for Codex ($HOME/.codex/)
+  --with-codex         Also link skills/rules for Codex ($HOME/.codex/)
   --with-agy           Also link rules for Antigravity / Gemini ($HOME/.gemini/)
+                       (--with-<runner> also force-wires that runner's hooks even when its
+                       config directory does not exist yet)
+  --init-pointer       Create ~/.config/f-team/LOCAL-FACTORY-POINTER.md from the template when
+                       absent and link it (same as --link-rules on that file)
   --link-rules FILE    Symlink external Pattern B local pointer file to installed runners
+  --no-hooks           Skip `f-hooks install` (hooks + guardrail rules are wired by default)
   --force              Allow replacing existing foreign symlinks (prints previous target)
   --init-decisions     Seed baseline security_redline policies via `f-decide init`
   -h, --help           Show this help message
@@ -37,6 +44,8 @@ WITH_GROK=0
 WITH_CODEX=0
 WITH_AGY=0
 LINK_RULES=""
+INIT_POINTER=0
+WITH_HOOKS=1
 INIT_DECISIONS=0
 
 while [ $# -gt 0 ]; do
@@ -50,12 +59,14 @@ while [ $# -gt 0 ]; do
     --with-skills) WITH_SKILLS=1; shift ;;
     --with-claude) WITH_CLAUDE=1; WITH_SKILLS=1; shift ;;
     --with-grok) WITH_GROK=1; WITH_SKILLS=1; shift ;;
-    --with-codex) WITH_CODEX=1; shift ;;
+    --with-codex) WITH_CODEX=1; WITH_SKILLS=1; shift ;;
     --with-agy) WITH_AGY=1; shift ;;
     --link-rules)
       [ $# -ge 2 ] || { echo "ERROR: --link-rules requires a file path" >&2; exit 2; }
       LINK_RULES="$2"; shift 2
       ;;
+    --init-pointer) INIT_POINTER=1; shift ;;
+    --no-hooks) WITH_HOOKS=0; shift ;;
     --force) FORCE=1; shift ;;
     --init-decisions) INIT_DECISIONS=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -142,8 +153,12 @@ INSTALLER="${FTEAM_ROOT}/install.sh"
 
 echo "=== F-Team Turnkey Workstation Bootstrap (mode: $([ "$DRY_RUN" = "1" ] && echo "dry-run" || echo "apply")) ==="
 
-echo "[1/4] Ensuring factory directory layout & hygiene roots"
+CONFIG_ROOT="${XDG_CONFIG_HOME:-${HOME}/.config}/f-team"
+DEFAULT_POINTER="${CONFIG_ROOT}/LOCAL-FACTORY-POINTER.md"
+
+echo "[1/5] Ensuring factory directory layout & hygiene roots"
 run_step mkdir -p \
+  "${HOME}/repos" \
   "${HOME}/workspaces" \
   "${PREFIX}/bin" \
   "${HOME}/.agents/skills" \
@@ -152,28 +167,70 @@ run_step mkdir -p \
   "${XDG_CONFIG_HOME:-${HOME}/.config}/f-team"
 
 echo ""
-echo "[2/4] Running idempotent F-Team installer"
+echo "[2/5] Running idempotent F-Team installer"
 INSTALL_ARGS=(--prefix "$PREFIX")
 [ "$DRY_RUN" = "1" ] && INSTALL_ARGS+=(--dry-run)
 [ "$FORCE" = "1" ] && INSTALL_ARGS+=(--force)
 [ "$WITH_SKILLS" = "1" ] && INSTALL_ARGS+=(--with-skills)
 [ "$WITH_CLAUDE" = "1" ] && INSTALL_ARGS+=(--with-claude)
 [ "$WITH_GROK" = "1" ] && INSTALL_ARGS+=(--with-grok)
+[ "$WITH_CODEX" = "1" ] && INSTALL_ARGS+=(--with-codex)
+[ "$WITH_HOOKS" = "1" ] && INSTALL_ARGS+=(--hooks-by-caller)
 bash "$INSTALLER" "${INSTALL_ARGS[@]}"
 
 echo ""
-echo "[3/4] Optional Pattern B global rules mount & Decision Brain init"
+echo "[3/5] Pattern B global rules mount"
+if [ "$INIT_POINTER" = "1" ] && [ -z "$LINK_RULES" ]; then
+  if [ -e "$DEFAULT_POINTER" ]; then
+    echo "  [keep] ${DEFAULT_POINTER} already exists (not overwritten)"
+  elif [ "$DRY_RUN" = "1" ]; then
+    echo "  [dry-run] cp ${FTEAM_ROOT}/templates/pattern-b/LOCAL-FACTORY-POINTER.md.example ${DEFAULT_POINTER}"
+  else
+    mkdir -p "$CONFIG_ROOT"
+    cp "${FTEAM_ROOT}/templates/pattern-b/LOCAL-FACTORY-POINTER.md.example" "$DEFAULT_POINTER"
+    echo "  [created] ${DEFAULT_POINTER} (machine-local; never commit it)"
+  fi
+  if [ -e "$DEFAULT_POINTER" ]; then
+    LINK_RULES="$DEFAULT_POINTER"
+  fi
+fi
+POINTER_ABS="$DEFAULT_POINTER"
 if [ -n "$LINK_RULES" ]; then
   if ! LINK_RULES_ABS="$(resolve_abs_file "$LINK_RULES")"; then
     echo "ERROR: --link-rules file not found: $LINK_RULES" >&2
     exit 2
   fi
+  POINTER_ABS="$LINK_RULES_ABS"
   link_rule_safe "$LINK_RULES_ABS" "${HOME}/.claude/CLAUDE.md" "Claude Code" "$WITH_CLAUDE"
   link_rule_safe "$LINK_RULES_ABS" "${HOME}/.codex/AGENTS.md" "Codex" "$WITH_CODEX"
-  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.gemini/GEMINI.md" "Antigravity / Gemini" "$WITH_AGY"
-  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.grok/GROK.md" "Grok CLI" "$WITH_GROK"
+  # Antigravity reads ~/.gemini/config/GEMINI.md; Gemini CLI reads ~/.gemini/GEMINI.md.
+  if [ -d "${HOME}/.gemini" ] || [ "$WITH_AGY" = "1" ]; then
+    link_rule_safe "$LINK_RULES_ABS" "${HOME}/.gemini/config/GEMINI.md" "Antigravity" 1
+  else
+    echo "  [skip] Antigravity not installed (${HOME}/.gemini absent; graceful fallback)"
+  fi
+  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.gemini/GEMINI.md" "Gemini CLI" "$WITH_AGY"
+  # Grok reads AGENTS.md / Agents.md / AGENT.md / Claude.md from ~/.grok/ (not GROK.md).
+  link_rule_safe "$LINK_RULES_ABS" "${HOME}/.grok/AGENTS.md" "Grok CLI" "$WITH_GROK"
+elif [ "$DRY_RUN" = "1" ] && [ "$INIT_POINTER" = "1" ]; then
+  echo "  [dry-run] would link ${DEFAULT_POINTER} into installed runners"
 else
-  echo "  [skip] Pass --link-rules ~/.config/f-team/LOCAL-FACTORY-POINTER.md to symlink Pattern B rules."
+  echo "  [skip] Pass --init-pointer (or --link-rules ~/.config/f-team/LOCAL-FACTORY-POINTER.md) to symlink Pattern B rules."
+fi
+
+echo ""
+echo "[4/5] Runner hooks, guardrail rules & Decision Brain init"
+if [ "$WITH_HOOKS" = "1" ]; then
+  HOOK_RUNNERS="auto"
+  [ "$WITH_CLAUDE" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},claude"
+  [ "$WITH_CODEX" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},codex"
+  [ "$WITH_AGY" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},agy"
+  [ "$WITH_GROK" = "1" ] && HOOK_RUNNERS="${HOOK_RUNNERS},grok"
+  HOOK_ARGS=(install --prefix "$PREFIX" --runners "$HOOK_RUNNERS" --pointer "$POINTER_ABS")
+  [ "$DRY_RUN" = "1" ] && HOOK_ARGS+=(--dry-run)
+  python3 "${FTEAM_ROOT}/bin/f-hooks" "${HOOK_ARGS[@]}"
+else
+  echo "  [skip] --no-hooks given; run 'f-hooks install' later to wire runner hooks."
 fi
 
 if [ "$INIT_DECISIONS" = "1" ]; then
@@ -185,7 +242,7 @@ if [ "$INIT_DECISIONS" = "1" ]; then
 fi
 
 echo ""
-echo "[4/4] Verification"
+echo "[5/5] Verification"
 if [ "$DO_VERIFY" = "1" ]; then
   if [ "$DRY_RUN" = "1" ]; then
     echo "  [dry-run] would run: f-verify --prefix ${PREFIX}"

@@ -30,7 +30,7 @@ dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (a
 
 | 角色（`templates/orca-bots/`） | 負責階段 | 核心職責 | 不可越界紅線 |
 |---|---|---|---|
-| **Chief Dispatcher (`Dispatcher`)** | `dispatch` | 接單防掉球（`f-task-sync add`）、跨專案路由、`f-notify` 異常匯流、Decision-Before-Ask | **絕不寫程式碼、絕不拆解工程子任務** |
+| **Chief Dispatcher (`Dispatcher`)** | `dispatch` | 接單防掉球（`f-task-sync add`；同主題未開工任務改用 `update` 原地更新）、跨專案路由、`f-notify` 異常匯流、Decision-Before-Ask | **絕不寫程式碼、絕不拆解工程子任務** |
 | **Project Commander (`<PROJECT>-Lead`)** | `spec -> dev -> test -> review -> done` | 自主 `grill-me`、凍結契約、垂直切片、實測、審查協調、Same-SHA Squash 合併與清理 | 必須遵守 `AGENTS.md` 與 C0–C3 閘門 |
 | **Chief Architect (`Architect`)** | Flow B / `review` (C3) | 0-to-1 產品探索、C3 高危終審、跨系統契約、範本與 Anti-Rot 治理、SRE 架構 | 審核必查同 SHA 實測證據 |
 | **UI Director (`UI-Director`)** | `review` (重大 UI) | 僅把關**新大頁／大改版**真實瀏覽器（0 console errors）與抗 AI 感工藝 | C0/C1 小修與後端 PR 跳過，不造瓶頸 |
@@ -43,7 +43,7 @@ dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (a
 
 為確保專案倉庫可自由開源或團隊協作，同時保留本機自動化路徑：
 - **Git 內（可攜層）**：每個 Repo 只放 ≤120 行 `AGENTS.md` + 單行 `@AGENTS.md` 的 `CLAUDE.md`（範本見 [`templates/pattern-b/`](../templates/pattern-b/)），**零個人路徑、零內部名稱、零機密**。
-- **Git 外（本機指標層）**：本機路徑、受保護母目錄與 Bot 路由表寫在 `~/.config/f-team/LOCAL-FACTORY-POINTER.md`，以軟連結掛進各已安裝執行器的全域規則檔（由 `f-bootstrap --link-rules` 管理）。
+- **Git 外（本機指標層）**：本機路徑、受保護母目錄與 Bot 路由表寫在 `~/.config/f-team/LOCAL-FACTORY-POINTER.md`，以軟連結掛進各已安裝執行器的全域規則檔（由 `f-bootstrap --init-pointer` / `--link-rules` 管理；各執行器的 Hook 與護欄區塊由 `f-hooks install` 管理，見 [`06-harness-hooks.md`](06-harness-hooks.md)）。
 
 ---
 

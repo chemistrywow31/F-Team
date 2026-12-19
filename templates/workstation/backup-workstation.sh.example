@@ -26,7 +26,7 @@ WHITELIST=(
   ".gemini/config/hooks.json"
   ".codex/hooks.json"
   ".codex/rules/f-team-safety.rules"
-  ".grok/hooks.json"
+  ".grok/hooks"
   ".grok/config.toml"
 )
 

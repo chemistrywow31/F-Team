@@ -13,6 +13,7 @@
 - **Codemap First & Reuse First**: Read `docs/CODEMAP.md` before scanning the repo; reuse or extend existing helpers before writing new ones (Rule of Three; zero speculative abstractions).
 - **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); single source of truth for schemas/enums; Boy Scout dead-code cleanup.
 - **Root Hygiene**: Work in isolated child worktrees (`$HOME/workspaces/<PROJECT>/`); put scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute protected parent roots.
+- **Backlog First, Update In Place**: Run `f-task-sync board <PROJECT>` before starting. When appending requirements to an unstarted/queued task (`waiting`/`ready`/`todo`) on the same topic, prefer `f-task-sync update <id> --append-note "..."` in place (paired: `tt-sync update`) rather than creating a duplicate task via `add`; chain dependent slices with `--after <id>`.
 - **Decision-Before-Ask**: Run `f-decide match --project <PROJECT> --topic "<question>"` before asking the human Owner. Cite `AUTO_DECIDE` in 1 line; escalate `MUST_ASK`/conflicts with 1 concise 4-line plain-language Decision Card (zero internal IDs/SHAs/jargon).
 
 ## 3. Complexity Index (C0–C3) & PR Review Gate
@@ -27,6 +28,7 @@ Classify every change before editing (any matching criterion upgrades tier):
 
 - **Verdict**: Strictly `SHIP | NEEDS_WORK | BLOCKED`. Block ONLY on `HIGH` defects, failed checks, or leak violations; report `MED`/`LOW` as `ADVISORY`.
 - **Reviewer Policy**: Never downgrade reviewer model below builder tier. Routine GitHub PRs prefer Claude Code `/ship`; **no-push / local-only / confidential repos MUST use local read-only `/code-review` or isolated read-only session (NEVER remote push/PR)**; on quota limits, fall back to another high-tier runner (Codex / Antigravity / Grok) in an isolated read-only session.
+- **Model Selection**: Match model tier and effort to complexity × task type; on quota limits switch runner at the same tier, lower effort only for C0/C1 implementation, otherwise park the task as `waiting`. Never downgrade silently.
 - **Honest Verification**: Never claim a check passed without running it in this session; mark skipped checks explicitly as `NOT_RUN`.
 
 ## 4. Same-SHA Direct Squash Merge & Closure Loop

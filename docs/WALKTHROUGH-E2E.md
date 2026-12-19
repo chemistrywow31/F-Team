@@ -28,7 +28,14 @@ orca orchestration send --to bot:acme-lead --type handoff \
   --body "Task acme-shop-0501-a1b2c3 logged at dispatch; please own spec -> done and route C3 final gate to bot:architect + deploy to bot:sre."
 ```
 
-> **配對 `tracking-task` (`tt`) 時**：將建檔改為 `tt-sync add acme-shop "Implement verified refund webhook with idempotency" --stage dispatch --complexity C3`，8-bit 實況看板（`http://127.0.0.1:8764`）會立刻在 Dispatch 工位亮起任務卡片。
+> **業主隔天補一句「退款也要寄通知信」怎麼辦？** 這張任務還沒開工（`waiting` / `ready` / `todo`）且屬同一主題，所以**原地更新、不重複開單**：
+> ```bash
+> f-task-sync update acme-shop-0501-a1b2c3 --append-note "Owner: also send a notification email after a successful refund"
+> # 省略 state = 保留目前狀態，不產生狀態轉換；用 f-task-sync show acme-shop-0501-a1b2c3 檢視累積備註
+> ```
+> 只有真正獨立的交付物才另外 `add`，並用 `--after acme-shop-0501-a1b2c3` 掛在這張之後自動接力。
+
+> **配對 `tracking-task` (`tt`) 時**：將建檔改為 `tt-sync add acme-shop "Implement verified refund webhook with idempotency" --stage dispatch --complexity C3`，8-bit 實況看板（`http://127.0.0.1:8764`）會立刻在 Dispatch 工位亮起任務卡片；追加需求同樣優先用 `tt-sync update` 原地更新，而不是再 `tt-sync add` 一張。
 
 ---
 

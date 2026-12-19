@@ -52,14 +52,9 @@ cd "$HOME/workspaces/tracking-task"
 ### Step 2：安裝 `F-Team`（安全護欄、L2 閘門、Skills 與 Pattern B 規則）
 ```bash
 cd "$HOME/workspaces/F-Team"
-mkdir -p "$HOME/.config/f-team"
-cp -n templates/pattern-b/LOCAL-FACTORY-POINTER.md.example \
-      "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-
-# 冪等安裝 f-* CLI 與其餘 Skills（install.sh 會自動保留 Step 1 由 tt 建立的 pipeline-builder 軟連結，
-# 且日後任意順序重跑任一安裝器皆不會互相覆蓋）
-./bin/f-bootstrap --with-skills --init-decisions \
-  --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
+# 冪等安裝 f-* CLI、其餘 Skills、Pattern B 指標檔與各執行器 Hook（install.sh 會自動保留 Step 1 由 tt 建立的
+# pipeline-builder 軟連結，且日後任意順序重跑任一安裝器皆不會互相覆蓋）
+./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
 ```
 > 確認 `~/.local/bin` 在 `PATH` 中，執行 `which f-guard-safety.py f-check tt-sync tt-sense tt-sre tt-serve` 皆應有輸出。
 
@@ -77,16 +72,20 @@ tt-sync board
 FTEAM_TASK_DB="$HOME/.local/state/tt/tasks.sqlite3"
 ```
 
-### Step 4：多執行器 Hook 與選配 9 工具 MCP 合併（含 1–2 執行器優雅降級）
+### Step 4：多執行器 Hook（已自動接線）與選配 9 工具 MCP（含 1–2 執行器優雅降級）
 
-把 `F-Team` 的 **PreToolUse 安全閘門**（`f-guard-safety.py`）與 `tt` 的 **實況心跳 Hook**（`tt-hook-ping.sh`）並存掛進你**實際有安裝**的執行器設定（未安裝者直接跳過，`f-verify` 會標示 `SKIP` 而維持 `0 FAIL`）：
+Step 2 的 `f-bootstrap` 已把 `F-Team` 的 **PreToolUse 安全閘門**（`f-guard-safety.py`）與**生命週期 Hook**（`f-hook-lifecycle`）合併進你**實際有安裝**的執行器。生命週期 Hook 偵測到 `tt-hook-ping.sh` 在 `PATH`（或同一個 `bin/`）時，會自動把 `session_start` / `tool_use` / `stop` 心跳轉送給 `tt`，**不需要再另外合併 `tt` 的心跳 Hook**；若 `tt` 自己的心跳 Hook 也已接線（手動合併其範例，或升級版 `tt` 的 `tt onboard install`），請在那之後重跑一次 `f-hooks install`：它會偵測到並自動關閉轉送；在你重跑之前，`f-hooks verify` 會以 `WARN`（heartbeat is sent twice）提醒，不會默默重複回報。
 
-| 執行器 | Safety Hook (`F-Team`) | Heartbeat Hook (`tt`) | 選配 9 工具 MCP (`tt-mcp` / `tt-hub-mcp`) |
+```bash
+f-hooks install && f-hooks verify     # 任何時候都可重跑；未安裝的執行器標示 SKIP 而維持 0 FAIL
+```
+
+| 執行器 | Hook 設定（`F-Team` 自動合併） | 心跳 | 選配 9 工具 MCP（`tt mcp`） |
 |---|---|---|---|
-| **Claude Code** | `~/.claude/settings.json` (`PreToolUse`: `f-guard-safety.py --runtime claude`) | 同檔 `PostToolUse` / `Stop` 呼叫 `tt-hook-ping.sh` | 參考 `tracking-task/examples/hub-mcp-client-configs.json` 合併至 `~/.claude.json` |
-| **Codex** | `~/.codex/hooks.json` (`f-guard-safety.py --runtime codex`) + `rules/f-team-safety.rules` | 同檔心跳呼叫 `tt-hook-ping.sh` | 合併至 `~/.codex/config.toml` |
-| **Antigravity / Gemini** | `~/.gemini/config/hooks.json` (`f-guard-safety.py --runtime agy`) | 同檔心跳呼叫 `tt-hook-ping.sh` | 合併至 `~/.gemini/config/mcp.json` |
-| **Grok CLI** | `~/.grok/hooks.json` (`f-guard-safety.py --runtime grok`) + `~/.grok/config.toml` | 同檔心跳呼叫 `tt-hook-ping.sh` | 合併至 `~/.grok/config.toml` |
+| **Claude Code** | `~/.claude/settings.json` | 由生命週期 Hook 轉送 `tt-hook-ping.sh` | `claude mcp add tt-hub -- tt mcp`（或 `~/.claude.json`） |
+| **Codex** | `~/.codex/hooks.json` + `~/.codex/rules/f-team-safety.rules` | 同上 | `codex mcp add tt-hub -- tt mcp`（或 `~/.codex/config.toml`） |
+| **Antigravity / Gemini** | `~/.gemini/config/hooks.json` | 同上（`PreInvocation` / `PostToolUse` / `Stop`） | 依 `tracking-task/examples/hub-mcp-client-configs.json` 的 `antigravity` 或 `gemini-cli` 區塊合併 |
+| **Grok CLI** | `~/.grok/hooks/f-team-safety-guard.json`、`~/.grok/hooks/f-team-lifecycle.json` + `~/.grok/config.toml` | 同上 | 依同一份檔案的 `grok` 區塊合併至 `~/.grok/config.toml` |
 
 若使用 Orca Bots，用真實語法掛載本地 stdio MCP：
 ```bash
@@ -109,7 +108,7 @@ tt-serve --port 8764
 # 1. 新增任務（看板出現 dispatch / ready 卡片）
 TASK_ID="$(tt-sync add acme-shop "Verify live paired board" --stage dispatch --complexity C1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
-# 2. 切換至 dev（state 為必填位置參數；dev 自動設定 state=running 與 stage=dev）
+# 2. 切換至 dev（dev 自動設定 state=running 與 stage=dev）
 tt-sync update "$TASK_ID" dev --runner claude --next "Running live smoke"
 
 # 3. 結案並乾跑一次 0-Token 背景感知（done 自動設定 state=closed 與 stage=done）
@@ -134,15 +133,41 @@ f-verify --json   # 確認 summary.fail == 0
 | `f-guard-safety.py` | `F-Team` | 跨 4 執行器 PreToolUse 安全與母目錄衛生紅線 | 永遠由 `F-Team` 擔任 L1 安全閘門 |
 | `f-pre-commit` / `f-check` / `f-codemap` / `f-new-project` | `F-Team` | 3 段 0-Token L2 自動品質閘門、架構地圖與 Flow B 開案 | 永遠由 `F-Team` 負責專案程式碼品質 |
 | `f-verify-merge` / `f-gc` | `F-Team` | 離線第一父系合併驗真與 Squash-Safe Worktree 清理 | 兩倉皆提供相容能力（`tt-verify-merge` / `tt-gc`）；擇一或沿用 `f-*` 皆可 |
-| `f-task-sync` | `F-Team` | 獨立零依賴 7 階段 SQLite 任務表 | 獨立用 `f-task-sync`；配對時優先用 `tt-sync`（或共用 `FTEAM_TASK_DB`） |
+| `f-task-sync` | `F-Team` | 獨立零依賴 7 階段 SQLite 任務表（`--after` 串接自動接力、`update` 原地更新、`show`） | 獨立用 `f-task-sync`；配對時優先用 `tt-sync`（或共用 `FTEAM_TASK_DB`；共用時依賴串接請統一用 `tt-sync add --after`） |
+| `f-hooks` / `f-hook-lifecycle` | `F-Team` | 四執行器 Hook 冪等合併、唯讀體檢與生命週期 Hook | 永遠由 `F-Team` 負責；生命週期 Hook 自動轉送 `tt-hook-ping` 心跳 |
 | `f-decide` | `F-Team` | 獨立零依賴 0-Token Decision Brain | 獨立用 `f-decide`；配對時可升級為 `tt-mem`（含 MCP 介面） |
 | `f-notify` | `F-Team` | 30 分鐘冷卻去重告警收件匣與可插拔投遞 | 可將 `FTEAM_NOTIFY_CMD` 指向 `bot:dispatcher` 或 `tt-mail send` |
-| `tt-sync` | `tracking-task` | 7 階段實況任務表 + 自訂流水線熱更新（`tt-sync pipelines`） | 配對時作為實況看板與流水線狀態主控 CLI |
+| `tt-sync` | `tracking-task` | 7 階段實況任務表（`add` / `update` / `board` / `reconcile` / `archive-stale` / `sense` / `pipelines`）、`--after` 依賴串接、`update` 原地更新 | 配對時作為實況看板與流水線狀態主控 CLI |
 | `tt-sense` | `tracking-task` | 0-Token 背景感知（工作樹狀態、依賴檢查、停滯偵測） | 配對時由背景排程定期執行 |
 | `tt-hook-ping` / `tt-hook-ping.sh` | `tracking-task` | 多執行器工具呼叫與回合心跳回報 | 與 `f-guard-safety.py` 並掛進各 Runner Hook |
 | `tt-sre` | `tracking-task` | 跨機 SRE 任務派發與 `start`/`update`/`block`/`done` 回寫 | 配對時取代手動呼叫 `sre-mailbox-enqueue.py.example` |
 | `tt-mem` / `tt-mail` | `tracking-task` | 共享 Decision Brain 與 Durable Mailbox CLI | 配對時供跨 Bot 決策查詢與跨機郵件交換 |
-| `tt-mcp` / `tt-hub-mcp` | `tracking-task` | 9 工具本地 / 跨機共享 MCP Server | 掛進各 Runner 與 Orca Bot（見 Step 4） |
+| `tt-mcp` / `tt-hub-mcp` | `tracking-task` | 9 工具本地 / 跨機共享 MCP Server（`mem_match`、`mem_search`、`mem_put`、`mem_list`、`mail_send`、`mail_inbox`、`mail_claim`、`mail_ack`、`sense_status`） | 掛進各 Runner 與 Orca Bot（見 Step 4） |
+| `tt` / `tt-track` | `tracking-task` | 統一入口（`tt <subcommand>`）與核心任務登錄器（模型計畫 `model`、額度 `quota`、`next` 等） | 配對時用於模型選擇與額度降級紀錄 |
 | `tt-hubd` / `tt-hub-sync` / `tt-hub-webhook-pusher` | `tracking-task` | 自架多機同步 Hub 與事件驅動 Webhook 推送器 | 配對時取代自訂 `sre-webhook-pusher.py.example` |
 | `tt-serve` | `tracking-task` | 8-bit 實況辦公室／RPG Web 看板伺服器（`127.0.0.1:8764`） | 配對時作為即時可視化總控台 |
 | `tt-verify-merge` / `tt-gc` | `tracking-task` | `tt` 內建合併驗真與安全清理指令 | 與 `f-verify-merge` / `f-gc` 職責等價，可與 `tt-sync` 一體化使用 |
+
+---
+
+## 4. 同主題追加需求：原地更新，不重複開單（Update In Place）
+
+> **規則**：對**尚未開始**（`waiting` / `ready` / `todo`）的任務追加同主題需求時，優先用 `tt-sync update` 原地更新，**不要**再用 `tt-sync add` 開一張重複的任務。
+
+升級後的 `tt-sync update` 提供三項能力：
+
+| 能力 | 用法 | 效果 |
+|---|---|---|
+| 省略 state | `tt-sync update <id> --append-note "<追加需求>"` | 保留目前狀態，不產生多餘的狀態轉換或喚醒 |
+| `--append-note` | 同上 | 需求附加在既有備註之後，不覆蓋 |
+| `--title` | `tt-sync update <id> --title "<新標題>"` | 原地改標題 |
+
+```bash
+# 確認已安裝的 tt 版本是否支援原地更新
+tt-sync update --help | grep -q -- '--append-note' && echo "in-place update supported"
+
+# 舊版 tt 的等效做法：明確帶入目前狀態並關閉喚醒
+tt-sync update <id> <current_state> --note "<追加需求>" --no-wake
+```
+
+獨立使用 `F-Team` 時，`f-task-sync update <id> --append-note ... [--title ...]` 行為相同，並可用 `f-task-sync show <id>` 檢視累積的備註。完整操作流程見 [`docs/LLM-OPERATIONS.md`](LLM-OPERATIONS.md)。

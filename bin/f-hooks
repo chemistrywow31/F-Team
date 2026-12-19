@@ -1,0 +1,965 @@
+#!/usr/bin/env python3
+"""f-hooks — Idempotent, non-destructive harness hook installer & doctor (F-Team).
+
+Wires every hook-like config the factory loop depends on into the runners installed
+on this machine, and verifies the result:
+
+  install    Merge the safety guard + lifecycle hooks into each runner's hook config,
+             upsert the managed guardrail block into each runner's global rules file,
+             and install the declarative Codex / Grok rule files.
+  verify     Read-only doctor: every config is present, valid, points at an executable,
+             and the installed command really runs (PASS / WARN / SKIP / FAIL).
+  status     Show when each runner last fired a lifecycle hook (proof hooks are active).
+  uninstall  Remove only the entries and blocks this tool installed.
+
+Merge guarantees: existing keys, hooks and rule text are preserved; entries are only
+appended (never reordered); a timestamped backup is written before any change; invalid
+or unexpected user files are reported and left untouched; a second run changes nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+RUNNERS = ("claude", "codex", "agy", "grok")
+RUNNER_LABELS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity / Gemini", "grok": "Grok CLI"}
+RUNNER_DIRS = {"claude": ".claude", "codex": ".codex", "agy": ".gemini", "grok": ".grok"}
+RULE_FILES = {
+    "claude": (".claude/CLAUDE.md",),
+    "codex": (".codex/AGENTS.md",),
+    "agy": (".gemini/config/GEMINI.md", ".gemini/GEMINI.md"),
+    "grok": (".grok/AGENTS.md",),
+}
+# Runners that ask the user to trust newly added hooks the first time they start.
+TRUST_NOTE = {
+    "codex": "Codex asks to trust new hooks on first launch",
+    "grok": "Grok runs global hooks after folder trust (/hooks-trust)",
+}
+
+GUARD_SIG = "f-guard-safety.py"
+LIFE_SIG = "f-hook-lifecycle"
+TT_PING_SIG = "tt-hook-ping"
+NO_FORWARD_FLAG = "--no-heartbeat-forward"
+HEARTBEAT_KINDS = ("session-start", "post-tool", "stop")  # lifecycle events that forward a tracker heartbeat
+BLOCK_BEGIN = "<!-- F-TEAM:GUARDRAILS:BEGIN"
+BLOCK_END = "<!-- F-TEAM:GUARDRAILS:END -->"
+CODEX_RULES_HEADER = "# F-Team Open-Source Codex ExecPolicy Safety Rules"
+GROK_BLOCK_BEGIN = "# F-TEAM:PERMISSIONS:BEGIN (managed by `f-hooks install`)"
+GROK_BLOCK_END = "# F-TEAM:PERMISSIONS:END"
+GUARDRAIL_REMINDER_MARK = "F-Team factory guardrails"
+
+STATUS_RANK = {"PASS": 0, "SKIP": 0, "WARN": 1, "FAIL": 2}
+
+
+# --------------------------------------------------------------------------- paths
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def config_home(home: Path) -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+
+
+def state_home(home: Path) -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state"))
+
+
+def default_pointer(home: Path) -> Path:
+    return config_home(home) / "f-team" / "LOCAL-FACTORY-POINTER.md"
+
+
+def detect_runners(home: Path, selection: str) -> list[str]:
+    """`auto` = runners whose config dir exists; `all` or a CSV forces the listed runners."""
+    parts = [p.strip().lower() for p in (selection or "auto").split(",") if p.strip()] or ["auto"]
+    if "all" in parts:
+        return list(RUNNERS)
+    unknown = [p for p in parts if p not in RUNNERS and p != "auto"]
+    if unknown:
+        raise ValueError(f"unknown runner(s) {', '.join(unknown)} (use auto, all, or a CSV of {', '.join(RUNNERS)})")
+    detected = [r for r in RUNNERS if (home / RUNNER_DIRS[r]).is_dir()] if "auto" in parts else []
+    return [r for r in RUNNERS if r in parts or r in detected]
+
+
+# --------------------------------------------------------------------------- hook plan
+
+
+def hook_specs(runner: str, bin_dir: Path, forward_heartbeat: bool = True) -> list[dict]:
+    """Desired hook entries for one runner (pure data; command paths are absolute)."""
+    guard = f"{shlex.quote(str(bin_dir / GUARD_SIG))} --runtime {runner}"
+
+    def life(event: str) -> str:
+        cmd = f"{shlex.quote(str(bin_dir / LIFE_SIG))} --runtime {runner} --event {event}"
+        return cmd if forward_heartbeat else f"{cmd} {NO_FORWARD_FLAG}"
+
+    if runner == "claude":
+        target, guard_matcher, any_matcher = ".claude/settings.json", "Bash|Read|Write|Edit|MultiEdit|NotebookEdit", "*"
+    elif runner == "codex":
+        target, guard_matcher, any_matcher = ".codex/hooks.json", None, None
+    elif runner == "grok":
+        target, guard_matcher, any_matcher = ".grok/hooks/f-team-lifecycle.json", ".*", ".*"
+    elif runner == "agy":
+        target = ".gemini/config/hooks.json"
+        return [
+            {"file": target, "group": "f-team-safety-guard", "event": "PreToolUse", "shape": "grouped",
+             "matcher": "run_command|read_file|write_file|edit_file", "command": guard, "timeout": 10, "kind": "guard"},
+            {"file": target, "group": "f-team-lifecycle", "event": "PreInvocation", "shape": "flat",
+             "matcher": None, "command": life("session-start"), "timeout": 10, "kind": "session-start"},
+            {"file": target, "group": "f-team-lifecycle", "event": "PostToolUse", "shape": "grouped",
+             "matcher": "*", "command": life("post-tool"), "timeout": 10, "kind": "post-tool"},
+            {"file": target, "group": "f-team-lifecycle", "event": "Stop", "shape": "flat",
+             "matcher": None, "command": life("stop"), "timeout": 10, "kind": "stop"},
+        ]
+    else:
+        raise ValueError(f"unknown runner: {runner}")
+
+    guard_file = ".grok/hooks/f-team-safety-guard.json" if runner == "grok" else target
+    base = {"group": None, "shape": "grouped", "timeout": 10}
+    return [
+        {**base, "file": guard_file, "event": "PreToolUse", "matcher": guard_matcher, "command": guard, "kind": "guard"},
+        {**base, "file": target, "event": "SessionStart", "matcher": None, "command": life("session-start"), "kind": "session-start"},
+        {**base, "file": target, "event": "UserPromptSubmit", "matcher": None, "command": life("user-prompt"), "kind": "user-prompt"},
+        {**base, "file": target, "event": "PostToolUse", "matcher": any_matcher, "command": life("post-tool"), "kind": "post-tool"},
+        {**base, "file": target, "event": "Stop", "matcher": None, "command": life("stop"), "kind": "stop"},
+    ]
+
+
+def spec_matches(command: str, kind: str) -> bool:
+    """Identify an F-Team entry by command signature (no marker keys are written into user JSON)."""
+    if kind == "guard":
+        return GUARD_SIG in command
+    return LIFE_SIG in command and f"--event {kind}" in command
+
+
+def iter_hook_dicts(entries: object):
+    """Yield every hook dict carrying a `command` inside one event list (grouped or flat shape)."""
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("command"), str):
+            yield entry
+        inner = entry.get("hooks")
+        if isinstance(inner, list):
+            for hook in inner:
+                if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                    yield hook
+
+
+def event_containers(data: dict, runner: str) -> list[dict]:
+    """All `{event: [entries]}` dicts in a parsed hook config (top-level `hooks` or named groups)."""
+    if runner == "agy":
+        return [v for k, v in data.items() if isinstance(v, dict) and not k.startswith("_")]
+    hooks = data.get("hooks")
+    return [hooks] if isinstance(hooks, dict) else []
+
+
+def find_hook(data: dict, runner: str, spec: dict) -> dict | None:
+    for container in event_containers(data, runner):
+        for hook in iter_hook_dicts(container.get(spec["event"])):
+            if spec_matches(hook["command"], spec["kind"]):
+                return hook
+    return None
+
+
+def expand_token(token: str, home: Path) -> str:
+    out = token.replace("${HOME}", str(home)).replace("$HOME", str(home))
+    if out == "~":
+        return str(home)
+    if out.startswith("~/"):
+        return str(home / out[2:])
+    return out
+
+
+def command_target(command: str, sig: str, home: Path) -> Path | None:
+    """The executable path inside a hook command that carries our signature."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    for tok in tokens:
+        if sig in tok:
+            return Path(expand_token(tok, home))
+    return None
+
+
+def has_separate_heartbeat(data: dict, runner: str) -> bool:
+    for container in event_containers(data, runner):
+        for entries in container.values():
+            for hook in iter_hook_dicts(entries):
+                if TT_PING_SIG in hook["command"] and LIFE_SIG not in hook["command"]:
+                    return True
+    return False
+
+
+def double_heartbeat(parsed: dict[str, dict], found: dict[str, dict], runner: str) -> bool:
+    """True when a separate tracker heartbeat hook exists and our lifecycle hooks still forward too."""
+    if not any(has_separate_heartbeat(data, runner) for data in parsed.values()):
+        return False
+    return any(
+        NO_FORWARD_FLAG not in hook["command"]
+        for kind, hook in found.items()
+        if kind in HEARTBEAT_KINDS
+    )
+
+
+# --------------------------------------------------------------------------- file I/O
+
+
+def load_json_file(path: Path) -> tuple[dict | None, str]:
+    """Return (data, problem). Missing file -> ({}, ''). Invalid/unexpected -> (None, reason)."""
+    if path.is_symlink() and not path.exists():
+        return None, f"broken symlink ({path} -> {os.readlink(path)})"
+    if not path.exists():
+        return {}, ""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, f"unreadable ({exc})"
+    if not text.strip():
+        return {}, ""
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return None, f"invalid JSON ({exc})"
+    if not isinstance(data, dict):
+        return None, "top-level JSON value is not an object"
+    return data, ""
+
+
+def atomic_write(path: Path, text: str, actions: list[str], dry_run: bool, label: str) -> None:
+    """Write through symlinks, keep the file mode, and back up the previous content first."""
+    real = Path(os.path.realpath(path))
+    existed = real.exists()
+    if dry_run:
+        actions.append(f"[dry-run] would {'update' if existed else 'create'} {path} ({label})")
+        return
+    real.parent.mkdir(parents=True, exist_ok=True)
+    mode = 0o600
+    if existed:
+        mode = real.stat().st_mode & 0o777
+        backup = real.with_name(f"{real.name}.f-team.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(real, backup)
+        actions.append(f"[backup] {backup}")
+    fd, tmp = tempfile.mkstemp(prefix=f".{real.name}.", dir=str(real.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
+    except OSError:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    actions.append(f"[{'updated' if existed else 'created'}] {path} ({label})")
+
+
+def dump_json(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+# --------------------------------------------------------------------------- install: hooks
+
+
+def merge_specs(data: dict, runner: str, specs: list[dict], home: Path) -> tuple[list[str], str]:
+    """Append missing entries in place. Returns (changes, problem)."""
+    changes: list[str] = []
+    for spec in specs:
+        existing = find_hook(data, runner, spec)
+        if existing is not None:
+            sig = GUARD_SIG if spec["kind"] == "guard" else LIFE_SIG
+            target = command_target(existing["command"], sig, home)
+            stale = target is None or not target.exists()
+            # Lifecycle commands are fully ours: converge them. A guard command is only
+            # repaired when its target is gone (users may wrap it, e.g. `python3 -I ...`).
+            if existing["command"] != spec["command"] and (spec["kind"] != "guard" or stale):
+                existing["command"] = spec["command"]
+                changes.append(f"refresh {spec['event']} ({spec['kind']})")
+            continue
+
+        if runner == "agy":
+            container = data.setdefault(spec["group"], {})
+        else:
+            container = data.setdefault("hooks", {})
+        if not isinstance(container, dict):
+            return changes, f"'{spec['group'] or 'hooks'}' is not an object"
+        entries = container.setdefault(spec["event"], [])
+        if not isinstance(entries, list):
+            return changes, f"'{spec['event']}' is not a list"
+        hook = {"type": "command", "command": spec["command"], "timeout": spec["timeout"]}
+        if spec["shape"] == "flat":
+            entries.append(hook)
+        else:
+            entry: dict = {}
+            if spec["matcher"] is not None:
+                entry["matcher"] = spec["matcher"]
+            entry["hooks"] = [hook]
+            entries.append(entry)
+        changes.append(f"add {spec['event']} ({spec['kind']})")
+    return changes, ""
+
+
+def grok_existing_guard(home: Path) -> bool:
+    """True when another drop-in under ~/.grok/hooks/ already wires the safety guard."""
+    hooks_dir = home / ".grok" / "hooks"
+    if not hooks_dir.is_dir():
+        return False
+    for p in sorted(hooks_dir.glob("*.json")):
+        if p.name == "f-team-safety-guard.json":
+            continue
+        data, problem = load_json_file(p)
+        if problem or not data:
+            continue
+        if find_hook(data, "grok", {"event": "PreToolUse", "kind": "guard"}) is not None:
+            return True
+    return False
+
+
+def grok_dropins(home: Path) -> list[str]:
+    """Home-relative paths of every hook file Grok loads from its drop-in directory."""
+    return sorted(str(p.relative_to(home)) for p in (home / ".grok" / "hooks").glob("*.json"))
+
+
+def install_runner_hooks(runner: str, home: Path, bin_dir: Path, dry_run: bool, actions: list[str]) -> list[str]:
+    problems: list[str] = []
+    probe_specs = hook_specs(runner, bin_dir)
+    files = list(dict.fromkeys(s["file"] for s in probe_specs))
+    loaded: dict[str, dict] = {}
+    for rel in files:
+        data, problem = load_json_file(home / rel)
+        if data is None:
+            problems.append(f"{home / rel}: {problem}; left untouched (fix or move the file, then re-run)")
+        else:
+            loaded[rel] = data
+    if problems:
+        return problems
+
+    # Same view of the config as the doctor: for Grok that is every drop-in, whatever its file name.
+    seen = dict(loaded)
+    if runner == "grok":
+        for rel in grok_dropins(home):
+            if rel not in seen:
+                data, _problem = load_json_file(home / rel)
+                if data:  # an unreadable foreign drop-in is the doctor's business, not a reason to stop here
+                    seen[rel] = data
+    forward = not any(has_separate_heartbeat(d, runner) for d in seen.values())
+    specs = hook_specs(runner, bin_dir, forward_heartbeat=forward)
+    if runner == "grok" and grok_existing_guard(home):
+        specs = [s for s in specs if s["kind"] != "guard"]
+        actions.append("[ok] Grok CLI: safety guard already wired by another ~/.grok/hooks drop-in")
+
+    for rel in files:
+        file_specs = [s for s in specs if s["file"] == rel]
+        if not file_specs:
+            continue
+        data = loaded[rel]
+        before = dump_json(data)
+        changes, problem = merge_specs(data, runner, file_specs, home)
+        if problem:
+            problems.append(f"{home / rel}: unexpected shape ({problem}); left untouched")
+            continue
+        after = dump_json(data)
+        if after == before and (home / rel).exists():
+            actions.append(f"[ok] {home / rel} already wired")
+            continue
+        atomic_write(home / rel, after, actions, dry_run, ", ".join(changes) or "hooks")
+    return problems
+
+
+# --------------------------------------------------------------------------- install: rules
+
+
+def guardrail_block() -> str:
+    src = repo_root() / "templates" / "pattern-b" / "RUNNER-GUARDRAILS.md"
+    return src.read_text(encoding="utf-8").strip() + "\n"
+
+
+def upsert_block(text: str, block: str) -> str:
+    start = text.find(BLOCK_BEGIN)
+    end = text.find(BLOCK_END)
+    if start != -1 and end != -1 and end > start:
+        tail = text[end + len(BLOCK_END):]
+        return text[:start] + block.rstrip("\n") + tail
+    sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
+    return text + sep + block
+
+
+def remove_block(text: str) -> str:
+    start = text.find(BLOCK_BEGIN)
+    end = text.find(BLOCK_END)
+    if start == -1 or end == -1 or end < start:
+        return text
+    return (text[:start].rstrip("\n") + "\n" + text[end + len(BLOCK_END):].lstrip("\n")).lstrip("\n")
+
+
+def install_guardrails(runner: str, home: Path, pointer: Path, dry_run: bool, actions: list[str]) -> list[str]:
+    problems: list[str] = []
+    block = guardrail_block()
+    for rel in RULE_FILES[runner]:
+        path = home / rel
+        label = f"{RUNNER_LABELS[runner]} guardrails"
+        if path.is_symlink():
+            if not path.exists():
+                problems.append(f"{path}: broken symlink -> {os.readlink(path)}; fix or remove it, then re-run")
+                continue
+            real = Path(os.path.realpath(path))
+            if real != Path(os.path.realpath(pointer)):
+                text = real.read_text(encoding="utf-8", errors="replace")
+                if BLOCK_BEGIN in text:
+                    actions.append(f"[ok] {path} already carries the guardrail block")
+                else:
+                    actions.append(
+                        f"[manual] {path} symlinks to a file F-Team does not manage ({real}); "
+                        f"paste templates/pattern-b/RUNNER-GUARDRAILS.md into it"
+                    )
+                continue
+            target = real
+        elif path.exists() and not path.is_file():
+            problems.append(f"{path}: not a regular file; left untouched")
+            continue
+        else:
+            target = path
+        text = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
+        new_text = upsert_block(text, block)
+        if new_text == text:
+            actions.append(f"[ok] {path} already carries the guardrail block")
+            continue
+        atomic_write(target, new_text, actions, dry_run, label)
+    return problems
+
+
+def install_codex_rules(home: Path, dry_run: bool, actions: list[str]) -> None:
+    src = repo_root() / "hooks" / "codex-safety.example.rules"
+    dst = home / ".codex" / "rules" / "f-team-safety.rules"
+    want = src.read_text(encoding="utf-8")
+    if dst.exists():
+        have = dst.read_text(encoding="utf-8", errors="replace")
+        if have == want:
+            actions.append(f"[ok] {dst} up to date")
+        elif have.startswith(CODEX_RULES_HEADER):
+            atomic_write(dst, want, actions, dry_run, "Codex execpolicy rules refresh")
+        else:
+            actions.append(f"[manual] {dst} exists and is not F-Team managed; merge {src} yourself")
+        return
+    atomic_write(dst, want, actions, dry_run, "Codex execpolicy rules")
+
+
+def grok_permission_block() -> str:
+    src = repo_root() / "hooks" / "grok-config.example.toml"
+    body = src.read_text(encoding="utf-8")
+    idx = body.find("[permission]")
+    return f"{GROK_BLOCK_BEGIN}\n{body[idx:].rstrip()}\n{GROK_BLOCK_END}\n"
+
+
+def toml_parses(text: str) -> bool:
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        return True
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+    return True
+
+
+def install_grok_permissions(home: Path, dry_run: bool, actions: list[str]) -> None:
+    """Append the declarative permission table only when the user has none (TOML is never rewritten)."""
+    dst = home / ".grok" / "config.toml"
+    text = dst.read_text(encoding="utf-8", errors="replace") if dst.exists() else ""
+    if GROK_BLOCK_BEGIN in text:
+        actions.append(f"[ok] {dst} already carries the F-Team permission rules")
+        return
+    if re.search(r"^\s*\[permission\]", text, re.MULTILINE):
+        actions.append(
+            f"[manual] {dst} already has a [permission] table; merge hooks/grok-config.example.toml yourself "
+            f"(the PreToolUse safety guard still enforces the same red lines)"
+        )
+        return
+    sep = "" if not text else ("\n" if text.endswith("\n") else "\n\n")
+    new_text = text + sep + grok_permission_block()
+    if not toml_parses(new_text):
+        actions.append(f"[manual] {dst} would not parse after the append; merge hooks/grok-config.example.toml yourself")
+        return
+    atomic_write(dst, new_text, actions, dry_run, "Grok permission rules")
+
+
+def git_hooks_dir(repo: Path) -> Path | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--git-path", "hooks"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    out = Path(proc.stdout.strip())
+    return out if out.is_absolute() else (repo / out)
+
+
+def install_git_pre_commit(repo: Path, bin_dir: Path, dry_run: bool, actions: list[str]) -> list[str]:
+    hooks_dir = git_hooks_dir(repo)
+    if hooks_dir is None:
+        return [f"{repo}: not a git repository"]
+    dst = hooks_dir / "pre-commit"
+    src = bin_dir / "f-pre-commit"
+    if dst.is_symlink() and "f-pre-commit" in os.readlink(dst):
+        actions.append(f"[ok] {dst} -> f-pre-commit")
+    elif dst.exists() or dst.is_symlink():
+        actions.append(f"[manual] {dst} already exists; call `f-pre-commit` from it to keep both")
+    elif dry_run:
+        actions.append(f"[dry-run] would link {dst} -> {src}")
+    else:
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        os.symlink(src, dst)
+        actions.append(f"[linked] {dst} -> {src}")
+    return []
+
+
+def run_install(home: Path, prefix: Path, runners: list[str], pointer: Path, repos: list[Path],
+                dry_run: bool, with_rules: bool = True) -> dict:
+    bin_dir = prefix / "bin"
+    actions: list[str] = []
+    problems: list[str] = []
+    for tool in (GUARD_SIG, LIFE_SIG):
+        if not dry_run and not (bin_dir / tool).exists():
+            problems.append(f"{bin_dir / tool} missing; run ./install.sh (or f-bootstrap) first")
+    if problems:
+        return {"ok": False, "runners": runners, "actions": actions, "problems": problems}
+
+    for runner in runners:
+        actions.append(f"== {RUNNER_LABELS[runner]} ==")
+        problems += install_runner_hooks(runner, home, bin_dir, dry_run, actions)
+        if with_rules:
+            problems += install_guardrails(runner, home, pointer, dry_run, actions)
+        if runner == "codex":
+            install_codex_rules(home, dry_run, actions)
+        if runner == "grok":
+            install_grok_permissions(home, dry_run, actions)
+        if runner in TRUST_NOTE:
+            actions.append(f"[manual] {TRUST_NOTE[runner]}")
+    if not runners:
+        actions.append("[skip] no runner config directory found (pass --runners all or a CSV to force)")
+    for repo in repos:
+        problems += install_git_pre_commit(repo, bin_dir, dry_run, actions)
+    return {"ok": not problems, "runners": runners, "actions": actions, "problems": problems}
+
+
+# --------------------------------------------------------------------------- uninstall
+
+
+def _is_ours(command: str) -> bool:
+    return GUARD_SIG in command or LIFE_SIG in command
+
+
+def strip_hooks(data: dict, runner: str) -> bool:
+    changed = False
+    for container in event_containers(data, runner):
+        for event in list(container.keys()):
+            entries = container[event]
+            if not isinstance(entries, list):
+                continue
+            kept = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    kept.append(entry)
+                    continue
+                if isinstance(entry.get("command"), str) and _is_ours(entry["command"]):
+                    changed = True
+                    continue
+                inner = entry.get("hooks")
+                if isinstance(inner, list):
+                    left = [h for h in inner if not (isinstance(h, dict) and isinstance(h.get("command"), str) and _is_ours(h["command"]))]
+                    if len(left) != len(inner):
+                        changed = True
+                        if not left:
+                            continue
+                        entry = {**entry, "hooks": left}
+                kept.append(entry)
+            if kept:
+                container[event] = kept
+            else:
+                del container[event]
+    if runner == "agy":
+        for group in ("f-team-safety-guard", "f-team-lifecycle"):
+            if data.get(group) == {}:
+                del data[group]
+    return changed
+
+
+def run_uninstall(home: Path, prefix: Path, runners: list[str], pointer: Path, dry_run: bool) -> dict:
+    actions: list[str] = []
+    problems: list[str] = []
+    for runner in runners:
+        actions.append(f"== {RUNNER_LABELS[runner]} ==")
+        for rel in dict.fromkeys(s["file"] for s in hook_specs(runner, prefix / "bin")):
+            path = home / rel
+            if runner == "grok":
+                if path.exists():
+                    if dry_run:
+                        actions.append(f"[dry-run] would remove {path}")
+                    else:
+                        path.unlink()
+                        actions.append(f"[removed] {path}")
+                continue
+            data, problem = load_json_file(path)
+            if data is None:
+                problems.append(f"{path}: {problem}; left untouched")
+                continue
+            if data and strip_hooks(data, runner):
+                atomic_write(path, dump_json(data), actions, dry_run, "removed F-Team hooks")
+        for rel in RULE_FILES[runner]:
+            path = home / rel
+            if not path.exists():
+                continue
+            real = Path(os.path.realpath(path))
+            if path.is_symlink() and real != Path(os.path.realpath(pointer)):
+                continue
+            text = real.read_text(encoding="utf-8", errors="replace")
+            if BLOCK_BEGIN in text:
+                atomic_write(real, remove_block(text), actions, dry_run, "removed guardrail block")
+    return {"ok": not problems, "runners": runners, "actions": actions, "problems": problems}
+
+
+# --------------------------------------------------------------------------- verify (read-only)
+
+
+def _check(checks: list[dict], check_id: str, status: str, detail: str) -> None:
+    checks.append({"id": check_id, "status": status, "detail": detail})
+
+
+def run_hook_command(command: str, payload: dict, home: Path) -> tuple[int, str]:
+    """Execute an installed hook command exactly as a runner would (through the shell), read-only."""
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env["FTEAM_HOOK_READONLY"] = "1"
+    try:
+        proc = subprocess.run(
+            ["/bin/sh", "-c", command], input=json.dumps(payload), env=env,
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f"execution failed: {exc}"
+    return proc.returncode, proc.stdout.strip()
+
+
+def check_runner_hooks(runner: str, home: Path, bin_dir: Path, checks: list[dict]) -> None:
+    label = RUNNER_LABELS[runner]
+    specs = hook_specs(runner, bin_dir)
+    found: dict[str, dict] = {}
+    missing: list[str] = []
+    broken: list[str] = []
+    files = list(dict.fromkeys(s["file"] for s in specs))
+    if runner == "grok":
+        files = grok_dropins(home) or files
+    parsed: dict[str, dict] = {}
+    for rel in files:
+        data, problem = load_json_file(home / rel)
+        if data is None:
+            _check(checks, f"hooks_{runner}", "FAIL", f"{label} hook config {home / rel}: {problem}")
+            return
+        parsed[rel] = data
+
+    for spec in specs:
+        hook = None
+        for data in parsed.values():
+            hook = find_hook(data, runner, spec)
+            if hook is not None:
+                break
+        if hook is None:
+            missing.append(f"{spec['event']}:{spec['kind']}")
+            continue
+        found[spec["kind"]] = hook
+        sig = GUARD_SIG if spec["kind"] == "guard" else LIFE_SIG
+        target = command_target(hook["command"], sig, home)
+        if target is None or not target.exists():
+            broken.append(f"{spec['event']} -> {target} (missing)")
+        elif not os.access(target, os.X_OK):
+            broken.append(f"{spec['event']} -> {target} (not executable)")
+
+    where = ", ".join(str(home / rel) for rel in parsed) or str(home / files[0])
+    note = f" [{TRUST_NOTE[runner]}]" if runner in TRUST_NOTE else ""
+    if broken:
+        _check(checks, f"hooks_{runner}", "FAIL", f"{label} hook command(s) broken: {'; '.join(broken)}; run `f-hooks install`")
+    elif missing:
+        _check(checks, f"hooks_{runner}", "WARN", f"{label} hooks not wired in {where}: {', '.join(missing)}; run `f-hooks install`")
+    elif double_heartbeat(parsed, found, runner):
+        _check(
+            checks, f"hooks_{runner}", "WARN",
+            f"{label} heartbeat is sent twice (the tracker's own heartbeat hook was added after F-Team started forwarding); "
+            f"run `f-hooks install` to stop forwarding",
+        )
+    else:
+        _check(checks, f"hooks_{runner}", "PASS", f"{label} safety guard + {len(specs) - 1} lifecycle hooks wired in {where}{note}")
+
+    if broken or "guard" not in found:
+        return
+    # Execute the installed commands exactly as the runner would.
+    issues: list[str] = []
+    if runner == "agy":
+        deny = {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push --force origin feat/x"}}}
+        allow = {"toolCall": {"name": "run_command", "args": {"CommandLine": "git status --short"}}}
+    else:
+        deny = {"tool_name": "Bash", "tool_input": {"command": "git push --force origin feat/x"}}
+        allow = {"tool_name": "Bash", "tool_input": {"command": "git status --short"}}
+    rc, out = run_hook_command(found["guard"]["command"], deny, home)
+    if rc != 0 or "deny" not in out:
+        issues.append("safety guard did not deny a force-push")
+    rc, out = run_hook_command(found["guard"]["command"], allow, home)
+    if rc != 0 or "deny" in out:
+        issues.append("safety guard blocked a harmless command")
+    if "session-start" in found:
+        rc, out = run_hook_command(found["session-start"]["command"], {"cwd": str(home), "session_id": "f-verify"}, home)
+        ok = rc == 0 and (out == "{}" if runner == "agy" else GUARDRAIL_REMINDER_MARK in out)
+        if ok and runner != "agy":
+            try:
+                json.loads(out)
+            except ValueError:
+                ok = False
+        if not ok:
+            issues.append("session-start hook did not return the expected output")
+    for kind in ("user-prompt", "post-tool", "stop"):
+        if kind in found:
+            rc, _ = run_hook_command(found[kind]["command"], {"cwd": str(home), "session_id": "f-verify"}, home)
+            if rc != 0:
+                issues.append(f"{kind} hook exited {rc}")
+    if issues:
+        _check(checks, f"hook_exec_{runner}", "FAIL", f"{label} installed hooks misbehave: {'; '.join(issues)}")
+    else:
+        _check(checks, f"hook_exec_{runner}", "PASS", f"{label} installed hook commands executed: guard denies force-push and allows safe commands; lifecycle hooks exit 0")
+
+
+def check_runner_guardrails(runner: str, home: Path, checks: list[dict]) -> None:
+    label = RUNNER_LABELS[runner]
+    present: list[str] = []
+    without: list[str] = []
+    for rel in RULE_FILES[runner]:
+        path = home / rel
+        if path.is_symlink() and not path.exists():
+            _check(checks, f"guardrails_{runner}", "FAIL", f"{label} global rule symlink is broken ({path} -> {os.readlink(path)})")
+            return
+        if not path.exists():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            _check(checks, f"guardrails_{runner}", "FAIL", f"{label} global rules unreadable ({path}): {exc}")
+            return
+        (present if BLOCK_BEGIN in text and BLOCK_END in text else without).append(str(path))
+    if present and not without:
+        _check(checks, f"guardrails_{runner}", "PASS", f"{label} global rules carry the F-Team guardrail block ({', '.join(present)})")
+    elif present or without:
+        pointer = os.path.realpath(default_pointer(home))
+        foreign = [p for p in without if os.path.islink(p) and os.path.realpath(p) != pointer]
+        if foreign:
+            fix = (
+                f"{', '.join(foreign)} symlinks to a file F-Team does not manage, which is never edited: paste "
+                f"templates/pattern-b/RUNNER-GUARDRAILS.md into it by hand (or pass your own pointer with `f-hooks install --pointer <file>`)"
+            )
+        else:
+            fix = "run `f-hooks install`"
+        _check(checks, f"guardrails_{runner}", "WARN", f"{label} global rules lack the guardrail block ({', '.join(without)}); {fix}")
+    else:
+        _check(checks, f"guardrails_{runner}", "WARN", f"{label} has no global rules file ({home / RULE_FILES[runner][0]}); run `f-hooks install`")
+
+
+def check_runner_extras(runner: str, home: Path, checks: list[dict]) -> None:
+    if runner == "codex":
+        dst = home / ".codex" / "rules" / "f-team-safety.rules"
+        if dst.is_file():
+            _check(checks, "codex_rules", "PASS", f"Codex execpolicy rules installed ({dst})")
+        else:
+            _check(checks, "codex_rules", "WARN", f"Codex execpolicy rules missing ({dst}); run `f-hooks install`")
+    if runner == "grok":
+        dst = home / ".grok" / "config.toml"
+        text = dst.read_text(encoding="utf-8", errors="replace") if dst.is_file() else ""
+        if "git worktree prun" in text:
+            _check(checks, "grok_permissions", "PASS", f"Grok declarative permission rules present ({dst})")
+        else:
+            own_table = bool(re.search(r"^\s*\[permission\]", text, re.MULTILINE))
+            fix = (
+                "it has your own [permission] table, which is never rewritten: merge hooks/grok-config.example.toml by hand"
+                if own_table else "run `f-hooks install`"
+            )
+            _check(checks, "grok_permissions", "WARN", f"Grok permission rules not found in {dst}; {fix}")
+        legacy = home / ".grok" / "hooks.json"
+        if legacy.exists():
+            _check(checks, "grok_legacy_hooks_file", "WARN", f"{legacy} is not read by Grok (global hooks live in ~/.grok/hooks/*.json); run `f-hooks install` and delete it")
+
+
+def check_hub_mcp(home: Path, runners: list[str], checks: list[dict]) -> None:
+    """Optional shared-memory MCP (tracking-task `tt mcp`). CLI parity means absence is never a failure."""
+    files = {
+        "claude": (".claude.json",), "codex": (".codex/config.toml",),
+        "agy": (".gemini/antigravity/mcp_config.json", ".gemini/config/mcp_config.json", ".gemini/settings.json"),
+        "grok": (".grok/config.toml",),
+    }
+    wired = []
+    for runner in runners:
+        for rel in files[runner]:
+            p = home / rel
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+            except OSError:
+                text = ""
+            if "tt-hub" in text or re.search(r'"?tt"?\s*,?\s*"?mcp', text) or "tt-mcp" in text:
+                wired.append(RUNNER_LABELS[runner])
+                break
+    if wired:
+        _check(checks, "hub_mcp", "PASS", f"shared decision/mailbox MCP registered for: {', '.join(wired)}")
+    else:
+        _check(checks, "hub_mcp", "SKIP", "optional Hub MCP not registered (decision memory works through the f-decide / tt-mem CLIs)")
+
+
+def check_hook_activity(home: Path, runners: list[str], checks: list[dict]) -> None:
+    fired_dir = state_home(home) / "f-team" / "hooks" / "fired"
+    seen: list[str] = []
+    for runner in runners:
+        stamps = []
+        for p in fired_dir.glob(f"{runner}.*.json") if fired_dir.is_dir() else []:
+            try:
+                stamps.append(int(json.loads(p.read_text(encoding="utf-8")).get("at") or 0))
+            except (OSError, ValueError, AttributeError):
+                continue
+        if stamps:
+            seen.append(f"{RUNNER_LABELS[runner]} {time.strftime('%Y-%m-%d %H:%M', time.localtime(max(stamps)))}")
+    if seen:
+        _check(checks, "hook_activity", "PASS", "lifecycle hooks have fired: " + "; ".join(seen))
+    else:
+        _check(checks, "hook_activity", "SKIP", "no lifecycle hook has fired yet (start a session; then re-check with `f-hooks status`)")
+
+
+def collect_checks(home: Path, prefix: Path, runners: list[str] | None = None, repos: list[Path] | None = None) -> list[dict]:
+    """Read-only doctor used by both `f-hooks verify` and `f-verify`."""
+    checks: list[dict] = []
+    bin_dir = prefix / "bin"
+    installed = [r for r in RUNNERS if (home / RUNNER_DIRS[r]).is_dir()]
+    selected = runners if runners is not None else installed
+    for runner in RUNNERS:
+        if runner not in selected:
+            if runners is None:
+                _check(checks, f"runner_{runner}", "SKIP", f"{RUNNER_LABELS[runner]} config dir not present ({home / RUNNER_DIRS[runner]}); graceful fallback active")
+            continue
+        start = len(checks)
+        if runner not in installed:
+            _check(checks, f"hooks_{runner}", "WARN", f"{RUNNER_LABELS[runner]} config dir missing ({home / RUNNER_DIRS[runner]}); run `f-hooks install --runners {runner}`")
+        else:
+            check_runner_hooks(runner, home, bin_dir, checks)
+            check_runner_guardrails(runner, home, checks)
+            check_runner_extras(runner, home, checks)
+        part = checks[start:]
+        worst = max(part, key=lambda c: STATUS_RANK[c["status"]])["status"] if part else "PASS"
+        bad = [c["id"] for c in part if c["status"] in ("WARN", "FAIL")]
+        detail = (
+            f"{RUNNER_LABELS[runner]} hooks, guardrail rules and declarative policies all wired"
+            if not bad else f"{RUNNER_LABELS[runner]} needs attention: {', '.join(bad)}"
+        )
+        _check(checks, f"runner_{runner}", "PASS" if worst == "SKIP" else worst, detail)
+    check_hub_mcp(home, selected, checks)
+    check_hook_activity(home, selected, checks)
+    for repo in repos or []:
+        hooks_dir = git_hooks_dir(repo)
+        dst = hooks_dir / "pre-commit" if hooks_dir else None
+        if dst is not None and dst.is_symlink() and dst.exists() and "f-pre-commit" in os.readlink(dst):
+            _check(checks, "git_pre_commit", "PASS", f"{dst} -> f-pre-commit")
+        else:
+            _check(checks, "git_pre_commit", "WARN", f"{repo}: f-pre-commit not attached; run `f-hooks install --repo {repo}`")
+    return checks
+
+
+def summarize(checks: list[dict]) -> dict:
+    return {k.lower(): sum(1 for c in checks if c["status"] == k) for k in ("PASS", "WARN", "SKIP", "FAIL")}
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="f-hooks", description="Idempotent harness hook installer & read-only doctor")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--prefix", default=os.path.join(os.path.expanduser("~"), ".local"), help="Install prefix holding bin/ (default: $HOME/.local)")
+        p.add_argument("--runners", default="auto", help="auto (config dir exists), all, or CSV of claude,codex,agy,grok (add `auto,` to also keep detected ones)")
+        p.add_argument("--json", action="store_true")
+
+    p_ins = sub.add_parser("install", help="Merge hooks + guardrail rules into installed runners (idempotent)")
+    common(p_ins)
+    p_ins.add_argument("--dry-run", action="store_true", help="Preview without writing")
+    p_ins.add_argument("--no-rules", action="store_true", help="Skip the global rules guardrail block")
+    p_ins.add_argument("--pointer", help="Pattern B pointer file F-Team may edit through a symlink (default: ~/.config/f-team/LOCAL-FACTORY-POINTER.md)")
+    p_ins.add_argument("--repo", action="append", default=[], help="Git repository to attach f-pre-commit to (repeatable)")
+
+    p_ver = sub.add_parser("verify", help="Read-only doctor for every hook-like config")
+    common(p_ver)
+    p_ver.add_argument("--strict", action="store_true", help="Also exit non-zero on WARN")
+    p_ver.add_argument("--repo", action="append", default=[], help="Git repository whose pre-commit hook to check (repeatable)")
+
+    p_sta = sub.add_parser("status", help="Show when each runner last fired a lifecycle hook")
+    common(p_sta)
+
+    p_un = sub.add_parser("uninstall", help="Remove only F-Team hook entries and guardrail blocks")
+    common(p_un)
+    p_un.add_argument("--dry-run", action="store_true")
+    p_un.add_argument("--pointer")
+
+    args = ap.parse_args()
+    home = Path(os.path.expanduser("~"))
+    prefix = Path(os.path.expanduser(args.prefix))
+    try:
+        runners = detect_runners(home, args.runners)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.cmd in ("install", "uninstall"):
+        pointer = Path(os.path.expanduser(args.pointer)) if args.pointer else default_pointer(home)
+        if args.cmd == "install":
+            result = run_install(home, prefix, runners, pointer, [Path(r) for r in args.repo], args.dry_run, not args.no_rules)
+        else:
+            result = run_uninstall(home, prefix, runners, pointer, args.dry_run)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            for line in result["actions"]:
+                print(f"  {line}")
+            for line in result["problems"]:
+                print(f"  [FAIL] {line}", file=sys.stderr)
+        return 0 if result["ok"] else 1
+
+    explicit = None if args.runners.strip().lower() == "auto" else runners
+    if args.cmd == "status":
+        checks: list[dict] = []
+        check_hook_activity(home, explicit or [r for r in RUNNERS if (home / RUNNER_DIRS[r]).is_dir()], checks)
+    else:
+        checks = collect_checks(home, prefix, explicit, [Path(r) for r in args.repo])
+    summary = summarize(checks)
+    if args.json:
+        print(json.dumps({"ok": summary["fail"] == 0, "read_only": True, "summary": summary, "checks": checks}, ensure_ascii=False, indent=2))
+    else:
+        print("=== F-Team Harness Hook Doctor (read-only) ===")
+        for c in checks:
+            print(f"  [{c['status']:4s}] {c['id']}: {c['detail']}")
+        print(f"Summary: {summary['pass']} PASS, {summary['warn']} WARN, {summary['skip']} SKIP, {summary['fail']} FAIL")
+    if summary["fail"] > 0:
+        return 1
+    if getattr(args, "strict", False) and summary["warn"] > 0:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
