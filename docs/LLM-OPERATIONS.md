@@ -1,7 +1,7 @@
 # LLM Operations Runbook — F-Team Factory Mechanisms
 
 > **Audience**: coding and coordinator agents (Claude Code, Codex, Antigravity, Grok CLI, Orca workers) and the humans who supervise them.
-> **Setup first**: follow the [README two-repo guideline](../README.md#llm-executable-two-repo-setup-guideline-f-team--tracking-task). This runbook is what you do *after* `f-verify` reports `0 FAIL`.
+> **Setup first**: follow [`AGENT-README.md`](../AGENT-README.md), or run the [`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) skill (install -> doctor -> smoke test). This runbook is what you do *after* `f-verify` reports `0 FAIL`.
 > **Standalone vs. paired**: every mechanism works with `F-Team` alone (`f-*` CLIs). When [`tracking-task` (`tt`)](PAIRING-WITH-TRACKING-TASK.md) is installed, use the `tt-*` command in the right-hand column instead.
 
 | # | Mechanism | Standalone (`F-Team`) | Paired (`tracking-task`) | Enforced by |
@@ -179,7 +179,7 @@ f-notify status                   # inbox path, total and unread counts
 | Public-repo sanitization | `tests/test_oss_sanitization.py` (+ private terms via `FTEAM_AUDIT_TERMS_FILE`), `gitleaks detect --no-git --source . --redact`, `f-pre-commit` secret guard | CI |
 | Protected repo roots | `FTEAM_PROTECTED_ROOTS` + `f-guard-safety.py` | `protected_roots_hygiene`, `hook_exec_<runner>` |
 | Safety red lines | `f-guard-safety.py` PreToolUse hook + declarative rules | `safety_guard_smoke`, `hooks_<runner>` |
-| Workstation doctor | `f-verify` (read-only, `--strict`, `--json`), `f-hooks verify` | exit code |
+| Workstation doctor | `f-verify` (read-only, `--strict`, `--json`), `f-hooks verify`; repair decision tree in the [`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) skill | exit code |
 
 Paired repos can also run `tracking-task/scripts/audit-public` for an offline publication audit of that repository.
 

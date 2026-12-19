@@ -1,7 +1,7 @@
 # 02 — Zero-to-One Setup Guide（從零到一完整安裝手冊）
 
 > **如果你已經安裝 Orca**，建議直接閱讀一步到位的複製手冊：[`docs/QUICKSTART-ORCA.md`](QUICKSTART-ORCA.md)（包含 6 角色 Bot 建立、Pattern B 規則軟連結、多執行器優雅降級與 `f-verify` `0 FAIL` 清單）。
-> 本手冊補充系統依賴、CLI 選項與背景排程細節。
+> 本手冊補充系統依賴、CLI 選項與背景排程細節。給 AI Agent 照做的完整入口是 [`AGENT-README.md`](../AGENT-README.md)，整合安裝健檢 Skill 是 [`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md)。
 
 ---
 
@@ -26,7 +26,7 @@ cd "$HOME/workspaces/F-Team"
 # 1. 先乾跑確認要建立的目錄與軟連結（不修改任何檔案）
 ./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
-# 2. 實際安裝（連結全部 14 支 f-* CLI、4 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
+# 2. 實際安裝（連結全部 14 支 f-* CLI、5 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
 #    各已安裝執行器的 Hook 與護欄規則、Decision Brain），並跑 100% 唯讀驗證
 ./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
 ```

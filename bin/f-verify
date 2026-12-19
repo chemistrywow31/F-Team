@@ -41,7 +41,7 @@ EXPECTED_CLIS = (
     "f-hook-lifecycle",
 )
 
-EXPECTED_SKILLS = ("task-loop", "grill-me", "product-discovery", "pipeline-builder")
+EXPECTED_SKILLS = ("factory-setup-doctor", "task-loop", "grill-me", "product-discovery", "pipeline-builder")
 
 SCRATCH_PATTERNS = (
     re.compile(r".*-(bin|shots|logs|briefs|out|rerun|preview|handoff|drafts)$", re.IGNORECASE),

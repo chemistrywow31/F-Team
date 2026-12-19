@@ -14,7 +14,7 @@
 | `$HOME/repos/` (or `$HOME/projects/`) | Primary Git checkouts (protected parent root) | **Zero stray files, zero temp dirs, zero ad-hoc worktrees** (`FTEAM_PROTECTED_ROOTS`) |
 | `$HOME/workspaces/<repo>/` | Isolated Orca / Git child worktrees | Cleaned immediately post-merge via `f-gc` |
 | `$HOME/.local/bin/` | Symlinked F-Team CLIs (`f-*`) | Managed idempotently by `install.sh` / `f-bootstrap` |
-| `$HOME/.agents/skills/` | Global portable skills (`task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) | Symlinked by `f-bootstrap --with-skills` |
+| `$HOME/.agents/skills/` | Global portable skills (`factory-setup-doctor`, `task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) | Symlinked by `f-bootstrap --with-skills` |
 | `$HOME/.cache/factory-tmp/` | Ephemeral scratch files, spikes, build artifacts | Auto-cleaned >7 days via launchd/cron |
 | `$HOME/.config/f-team/` | Machine-local `config.env`, `LOCAL-FACTORY-POINTER.md`, `webhook.env` (`0600`) | Strictly outside Git (`webhook.env` NEVER backed up in plaintext) |
 | `$HOME/.local/share/f-team/` | SQLite state (`tasks.sqlite3`, `decisions.sqlite3`), `active/`, `alerts/` | Local durable state |

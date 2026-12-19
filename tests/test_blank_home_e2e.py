@@ -6,7 +6,9 @@ Proves the onboarding contract for a brand-new user (human or LLM):
   (c) the doctor (`f-verify --strict`) reports 0 FAIL and 0 WARN,
   (d) the hook commands *read back from the installed configs* fire the safety guard,
       the protected-root guard, the backlog/decision-memory reminder, the 40% context
-      handoff reminder and the tracker heartbeat.
+      handoff reminder and the tracker heartbeat,
+  (e) `f-bootstrap --with-skills` links every skill (the `factory-setup-doctor` installer/doctor
+      included) and the smoke test that skill documents really passes on the fresh install.
 
 Every subprocess gets an env built from scratch (see helpers.clean_env) so nothing can
 leak into, or out of, the developer's real HOME.
@@ -27,6 +29,8 @@ BOOTSTRAP = REPO_ROOT / "bin" / "f-bootstrap"
 hooks = load_script("f_hooks_e2e", REPO_ROOT / "bin" / "f-hooks")
 
 ALL_RUNNER_FLAGS = ["--with-claude", "--with-codex", "--with-agy", "--with-grok"]
+SKILLS_DIR = REPO_ROOT / "skills"
+DOCTOR_SKILL = SKILLS_DIR / "factory-setup-doctor" / "SKILL.md"
 BOOTSTRAP_FLAGS = ["--with-skills", *ALL_RUNNER_FLAGS, "--init-pointer", "--init-decisions", "--verify"]
 
 STUB_TT_PING = """#!/bin/sh
@@ -94,6 +98,129 @@ class BlankHomeE2E(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"hook exited {proc.returncode}: {command}\n{proc.stderr}")
         return proc
+
+    def documented_block(self, marker: str) -> str:
+        """The fenced shell block that follows `marker` in the factory-setup-doctor skill."""
+        after = DOCTOR_SKILL.read_text(encoding="utf-8").split(marker, 1)[1]
+        return after.split("```bash\n", 1)[1].split("```", 1)[0]
+
+    # ------------------------------------------------------------------ (e)
+    def test_with_skills_installs_the_setup_doctor_and_every_other_skill_idempotently(self) -> None:
+        skills = sorted(p.parent.name for p in SKILLS_DIR.glob("*/SKILL.md"))
+        self.assertIn("factory-setup-doctor", skills)
+        self.assertEqual(list(self.home.iterdir()), [], "precondition: HOME is blank")
+
+        first = self.bootstrap("--with-skills").stdout
+        linked = self.home / ".agents" / "skills"
+        self.assertEqual(sorted(p.name for p in linked.iterdir()), skills)
+        for name in skills:
+            link = linked / name
+            self.assertTrue(link.is_symlink(), name)
+            self.assertEqual(link.resolve(), (SKILLS_DIR / name).resolve())
+            self.assertIn(f"[linked] {link}", first)
+        # The skill is readable through the link under the name an agent triggers it by
+        installed = (linked / "factory-setup-doctor" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(installed, DOCTOR_SKILL.read_text(encoding="utf-8"))
+        self.assertIn("\nname: factory-setup-doctor\n", installed)
+
+        report = json.loads(self.cli("f-verify", "--json", check=False).stdout)
+        portable = next(c for c in report["checks"] if c["id"] == "portable_skills")
+        self.assertEqual(portable["status"], "PASS", portable)
+        self.assertIn(f"all {len(skills)} portable skills linked", portable["detail"])
+
+        # Idempotency: the same command again changes nothing and reports every link as already there
+        before = snapshot_tree(self.home)
+        second = self.bootstrap("--with-skills").stdout
+        self.assertEqual(snapshot_tree(self.home), before, "second --with-skills run must be a no-op")
+        for name in skills:
+            self.assertIn(f"[ok] {linked / name}", second)
+        self.assertNotIn("[linked]", second)
+
+        # Runner-specific skill directories receive it too
+        self.bootstrap("--with-skills", "--with-claude", "--with-codex", "--with-grok")
+        for runner_dir in (".claude", ".codex", ".grok"):
+            self.assertTrue((self.home / runner_dir / "skills" / "factory-setup-doctor" / "SKILL.md").is_file(), runner_dir)
+
+    def run_documented(self, *markers: str, cwd: Path, env: dict[str, str] | None = None, drop: str = "") -> str:
+        """Run the skill's blocks in one fresh shell, the checkout-locating block first, exactly as written."""
+        blocks = [self.documented_block(marker) for marker in ("Locate the checkouts first:", *markers)]
+        if drop:
+            blocks = ["\n".join(line for line in block.splitlines() if not line.startswith(drop)) for block in blocks]
+        script = "\n".join(blocks)
+        proc = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script], env=env or self.env, cwd=cwd,
+            capture_output=True, text=True, timeout=180, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"documented commands failed:\n{script}\n{proc.stdout}\n{proc.stderr}")
+        return proc.stdout
+
+    def test_setup_doctor_documented_install_doctor_and_smoke_commands_pass_on_a_blank_home(self) -> None:
+        """Run the skill's own Step 1.2 -> 2.1 -> 3.1 (standalone) commands exactly as written."""
+        (self.home / ".claude").mkdir()  # one installed runner, as on a real first install
+        elsewhere = self.home / "some-project"
+        elsewhere.mkdir()
+
+        # First install: the skill is read from the checkout, nothing is on PATH yet
+        out = self.run_documented("### 1.2 Install F-Team", cwd=REPO_ROOT)
+        self.assertIn(f"F-Team checkout: {REPO_ROOT}", out)
+        self.assertIn("tracking-task checkout: none (standalone mode)", out)
+        for skills_dir in (".agents/skills", ".claude/skills"):  # the detected runner can trigger it by name
+            link = self.home / skills_dir / "factory-setup-doctor"
+            self.assertEqual(link.resolve(), (SKILLS_DIR / "factory-setup-doctor").resolve(), skills_dir)
+        self.assertFalse((self.home / ".codex").exists(), "a runner that is not installed must not be force-wired")
+        self.assertFalse((self.home / ".grok").exists())
+
+        # Later runs: triggered by name from some other project, the checkout is found through the skill link
+        before = snapshot_tree(self.home)
+        again = self.run_documented("### 1.2 Install F-Team", cwd=elsewhere)
+        self.assertIn(f"F-Team checkout: {REPO_ROOT.resolve()}", again)
+        self.assertEqual(snapshot_tree(self.home), before, "re-running the documented install must be a no-op")
+
+        self.run_documented("### 2.1 Run the doctors", cwd=elsewhere, drop="tt ")
+
+        smoke = self.run_documented("\nStandalone mode:\n", cwd=elsewhere)
+        self.assertIn("[READY] factory-smoke-", smoke)
+        self.assertIn("OUTCOME: MUST_ASK (security_redline)", smoke)
+        self.assertIn('"state": "closed"', smoke)
+        shown = json.loads(self.cli("f-task-sync", "board", "factory-smoke", "--json").stdout)
+        self.assertEqual(shown["count"], 0, "the smoke task must be closed")
+        # In-place edit kept one task instead of opening a second one
+        everything = self.cli("f-task-sync", "board", "factory-smoke", "--all").stdout
+        self.assertEqual(everything.count("factory-smoke-"), 1, everything)
+
+    @unittest.skipUnless(os.environ.get("FTEAM_TT_REPO"), "set FTEAM_TT_REPO to a tracking-task checkout")
+    def test_setup_doctor_documented_paired_flow_passes_on_a_blank_home(self) -> None:
+        """Step 1.2 -> 1.3 -> all three strict doctors -> paired smoke, against a copy of tracking-task."""
+        tt_copy = Path(self._tmp.name) / "tracking-task"
+        tt_copy.mkdir()
+        archive = subprocess.run(
+            ["git", "-C", os.path.expanduser(os.environ["FTEAM_TT_REPO"]), "archive", "HEAD"], capture_output=True, check=True,
+        )
+        subprocess.run(["tar", "-x", "-C", str(tt_copy)], input=archive.stdout, check=True)
+        (self.home / ".claude").mkdir()
+        env = {**self.env, "TT_ROOT": str(tt_copy)}
+
+        out = self.run_documented("### 1.2 Install F-Team", "### 1.3 Paired mode only", cwd=REPO_ROOT, env=env)
+        self.assertIn(f"tracking-task checkout: {tt_copy}", out)
+        # F-Team keeps owning its installer skill; the tracker takes over only its own pipeline-builder
+        skills = self.home / ".agents" / "skills"
+        self.assertEqual((skills / "factory-setup-doctor").resolve(), (SKILLS_DIR / "factory-setup-doctor").resolve())
+        self.assertEqual((skills / "pipeline-builder").resolve(), (tt_copy / "skills" / "pipeline-builder").resolve())
+
+        # Once `tt` is installed the checkout is found through its link, without TT_ROOT
+        located = self.run_documented(cwd=self.home)
+        self.assertIn(f"tracking-task checkout: {tt_copy.resolve()}", located)
+
+        doctors = self.run_documented("### 2.1 Run the doctors", cwd=self.home)
+        self.assertIn("result: PASS", doctors)
+        self.assertIn("0 WARN", doctors)
+        self.assertNotIn("heartbeat is sent twice", doctors)
+
+        smoke = self.run_documented("\nPaired mode:\n", cwd=self.home)
+        self.assertIn("[READY] factory-smoke-", smoke)
+        self.assertIn("OUTCOME: MUST_ASK (security_redline)", smoke)
+        self.assertIn('"verdict":', smoke)
+        self.assertIn('"state": "closed"', smoke)
 
     # ------------------------------------------------------------------ (a) + (c)
     def test_fresh_blank_home_bootstrap_then_doctor_is_100_percent_clean(self) -> None:
