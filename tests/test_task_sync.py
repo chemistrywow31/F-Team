@@ -92,6 +92,17 @@ class TestTaskSync(unittest.TestCase):
         self.assertEqual(late["state"], "ready")
         self.assertEqual(late["meta"]["after"], "p1")
 
+        # A slice filed under a later stage still queues behind its open parent, keeps the stage, then relays
+        self.run_cli("add", "acme", "PR-7 schema", "--id", "p7", "--stage", "spec")
+        staged = json.loads(self.run_cli("add", "acme", "PR-8 api", "--id", "p8", "--stage", "spec", "--after", "p7"))
+        self.assertEqual((staged["state"], staged["meta"]["stage"]), ("waiting", "spec"))
+        self.assertEqual(json.loads(self.run_cli("update", "p7", "done"))["relayed"], ["p8"])
+        self.assertEqual(self.task_row("p8")["state"], "ready")
+        # An explicit --state is respected even with an open parent
+        self.run_cli("add", "acme", "PR-9 base", "--id", "p9")
+        forced = json.loads(self.run_cli("add", "acme", "PR-10 hotfix", "--id", "p10", "--state", "running", "--after", "p9"))
+        self.assertEqual(forced["state"], "running")
+
         # --after on update re-queues a not-yet-started task behind an open parent
         self.run_cli("add", "acme", "PR-6", "--id", "p6")
         requeued = json.loads(self.run_cli("update", "p6", "--after", "p3"))

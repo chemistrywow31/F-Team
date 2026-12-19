@@ -317,7 +317,9 @@ def cmd_add(args: argparse.Namespace) -> int:
                 )
                 return 2
             meta["after"] = ",".join(parents)
-            if still_open and state == "ready":
+            # Queued behind an open parent: it cannot have started yet, whatever stage it is filed under.
+            # Only an explicit --state keeps a non-queue state.
+            if still_open and (state == "ready" or args.state == "todo"):
                 state = "waiting"
                 wait_for = "after:" + ",".join(still_open)
         runner_col = "active" if state in ("running", "review") else "idle"
