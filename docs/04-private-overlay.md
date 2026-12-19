@@ -55,7 +55,7 @@ FTEAM_NOTIFY_CMD="orca orchestration send --to bot:dispatcher --type handoff --s
 
 ```bash
 # 將本機 Pattern B 指標軟連結至所有已安裝執行器並做唯讀驗證
-f-bootstrap --with-skills --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" --verify
+f-bootstrap --with-skills --init-pointer --verify   # 指標檔放在別處時改用 --link-rules <FILE>
 ```
 
 ### Step 2：私有維運腳本統一呼叫 `f-notify`

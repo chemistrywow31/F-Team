@@ -20,10 +20,11 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 ruff check bin tests
 
 # 3. Shell 語法檢查
-bash -n install.sh bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project
+bash -n install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project
 
-# 4. 安裝器 Dry-Run
-./install.sh --dry-run
+# 4. 安裝器 Dry-Run（含 Hook 合併預覽；不寫入任何檔案）
+./install.sh --dry-run --with-hooks
+./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
 # 5. 若有新增／搬移模組，更新架構地圖
 bin/f-codemap . --write

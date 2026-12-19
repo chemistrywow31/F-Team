@@ -44,14 +44,17 @@ git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
 cd "$HOME/workspaces/F-Team"
 
 # 2. 先做乾跑預覽（不寫入任何檔案）
-./bin/f-bootstrap --dry-run --with-skills --init-decisions
+./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
-# 3. 實際執行冪等安裝（建立目錄、連結 bin/* 到 ~/.local/bin、連結 skills 到 ~/.agents/skills、初始化 config.env 與 Decision Brain 紅線）
-./bin/f-bootstrap --with-skills --init-decisions
+# 3. 實際執行冪等安裝：建立目錄、連結 bin/* 到 ~/.local/bin、連結 skills、初始化 config.env（0600）與
+#    Pattern B 指標檔、把安全 Hook + 生命週期 Hook + 護欄規則合併進「已安裝」的執行器、初始化 Decision Brain 紅線
+./bin/f-bootstrap --with-skills --init-pointer --init-decisions
 
-# 若同時使用 Claude Code 或 Grok CLI，可加上對應旗標一併連結其專屬 skills 目錄：
-# ./bin/f-bootstrap --with-skills --with-claude --with-grok --init-decisions
+# 執行器尚未啟動過（設定目錄還不存在）也想先接好，或要一併連結其專屬 skills 目錄時，加上對應旗標：
+# ./bin/f-bootstrap --with-skills --with-claude --with-codex --with-agy --with-grok --init-pointer --init-decisions
 ```
+
+> Hook 合併是「附加式」的：既有的 `settings.json` / `hooks.json` 內容、既有 Hook 與規則檔文字全部保留，改動前先備份，重跑不產生任何差異。細節見 [`docs/06-harness-hooks.md`](06-harness-hooks.md)。
 
 編輯 `~/.config/f-team/config.env`（首次自動建立、後續永不覆蓋），填入你的受保護母目錄與 Repo 對照：
 
@@ -60,7 +63,7 @@ chmod 0600 "$HOME/.config/f-team/config.env"
 ```
 
 ```bash
-# ~/.config/f-team/config.env 核心欄位範例
+# ~/.config/f-team/config.env 核心欄位範例（FTEAM_PROTECTED_ROOTS 預設即為 $HOME/repos）
 FTEAM_WORKSPACE_ROOT="$HOME/workspaces"
 FTEAM_PROTECTED_ROOTS="$HOME/repos"
 FTEAM_TMP_DIR="$HOME/.cache/factory-tmp"
@@ -80,17 +83,15 @@ f-check .                                                      # 開 PR 前完�
 
 ---
 
-## Step 3：多執行器掛載（Pattern B 全域規則 + 安全 Hook + 選配 MCP）與優雅降級
+## Step 3：多執行器掛載（Pattern B 全域規則 + Hook 自動安裝 + 選配 MCP）與優雅降級
 
-### 3.1 建立 Pattern B 本機規則指標（永遠在 Git 之外）
+### 3.1 Pattern B 本機規則指標（永遠在 Git 之外）
+
+Step 2 的 `--init-pointer` 已經建立 `~/.config/f-team/LOCAL-FACTORY-POINTER.md` 並軟連結到各已安裝執行器的全域規則檔。編輯它填入你的本機路徑與專案對照即可（檔尾的受管護欄區塊由 `f-hooks install` 維護，區塊外可自由修改）。
 
 ```bash
-# 複製 Pattern B 範本至本機設定目錄（絕不提交至公開或專案 Git）
-cp -n "$HOME/workspaces/F-Team/templates/pattern-b/LOCAL-FACTORY-POINTER.md.example" \
-      "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-
-# 編輯你的本機路徑與專案對照後，軟連結至本機「已安裝」的各執行器（未安裝者自動跳過）
-# 安全預設：若目的地已有你既有的規則檔或指向別處的軟連結，f-bootstrap 會印出原目標並跳過（需加 --force 才會取代）
+# 指標檔放在別處時改用 --link-rules；目的地若已有你自己的規則檔或指向別處的軟連結，一律不取代
+# （軟連結需加 --force 才會換掉；既有一般檔案則改為在檔尾插入受管護欄區塊）
 f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 ```
 
@@ -100,16 +101,21 @@ f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 
 ### 3.2 各執行器 Hook、全域規則與選配 MCP 對照
 
-> `install.sh` 與 `f-bootstrap` **絕不自動覆寫你既有的 Hook JSON 或個人軟連結**；請依你實際安裝的執行器手動合併：
+`f-bootstrap` 已自動完成下表的 Hook 與規則掛載；隨時可重跑 `f-hooks install`，並用 `f-hooks verify` 體檢：
 
-| 執行器 | Pattern B 全域規則軟連結 | PreToolUse 安全 Hook（合併進設定） | 宣告式規則／權限 | 選配共用 MCP 設定檔 |
+| 執行器 | Pattern B 全域規則檔 | Hook 設定（自動合併） | 宣告式規則／權限（自動安裝） | 選配共用 MCP |
 |---|---|---|---|---|
-| **Claude Code** | `~/.claude/CLAUDE.md` | [`hooks/claude-settings.example.json`](../hooks/claude-settings.example.json) → `~/.claude/settings.json` | 同 `settings.json` | `~/.claude.json`（或 `claude mcp add`） |
-| **Codex** | `~/.codex/AGENTS.md` | [`hooks/codex-hooks.example.json`](../hooks/codex-hooks.example.json) → `~/.codex/hooks.json` | [`hooks/codex-safety.example.rules`](../hooks/codex-safety.example.rules) → `~/.codex/rules/f-team-safety.rules` | `~/.codex/config.toml` |
-| **Antigravity / Gemini** | `~/.gemini/GEMINI.md` | [`hooks/antigravity-hooks.example.json`](../hooks/antigravity-hooks.example.json) → `~/.gemini/config/hooks.json` | Hook 群組內宣告 | `~/.gemini/config/mcp.json` |
-| **Grok CLI** | `~/.grok/GROK.md` | [`hooks/grok-hook.example.json`](../hooks/grok-hook.example.json) → `~/.grok/hooks.json` | [`hooks/grok-config.example.toml`](../hooks/grok-config.example.toml) → `~/.grok/config.toml` | `~/.grok/config.toml` |
+| **Claude Code** | `~/.claude/CLAUDE.md` | `~/.claude/settings.json` | — | `claude mcp add tt-hub -- tt mcp` |
+| **Codex** | `~/.codex/AGENTS.md` | `~/.codex/hooks.json` | `~/.codex/rules/f-team-safety.rules` | `codex mcp add tt-hub -- tt mcp` |
+| **Antigravity / Gemini** | `~/.gemini/config/GEMINI.md`、`~/.gemini/GEMINI.md` | `~/.gemini/config/hooks.json`（具名群組） | Hook 群組內宣告 | 依 `tracking-task/examples/hub-mcp-client-configs.json` 合併 |
+| **Grok CLI** | `~/.grok/AGENTS.md` | `~/.grok/hooks/f-team-safety-guard.json`、`~/.grok/hooks/f-team-lifecycle.json` | `~/.grok/config.toml` `[permission]`（僅在你尚未自訂時附加） | 同上 |
 
-**選配心跳 Hook & 共用 MCP**：若配對 [`tracking-task` (`tt`)](PAIRING-WITH-TRACKING-TASK.md)，可把 `tt-hook-ping.sh` 與 9 工具 `tt-mcp` 掛進同一批設定檔；**不裝任何 MCP 也能 100% 獨立運作**。
+- 安裝的 Hook：`PreToolUse` 安全閘門（含受保護母目錄攔截）＋ 生命週期 Hook（開場防掉球與決策記憶提醒、40% Context 交接提醒、`tt` 心跳轉送）。
+- 沒有對應原生 Hook 的執行器，改由規則檔裡的受管護欄區塊提供等效規則；區塊缺漏時體檢會標 `WARN`。
+- Codex 首次啟動會要求核准新 Hook；Grok 的全域 Hook 需在專案內 `/hooks-trust` 後才執行。
+- [`hooks/`](../hooks/) 內的範例檔僅供參考與手動比對，不需要再手動合併。
+
+**選配心跳 & 共用 MCP**：配對 [`tracking-task` (`tt`)](PAIRING-WITH-TRACKING-TASK.md) 後，生命週期 Hook 會自動把心跳轉送給 `tt-hook-ping.sh`；9 工具 `tt-mcp` 為選配，**不裝任何 MCP 也能 100% 獨立運作**。
 
 ### 3.3 只安裝 1–2 種執行器時的優雅降級指南（Graceful Fallback）
 
@@ -191,23 +197,26 @@ fi
 ## Step 5：可重現 Bootstrap 與 100% 唯讀驗證（達到 `0 FAIL`）
 
 ```bash
-# 1. 任何時候都可以先乾跑再套用（完全冪等，絕不覆蓋既有 config.env、Hook JSON 或外部軟連結）
-f-bootstrap --dry-run --with-skills --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
-f-bootstrap --with-skills --init-decisions --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" --verify
+# 1. 任何時候都可以先乾跑再套用（完全冪等：既有 config.env 不覆蓋、Hook 設定只做附加式合併、外部軟連結不取代）
+f-bootstrap --dry-run --with-skills --init-pointer
+f-bootstrap --with-skills --init-pointer --init-decisions --verify
 
 # 2. 獨立執行 100% 唯讀驗證（絕不寫檔、絕不建目錄、SQLite 嚴格使用 ?mode=ro）
 f-verify
 f-verify --json
+f-hooks verify          # 只看 Hook 類設定
+f-hooks status          # 各執行器最後一次真的觸發 Hook 的時間
 ```
 
 ### 你的個人工廠就緒檢查表（How to Verify Your Factory Is Ready — `0 FAIL`）
 
 - [ ] **`f-verify` 回傳退出碼 `0` 且 `summary.fail == 0`**。
-- [ ] **`cli_tools` = `PASS`**：全部 12 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
+- [ ] **`cli_tools` = `PASS`**：全部 14 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
 - [ ] **`config_env` = `PASS`**：`~/.config/f-team/config.env` 存在且已設定 `FTEAM_PROTECTED_ROOTS`。
 - [ ] **`portable_skills` = `PASS`**：`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
 - [ ] **`safety_guard_smoke` = `PASS`**：`f-guard-safety.py` 實測成功攔截 `git push --force` 且放行合法 feature branch push。
-- [ ] **已安裝執行器（`runner_*`）= `PASS`**（未安裝者顯示 `SKIP` 屬正常優雅降級；壞掉的斷裂軟連結會直接報 `FAIL`）。
+- [ ] **已安裝執行器（`runner_*`）= `PASS`**，且其 `hooks_*`（Hook 已接線）、`hook_exec_*`（已安裝的指令實際執行正確）、`guardrails_*`（規則檔含護欄區塊）皆為 `PASS`（未安裝者顯示 `SKIP` 屬正常優雅降級；斷裂軟連結或壞掉的 JSON 會直接報 `FAIL`）。
+- [ ] **開一個工作階段後 `f-hooks status` 顯示該執行器已觸發過 Hook**（Codex／Grok 需先核准或信任）。
 - [ ] **`orca_bots` = `PASS`**：6 角色（或你的子集合）`~/.orca/bots/*/SOUL.md` 已就位。
 - [ ] **`protected_roots_hygiene` = `PASS`**：受保護母目錄頂層無任何散檔或 `tmp-*` 暫存夾。
 - [ ] **`webhook_env_perms` = `PASS`（或 `SKIP`）**：若啟用跨機 SRE Webhook，`~/.config/f-team/webhook.env` 權限為 `0600`。

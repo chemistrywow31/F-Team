@@ -1,6 +1,8 @@
 # 03 — End-to-End Workflows（7 階段流水線、決策循環與 Same-SHA 合併閉環）
 
-本文件詳解 `F-Team` 的 7 階段流水線、Decision-Before-Ask 決策循環、C0–C3 複雜度與 PR 審查路由、Same-SHA 直接 Squash 合併閉環、Flow B 0-to-1 開案與 40% Context 交接協議。
+本文件詳解 `F-Team` 的 7 階段流水線、Decision-Before-Ask 決策循環、C0–C3 複雜度與 PR 審查路由、動態模型選擇、`--after` 自動接力、Same-SHA 直接 Squash 合併閉環、Flow B 0-to-1 開案與 40% Context 交接協議。
+
+> 給 LLM 逐條照做的精簡版在 [`docs/LLM-OPERATIONS.md`](LLM-OPERATIONS.md)。
 
 > 想看完整單一專案（`acme-shop`）的逐條指令與產物演練？請見 [`docs/WALKTHROUGH-E2E.md`](WALKTHROUGH-E2E.md)。
 
@@ -64,12 +66,20 @@ f-task-sync board <project>
 f-task-sync add <project> "Implement OAuth callback validation" --stage dispatch --complexity C2 --runner claude
 cat docs/CODEMAP.md
 ```
+> **原地更新，不重複開單**：看板上已有同主題且尚未開始（`waiting` / `ready` / `todo`）的任務時，追加需求一律用 `f-task-sync update <id> --append-note "<追加需求>"`（必要時加 `--title`）原地更新，**不要**再 `add` 一張重複任務。省略 state 即保留目前狀態，不產生多餘的狀態轉換。配對 `tt` 時同理：優先 `tt-sync update` 原地更新，而非 `tt-sync add`。
+
 1. 先讀實際受影響模組並查 `f-decide match`，能自己查到的絕不問人。
 2. 仍有歧義則套用 [`skills/grill-me/SKILL.md`](../skills/grill-me/SKILL.md) 做 1–2 輪精準收斂。
 3. 依 [`templates/pattern-b/active/CONTRACT-TEMPLATE.md`](../templates/pattern-b/active/CONTRACT-TEMPLATE.md) 凍結 ≤60 行契約於 `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md`。
 
 ### Step 2 (`dev` -> `test`) — 隔離工作樹、三段 0-Token L2 與分級實測
 - **預設循序垂直切片**（C0 / C1 / 檔案重疊 C2）：PR-1 合併清理後才從最新 `origin/main` 開 PR-2。
+- **`--after` 自動接力**：把後續切片先掛在前一顆之後，前一顆 `done` 時自動由 `waiting` 轉為可開工，不需要人工記得接續：
+  ```bash
+  PR1="$(f-task-sync add <project> "PR-1: schema" --stage spec --complexity C2 | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+  f-task-sync add <project> "PR-2: API" --stage spec --complexity C2 --after "$PR1"   # state=waiting, wait_for=after:<PR1>
+  f-task-sync update "$PR1" done --sha <merge_sha>                                    # 輸出含 "relayed": ["<PR2>"]
+  ```
 - **條件式並行**（檔案完全互斥的多模組 C2/C3）：先在契約鎖定 `File Ownership Matrix`，於 `$HOME/workspaces/<project>/` 開 2–3 條隔離 Worktree，完工後派駐唯讀 Verifier 做整合實測（最多 2 輪自動修補 `HIGH` 缺陷）。
 - **三段 0-Token L2 自動閘門**：
   1. `f-pre-commit`（`git commit` 瞬間 <2 秒檢查 staged lint、語法、機密檔）
@@ -85,6 +95,19 @@ cat docs/CODEMAP.md
   - **保密／本地限定／不可推送專案**：**強制使用本機唯讀 `/code-review` 或獨立唯讀工作階段，嚴禁 `git push` 或開遠端 PR**。
   - **額度受限降級**：切換至另一個高階執行器（Codex / Antigravity / Grok）的獨立唯讀工作階段完成審查。
 - **高階終審門檻**：`C3` 必過 **`Architect` 終審**；**僅重大新頁或視覺大改版**加過 **`UI-Director`**。
+
+### 動態模型選擇（複雜度 × 任務類型 × 額度）
+依任務決定模型等級與推論深度，不靠習慣；等級為通用代稱，請對應到你各執行器實際提供的模型：
+
+| 任務類型 | C0 | C1 | C2 | C3 |
+|---|---|---|---|---|
+| 接單、路由、狀態註記 | 快速 · `low` | 快速 · `low` | 標準 · `low` | 標準 · `medium` |
+| 規格、契約、切片 | — | 標準 · `medium` | 高階 · `medium` | 最高階 · `high` |
+| 實作與測試 | 快速 · `low` | 標準 · `medium` | 高階 · `medium/high` | 最高階 · `high` |
+| 獨立審查 | 免審 | 不低於實作者 · `low/medium` | 高階 · `medium/high` | 最高階 · `high` + `Architect` 終審 |
+| 確定性檢查（lint、合併驗證、巡檢） | 0-Token CLI | 0-Token CLI | 0-Token CLI | 0-Token CLI |
+
+**額度不足時的降級順序**：(1) 同等級、換另一個執行器的獨立唯讀工作階段（審查與 C3 一律走這條）→ (2) 同模型降低推論深度（僅限 C0/C1 實作，審查與 C3 不適用）→ (3) 停車：`f-task-sync update <id> waiting --wait-for "quota reset <time>" --next "<接續步驟>"`，改做下一張可開工任務。絕不默默降級，`xhigh` 只在一般深度卡關後才用。
 
 ### Step 4 (`review` -> `deploy` / `done`) — Same-SHA 直接 Squash 合併與安全清理
 只要**同一顆 `head SHA`** 同時具備：獨立 Review `SHIP` + 適用終審（C3 `Architect`／重大 UI `UI-Director`）+ CI 綠燈 → **立即執行合併與清理四連閉環**：
@@ -110,10 +133,10 @@ f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則
 ---
 
 ## 5. 40% Context 交接協議（跨 Runner 無縫切換）
-當單一對話接近 **40% 上下文**、切換執行器或因阻塞暫停時：
+當單一對話接近 **40% 上下文**、切換執行器或因阻塞暫停時（已安裝的生命週期 Hook 會在可取得用量的執行器上於達到門檻時自動提醒，門檻可用 `FTEAM_HANDOFF_PCT` 調整；其餘執行器依規則檔護欄區塊執行，見 [`docs/06-harness-hooks.md`](06-harness-hooks.md)）：
 1. 確保工作樹乾淨或已 commit 至 feature branch。
 2. 更新契約檔底部 `Handoff State`（`Last Runner`、`Branch / Head SHA`、`Checks Run`、`NOT_RUN`、`Next Exact Step`、`Blocker`）。
-3. 執行 `f-task-sync update <id> <stage> --next "<下一步>"`。
+3. 執行 `f-task-sync update <id> --next "<下一步>"`（省略 state 即保留目前狀態）。
 4. 下一棒新對話只需讀 `AGENTS.md` + `docs/CODEMAP.md` + 契約檔 + `git log -n 5` 即可無縫接續（文件與 Git 衝突時以 Git 為準）。
 
 ---

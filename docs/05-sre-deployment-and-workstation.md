@@ -71,7 +71,7 @@ flowchart LR
 1. **Workstation Architecture & Rebuild SSOT**（[`templates/workstation/WORKSTATION-SSOT.template.md`](../templates/workstation/WORKSTATION-SSOT.template.md)）：
    - 存放於你的**私有**工作站備份倉（絕不入公開倉），記錄主機拓樸、目錄樹、已裝 Runner 與 Pattern B 軟連結、`launchd`/`cron` 排程、Bot 名單與裸機重建步驟。**零機密**。
 2. **Idempotent Bootstrap + 100% Read-Only Verify**（`bin/f-bootstrap` + `bin/f-verify`）：
-   - `f-bootstrap --dry-run` 預覽變更；`f-bootstrap --with-skills --init-decisions --link-rules ... --verify` 冪等套用（且預設絕不覆蓋既有的外部軟連結，需明確 `--force`）。
+   - `f-bootstrap --dry-run` 預覽變更；`f-bootstrap --with-skills --init-pointer --init-decisions --verify` 冪等套用（Hook 設定只做附加式合併並先備份；預設絕不覆蓋既有的外部軟連結，需明確 `--force`）。
    - `f-verify --json` 嚴格唯讀（零寫檔、SQLite `?mode=ro`、斷裂軟連結必報 `FAIL`），重建完成唯一驗收標準為 **`0 FAIL`**。
 3. **Zero-Secret Manual Checklist**（[`templates/workstation/MANUAL-SECRETS-CHECKLIST.md`](../templates/workstation/MANUAL-SECRETS-CHECKLIST.md)）：
    - 明確列出需從密碼管理器手動還原的 `chmod 0600` 檔案（SSH key、`config.env`、`webhook.env`、各專案 `.env`）與互動登入指令（`orca`、`gh auth login`、各 AI Runner 登入），清單本身不存任何真實值。

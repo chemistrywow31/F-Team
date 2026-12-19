@@ -24,17 +24,23 @@ git clone <F-Team-repo-url> "$HOME/workspaces/F-Team"
 cd "$HOME/workspaces/F-Team"
 
 # 1. 先乾跑確認要建立的目錄與軟連結（不修改任何檔案）
-./bin/f-bootstrap --dry-run --with-skills --init-decisions
+./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
-# 2. 實際安裝（連結全部 12 支 f-* CLI、4 份可攜式 Skills、建立 factory-tmp、初始化 config.env 與 Decision Brain）
-./bin/f-bootstrap --with-skills --init-decisions
-
-# 3. 選配：軟連結你的 Pattern B 本機規則指標到所有已安裝執行器，並跑 100% 唯讀驗證
-# cp templates/pattern-b/LOCAL-FACTORY-POINTER.md.example ~/.config/f-team/LOCAL-FACTORY-POINTER.md
-# f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" --verify
+# 2. 實際安裝（連結全部 14 支 f-* CLI、4 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
+#    各已安裝執行器的 Hook 與護欄規則、Decision Brain），並跑 100% 唯讀驗證
+./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
 ```
 
-> 亦可直接呼叫 `./install.sh --dry-run` 或 `./install.sh --with-skills --with-claude --with-grok --prefix /custom/dir`。
+| `f-bootstrap` 旗標 | 作用 |
+|---|---|
+| `--init-pointer` | 指標檔不存在時由範本建立 `~/.config/f-team/LOCAL-FACTORY-POINTER.md` 並軟連結到各執行器 |
+| `--link-rules FILE` | 改用放在別處的指標檔 |
+| `--with-claude` / `--with-codex` / `--with-agy` / `--with-grok` | 即使該執行器設定目錄尚不存在也強制接線，並連結其專屬 skills 目錄 |
+| `--no-hooks` | 略過 `f-hooks install`（預設會接線） |
+| `--force` | 允許取代指向別處的既有軟連結（會印出原目標） |
+| `--prefix DIR` | CLI 安裝到 `DIR/bin`；Hook 指令也會寫成該路徑 |
+
+> 亦可直接呼叫 `./install.sh --dry-run` 或 `./install.sh --with-skills --with-hooks --with-claude --with-grok --prefix /custom/dir`（`install.sh` 需加 `--with-hooks` 才會接線 Hook）。
 
 確認 `~/.local/bin` 已在 `PATH` 內，並執行唯讀驗證：
 ```bash
@@ -72,14 +78,25 @@ FTEAM_REPO_MAP="acme-shop=your-org/acme-shop"
 
 ---
 
-## 4. 串接各執行器安全 Hook（L1 防線）與優雅降級
+## 4. 各執行器 Hook（L1 防線 + 生命週期）自動安裝與優雅降級
 
-`install.sh` / `f-bootstrap` **絕不自動覆寫**你的編輯器或 CLI Hook JSON，請依實際安裝的執行器手動合併（未安裝者自動跳過，見 [`docs/QUICKSTART-ORCA.md`](QUICKSTART-ORCA.md) 優雅降級表）：
+`f-bootstrap` 預設會執行 `f-hooks install`，把安全閘門與生命週期 Hook **附加式合併**進已安裝執行器的設定（既有內容全部保留、先備份、可重跑），並把護欄規則區塊寫進各自的全域規則檔。未安裝的執行器自動跳過。完整盤點、合併保證與需手動處理的項目見 [`docs/06-harness-hooks.md`](06-harness-hooks.md)。
 
-- **Claude Code**：[`hooks/claude-settings.example.json`](../hooks/claude-settings.example.json) → `~/.claude/settings.json`
-- **Antigravity / Gemini**：[`hooks/antigravity-hooks.example.json`](../hooks/antigravity-hooks.example.json) → `~/.gemini/config/hooks.json`
-- **Codex**：[`hooks/codex-hooks.example.json`](../hooks/codex-hooks.example.json) → `~/.codex/hooks.json`，並複製 [`hooks/codex-safety.example.rules`](../hooks/codex-safety.example.rules) → `~/.codex/rules/f-team-safety.rules`
-- **Grok CLI**：[`hooks/grok-hook.example.json`](../hooks/grok-hook.example.json) → `~/.grok/hooks.json`，並合併 [`hooks/grok-config.example.toml`](../hooks/grok-config.example.toml) → `~/.grok/config.toml`
+```bash
+f-hooks install --dry-run     # 預覽
+f-hooks install               # 套用（冪等）
+f-hooks verify                # 唯讀體檢
+f-hooks uninstall             # 只移除 F-Team 自己裝的項目
+```
+
+| 執行器 | Hook 設定 | 規則檔 | 宣告式政策 |
+|---|---|---|---|
+| **Claude Code** | `~/.claude/settings.json` | `~/.claude/CLAUDE.md` | — |
+| **Codex** | `~/.codex/hooks.json` | `~/.codex/AGENTS.md` | `~/.codex/rules/f-team-safety.rules` |
+| **Antigravity / Gemini** | `~/.gemini/config/hooks.json` | `~/.gemini/config/GEMINI.md`、`~/.gemini/GEMINI.md` | — |
+| **Grok CLI** | `~/.grok/hooks/f-team-*.json` | `~/.grok/AGENTS.md` | `~/.grok/config.toml` `[permission]` |
+
+[`hooks/`](../hooks/) 內的 `*.example.*` 保留作為參考格式（[Claude](../hooks/claude-settings.example.json)、[Codex](../hooks/codex-hooks.example.json) + [規則](../hooks/codex-safety.example.rules)、[Antigravity](../hooks/antigravity-hooks.example.json)、[Grok](../hooks/grok-hook.example.json) + [權限](../hooks/grok-config.example.toml)）。
 
 ### 驗證 Hook 與 Decision Brain 運作正常
 ```bash
@@ -93,6 +110,9 @@ echo '{"tool_name":"Bash","tool_input":{"command":"git push -u origin feat/x"}}'
 
 # 3. Decision Brain 應命中內建 security_redline 回傳 MUST_ASK
 f-decide match --project acme-shop --topic "deploy migration to production"
+
+# 4. 生命週期 Hook 應回傳含工廠護欄提醒的 JSON
+echo '{"cwd":"'"$PWD"'"}' | f-hook-lifecycle --runtime claude --event session-start
 ```
 
 ---
@@ -101,7 +121,7 @@ f-decide match --project acme-shop --topic "deploy migration to production"
 
 ```bash
 cd "$HOME/repos/<your-project>"
-ln -sf "$HOME/.local/bin/f-pre-commit" .git/hooks/pre-commit   # 自動涵蓋所有 git worktree
+f-hooks install --repo .                                        # 掛上 f-pre-commit（既有 pre-commit 不會被取代）；自動涵蓋所有 git worktree
 f-codemap . --write                                            # 產生 <=160 行 docs/CODEMAP.md
 gh repo edit <owner>/<repo> --delete-branch-on-merge=true      # 合併後自動刪除遠端分支
 ```
