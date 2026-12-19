@@ -42,6 +42,109 @@ class TestTaskSync(unittest.TestCase):
         )
         return proc.stdout
 
+    def run_cli_fail(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(TASK_SYNC), "--db", str(self.db), *args],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+
+    def task_row(self, task_id: str) -> dict:
+        conn = sqlite3.connect(str(self.db))
+        conn.row_factory = sqlite3.Row
+        try:
+            return dict(conn.execute("SELECT * FROM task WHERE id = ?", (task_id,)).fetchone())
+        finally:
+            conn.close()
+
+    def test_after_chain_queues_children_and_auto_relays_when_parents_close(self) -> None:
+        self.run_cli("add", "acme", "PR-1 skeleton", "--id", "p1", "--stage", "dev")
+        c2 = json.loads(self.run_cli("add", "acme", "PR-2 api", "--id", "p2", "--after", "p1"))
+        self.assertEqual(c2["state"], "waiting")
+        self.assertEqual(c2["meta"]["after"], "p1")
+        self.assertEqual(self.task_row("p2")["wait_for"], "after:p1")
+        # Repeatable and comma-separated forms are both accepted
+        c3 = json.loads(self.run_cli("add", "acme", "PR-3 ui", "--id", "p3", "--after", "p1", "--after", "p2"))
+        c4 = json.loads(self.run_cli("add", "acme", "PR-4 docs", "--id", "p4", "--after", "p1,p2"))
+        self.assertEqual((c3["meta"]["after"], c4["meta"]["after"]), ("p1,p2", "p1,p2"))
+        board = self.run_cli("board", "acme")
+        self.assertIn("[WAITING] p2", board)
+        self.assertIn("after:p1", board)
+
+        # Unknown or self-referencing parents are rejected (a typo must not silently drop the chain)
+        bad = self.run_cli_fail("add", "acme", "typo", "--after", "nope")
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("--after task not found: nope", bad.stderr)
+        self.assertEqual(self.run_cli_fail("add", "acme", "self", "--id", "s1", "--after", "s1").returncode, 2)
+
+        # Closing p1 relays only p2 (p3/p4 still wait on p2)
+        done1 = json.loads(self.run_cli("update", "p1", "done", "--sha", "aaa111"))
+        self.assertEqual(done1["relayed"], ["p2"])
+        self.assertEqual(self.task_row("p2")["state"], "ready")
+        self.assertIsNone(self.task_row("p2")["wait_for"])
+        self.assertEqual(self.task_row("p3")["state"], "waiting")
+
+        done2 = json.loads(self.run_cli("update", "p2", "done"))
+        self.assertEqual(sorted(done2["relayed"]), ["p3", "p4"])
+        self.assertIn("unblocked", self.task_row("p3")["next_action"])
+
+        # A child added after its parents already closed starts ready, keeping the lineage in meta
+        late = json.loads(self.run_cli("add", "acme", "PR-5 follow-up", "--id", "p5", "--after", "p1"))
+        self.assertEqual(late["state"], "ready")
+        self.assertEqual(late["meta"]["after"], "p1")
+
+        # --after on update re-queues a not-yet-started task behind an open parent
+        self.run_cli("add", "acme", "PR-6", "--id", "p6")
+        requeued = json.loads(self.run_cli("update", "p6", "--after", "p3"))
+        self.assertEqual(requeued["state"], "waiting")
+        self.assertEqual(json.loads(self.run_cli("update", "p3", "done"))["relayed"], ["p6"])
+
+    def test_update_without_state_edits_in_place_and_never_transitions(self) -> None:
+        self.run_cli("add", "acme", "Export report", "--id", "q1", "--runner", "claude")
+        self.run_cli("add", "acme", "Parent", "--id", "q0", "--stage", "dev")
+        self.run_cli("update", "q1", "--after", "q0")
+        before = self.task_row("q1")
+        self.assertEqual(before["state"], "waiting")
+
+        out = json.loads(self.run_cli("update", "q1", "--title", "Export report (CSV + XLSX)",
+                                      "--append-note", "Owner also wants XLSX output"))
+        self.assertEqual((out["prev_state"], out["state"], out["state_changed"]), ("waiting", "waiting", False))
+        self.assertEqual(out["title"], "Export report (CSV + XLSX)")
+        self.assertNotIn("relayed", out)
+        after = self.task_row("q1")
+        self.assertEqual(after["title"], "Export report (CSV + XLSX)")
+        for col in ("state", "runner", "wait_for", "next_action", "handoff_ref", "term", "paused"):
+            self.assertEqual(after[col], before[col], f"in-place edit must not touch '{col}'")
+
+        # Notes accumulate (untruncated) instead of replacing each other
+        long_note = "second requirement " + "x" * 400
+        self.run_cli("update", "q1", "--append-note", long_note)
+        shown = json.loads(self.run_cli("show", "q1", "--json"))
+        self.assertEqual(shown["notes"], ["Owner also wants XLSX output", long_note])
+        self.assertEqual(shown["task"]["state"], "waiting")
+        kinds = [e["kind"] for e in shown["events"]]
+        self.assertEqual(kinds.count("note"), 2)
+        self.assertEqual(kinds.count("retitle"), 1)
+        self.assertNotIn("progress", kinds[kinds.index("retitle"):], "no spurious transition event")
+        self.assertIn("note 2: second requirement", self.run_cli("show", "q1"))
+
+        # Same works on ready/todo tasks, and no duplicate task appears on the board
+        self.run_cli("add", "acme", "Another", "--id", "q2")
+        ready = json.loads(self.run_cli("update", "q2", "--append-note", "more scope", "--next", "start after lunch"))
+        self.assertEqual((ready["state"], ready["state_changed"]), ("ready", False))
+        self.assertEqual(self.task_row("q2")["next_action"], "start after lunch")
+        self.assertEqual(json.loads(self.run_cli("board", "acme", "--json"))["count"], 3)
+
+        # A bare `update <id>` is a usage error, and unknown IDs still fail
+        bare = self.run_cli_fail("update", "q2")
+        self.assertEqual(bare.returncode, 2)
+        self.assertIn("nothing to update", bare.stderr)
+        self.assertEqual(self.run_cli_fail("update", "missing", "--append-note", "x").returncode, 2)
+
+        # Passing a state together with the edit flags still performs the transition
+        both = json.loads(self.run_cli("update", "q2", "dev", "--append-note", "kickoff"))
+        self.assertEqual((both["state"], both["state_changed"], both["meta"]["stage"]), ("running", True, "dev"))
+
+
     def test_self_init_add_board_update_done_and_archive_stale(self) -> None:
         # Board works immediately on a brand-new nonexistent DB
         empty_board = json.loads(self.run_cli("board", "--json"))
