@@ -34,6 +34,7 @@ WITH_GROK=0
 WITH_CODEX=0
 WITH_AGY=0
 WITH_HOOKS=0
+HOOKS_BY_CALLER=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -49,6 +50,7 @@ while [ $# -gt 0 ]; do
     --with-codex) WITH_CODEX=1; WITH_SKILLS=1; shift ;;
     --with-agy) WITH_AGY=1; shift ;;
     --with-hooks) WITH_HOOKS=1; shift ;;
+    --hooks-by-caller) HOOKS_BY_CALLER=1; shift ;;  # internal: f-bootstrap wires hooks in its own step
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -168,6 +170,8 @@ if [ "$WITH_HOOKS" = "1" ]; then
   HOOK_ARGS=(install --prefix "$PREFIX" --runners "$HOOK_RUNNERS")
   [ "$DRY_RUN" = "1" ] && HOOK_ARGS+=(--dry-run)
   python3 "${SCRIPT_DIR}/bin/f-hooks" "${HOOK_ARGS[@]}"
+elif [ "$HOOKS_BY_CALLER" = "1" ]; then
+  echo "  [later] Runner hooks are wired by f-bootstrap right after the rule mounts."
 else
   echo "  [skip] Re-run with --with-hooks (or run 'f-hooks install') to wire the safety guard,"
   echo "         lifecycle hooks and guardrail rules into Claude Code / Codex / Antigravity / Grok."

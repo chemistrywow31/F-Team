@@ -175,6 +175,7 @@ INSTALL_ARGS=(--prefix "$PREFIX")
 [ "$WITH_CLAUDE" = "1" ] && INSTALL_ARGS+=(--with-claude)
 [ "$WITH_GROK" = "1" ] && INSTALL_ARGS+=(--with-grok)
 [ "$WITH_CODEX" = "1" ] && INSTALL_ARGS+=(--with-codex)
+[ "$WITH_HOOKS" = "1" ] && INSTALL_ARGS+=(--hooks-by-caller)
 bash "$INSTALLER" "${INSTALL_ARGS[@]}"
 
 echo ""
