@@ -3,6 +3,8 @@
 > **前提假設**：你已經安裝好 **Orca**（以及 `git`、`python3` 3.10+、`bash`；建議一併安裝 `gh`、`ruff`、`gitleaks`）。
 > 照著這份手冊從頭到尾操作，即可 100% 複製整套個人軟體工廠，並以 100% 唯讀的 `f-verify` 驗證達到 **`0 FAIL`**。
 >
+> **想交給 Coding Agent 一次裝好並健檢？** 讓它讀 [`AGENT-README.md`](../AGENT-README.md)，並照 [`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) Skill 執行（安裝 → 健檢與安全修復 → 30 秒煙測）。
+>
 > **想要升級成 8-bit 實況看板 + 0-Token 背景感知 + 自架跨機 Hub？** 完成本手冊後可無縫配對 **`tracking-task` (`tt`)**，請見 [`docs/PAIRING-WITH-TRACKING-TASK.md`](PAIRING-WITH-TRACKING-TASK.md)。
 
 ---
@@ -31,7 +33,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | `$HOME/repos/` | 受保護的正式 Repo 主檢出母目錄（寫入 `FTEAM_PROTECTED_ROOTS`） | **零散檔、零 `tmp-*` / `rv-*`、零手動 worktree**（由 `f-guard-safety.py` 強制攔截） |
 | `$HOME/workspaces/<repo>/` | Orca 與 Git 隔離子工作樹（child worktrees） | 合併後立即由 `f-gc` 清理 |
 | `$HOME/.local/bin/` | `F-Team` 全套零依賴 CLI（`f-*`）軟連結 | 由 `install.sh` / `f-bootstrap` 冪等管理 |
-| `$HOME/.agents/skills/` | 跨執行器共用技能（`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder`） | 單一正本軟連結 |
+| `$HOME/.agents/skills/` | 跨執行器共用技能（`factory-setup-doctor`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder`） | 單一正本軟連結 |
 | `$HOME/.cache/factory-tmp/` | 暫存檔、腳本實驗、編譯產物 | 排程自動清除 >7 天檔案 |
 
 ---
@@ -213,7 +215,7 @@ f-hooks status          # 各執行器最後一次真的觸發 Hook 的時間
 - [ ] **`f-verify` 回傳退出碼 `0` 且 `summary.fail == 0`**。
 - [ ] **`cli_tools` = `PASS`**：全部 14 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
 - [ ] **`config_env` = `PASS`**：`~/.config/f-team/config.env` 存在且已設定 `FTEAM_PROTECTED_ROOTS`。
-- [ ] **`portable_skills` = `PASS`**：`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
+- [ ] **`portable_skills` = `PASS`**：`factory-setup-doctor`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
 - [ ] **`safety_guard_smoke` = `PASS`**：`f-guard-safety.py` 實測成功攔截 `git push --force` 且放行合法 feature branch push。
 - [ ] **已安裝執行器（`runner_*`）= `PASS`**，且其 `hooks_*`（Hook 已接線）、`hook_exec_*`（已安裝的指令實際執行正確）、`guardrails_*`（規則檔含護欄區塊）皆為 `PASS`（未安裝者顯示 `SKIP` 屬正常優雅降級；斷裂軟連結或壞掉的 JSON 會直接報 `FAIL`）。
 - [ ] **開一個工作階段後 `f-hooks status` 顯示該執行器已觸發過 Hook**（Codex／Grok 需先核准或信任）。

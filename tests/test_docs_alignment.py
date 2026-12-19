@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
+from helpers import clean_env, load_script
+
 REPO = Path(__file__).resolve().parents[1]
 BIN = REPO / "bin"
+SKILLS = REPO / "skills"
+HUMAN_README = REPO / "README.md"
+AGENT_README = REPO / "AGENT-README.md"
+DOCTOR_SKILL = SKILLS / "factory-setup-doctor" / "SKILL.md"
 
 # Companion `tracking-task` commands that the docs are allowed to reference (its install-cli link list).
 KNOWN_TT = {
@@ -25,6 +34,7 @@ STALE = {
     "config/mcp.json": "unverified Antigravity MCP path",
     "12 支": "the CLI count is 14",
     "12 `f-": "the CLI count is 14",
+    "4 份可攜式": "the skill count is 5 (factory-setup-doctor was added)",
 }
 IN_PLACE_MARKERS = ("--append-note", "原地更新", "in place")
 QUEUED_STATES = re.compile(r"`waiting`\s*/\s*`ready`\s*/\s*`todo`")
@@ -35,6 +45,46 @@ TOKEN = re.compile(r"(?<![\w./-])((?:f|tt)-[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.py|
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")  # also matches optional forms such as `[--title]`
 SPLIT = re.compile(r"\|\||&&|[|;]|\$\(")
+HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
+FENCE = re.compile(r"^```(\w*)\s*$")
+
+# CLIs whose `--help` is side-effect free. Never add `f-new-project`, `f-check` or `f-pre-commit`:
+# they do not implement `--help` and would act on the argument instead.
+HELP_SAFE = (
+    "f-bootstrap", "f-codemap", "f-decide", "f-gc", "f-hook-lifecycle", "f-hooks", "f-notify",
+    "f-task-sync", "f-verify", "install.sh",
+)
+
+# `tracking-task` invocations the three entry files (README, AGENT-README, factory-setup-doctor) may use,
+# each checked against that repository's own `--help`. A command or flag outside this table fails the
+# suite, so the entry files cannot drift onto an unverified `tt` interface. Set FTEAM_TT_REPO to a
+# `tracking-task` checkout to re-verify the table against the live `--help` output.
+TT_PINNED: dict[str, set[str]] = {
+    "tt doctor": {"--harness", "--strict", "--json"},
+    "tt onboard install": {"--harness", "--dry-run"},
+    "tt mcp": set(),
+    "tt-sync add": {"--stage", "--complexity", "--no-wake"},
+    "tt-sync update": {"--append-note", "--note", "--no-wake"},
+    "tt-sync board": set(),
+    "tt-mem match": {"--project", "--no-record-hit", "--json"},
+    "tt-track migrate": {"--ai-native"},
+    "tt-sense": {"--dry-run"},
+    "tt-serve": {"--port"},
+    "install-cli": {"--dry-run", "--init-config", "--with-skills", "--with-hooks", "--harness", "--doctor"},
+    "install-ui": {"--python", "--port"},
+}
+TT_WITH_SUBCOMMANDS = ("tt", "tt-sync", "tt-mem", "tt-track")
+
+# Doctor check ids and message fragments the repair decision tree is keyed on.
+DOCTOR_CHECK_IDS = (
+    "hooks_<runner>", "hook_exec_<runner>", "guardrails_<runner>", "codex_rules", "grok_permissions",
+    "grok_legacy_hooks_file", "cli_tools", "config_env", "portable_skills", "factory_dirs",
+    "webhook_env_perms", "orca_bots", "protected_roots_hygiene", "decision_db_ro", "task_db_ro",
+)
+DOCTOR_MESSAGES = (
+    "heartbeat is sent twice", "config dir missing", "is not in your current PATH",
+    "which is never rewritten", "would not parse", "hook command(s) broken",
+)
 
 
 def tracked_markdown() -> list[Path]:
@@ -60,22 +110,90 @@ def code_segments(text: str) -> list[str]:
     return segments
 
 
-def invocations(text: str, prefix: str) -> list[tuple[str, list[str]]]:
-    """(command, [--flags]) for each documented invocation whose command starts with `prefix`."""
-    found: list[tuple[str, list[str]]] = []
+def command_lines(text: str) -> list[list[str]]:
+    """Word lists of every documented shell command, the command name (path stripped) first."""
+    found: list[list[str]] = []
     for segment in code_segments(text):
         for piece in SPLIT.split(segment.split(" # ")[0]):
             words = piece.strip().split()
             while words and (words[0] in {"python3", "bash", "sh"} or "=" in words[0]):
                 words = words[1:]
-            if not words:
-                continue
-            command = words[0].rsplit("/", 1)[-1].strip("\"'")
-            if not command.startswith(prefix):
-                continue
-            flags = [m.group(0) for w in words[1:] for m in [FLAG.search(w)] if m]
-            found.append((command, flags))
+            if words:
+                found.append([words[0].rsplit("/", 1)[-1].strip("\"'"), *words[1:]])
     return found
+
+
+def flags_of(words: list[str]) -> list[str]:
+    return [m.group(0) for w in words[1:] for m in [FLAG.search(w)] if m]
+
+
+def invocations(text: str, prefix: str) -> list[tuple[str, list[str]]]:
+    """(command, [--flags]) for each documented invocation whose command starts with `prefix`."""
+    return [(words[0], flags_of(words)) for words in command_lines(text) if words[0].startswith(prefix)]
+
+
+def heading_anchors(text: str) -> set[str]:
+    """Anchors GitHub generates for the headings of a Markdown file (fenced code ignored)."""
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        match = None if in_fence else HEADING.match(line)
+        if not match:
+            continue
+        slug = re.sub(r"[^\w\- ]", "", match.group(1).lower()).replace(" ", "-")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
+    return anchors
+
+
+def fenced_blocks(text: str) -> list[tuple[str, list[str]]]:
+    """(language, lines) of every fenced code block."""
+    blocks: list[tuple[str, list[str]]] = []
+    current: tuple[str, list[str]] | None = None
+    for line in text.splitlines():
+        fence = FENCE.match(line.strip())
+        if fence and current is None:
+            current = (fence.group(1), [])
+        elif fence:
+            blocks.append(current)
+            current = None
+        elif current is not None:
+            current[1].append(line)
+    return blocks
+
+
+def frontmatter(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return {}
+    fields: dict[str, str] = {}
+    for line in lines[1:lines.index("---", 1)]:
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def tt_key(words: list[str]) -> str | None:
+    """Pinned-table key for a `tracking-task` invocation; None when `words` is a bare mention or not `tt`."""
+    command = words[0]
+    if command not in TT_WITH_SUBCOMMANDS and not command.startswith("tt-") and command not in TT_PINNED:
+        return None
+    if len(words) == 1:
+        return None
+    if command not in TT_WITH_SUBCOMMANDS:
+        return command
+    bare = [w for w in words[1:3] if re.fullmatch(r"[a-z][a-z-]*", w)]
+    for size in (2, 1):
+        key = " ".join([command, *bare[:size]])
+        if len(bare) >= size and key in TT_PINNED:
+            return key
+    return " ".join(words[:2])
 
 
 class DocsAlignmentTests(unittest.TestCase):
@@ -88,10 +206,14 @@ class DocsAlignmentTests(unittest.TestCase):
         broken = []
         for path, text in self.docs.items():
             for target in LINK.findall(text):
-                if re.match(r"[a-z]+:", target) or target.startswith("#") or "<" in target:
+                if re.match(r"[a-z]+:", target) or "<" in target:
                     continue
-                if not (path.parent / target.split("#")[0]).exists():
+                rel, _, fragment = target.partition("#")
+                dest = (path.parent / rel) if rel else path
+                if not dest.exists():
                     broken.append(f"{path.relative_to(REPO)} -> {target}")
+                elif fragment and dest.suffix == ".md" and fragment not in heading_anchors(dest.read_text(encoding="utf-8")):
+                    broken.append(f"{path.relative_to(REPO)} -> {target} (no such heading)")
         self.assertEqual(broken, [])
 
     def test_documented_commands_exist(self) -> None:
@@ -146,7 +268,7 @@ class DocsAlignmentTests(unittest.TestCase):
 
     def test_rule_is_stated_in_the_core_guides(self) -> None:
         for rel in (
-            "README.md",
+            "AGENT-README.md",
             "docs/LLM-OPERATIONS.md",
             "docs/PAIRING-WITH-TRACKING-TASK.md",
             "docs/03-workflows.md",
@@ -181,6 +303,310 @@ class DocsAlignmentTests(unittest.TestCase):
         """Regenerating the map inside a linked worktree must not publish that folder's name."""
         title = (REPO / "docs" / "CODEMAP.md").read_text(encoding="utf-8").splitlines()[0]
         self.assertEqual(title, "# F-Team — Architecture & Helper Map (CODEMAP)")
+
+
+class HelpAlignmentTests(unittest.TestCase):
+    """Every documented `f-*` flag is accepted by the real `--help` of that command (and subcommand)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.docs = {path: path.read_text(encoding="utf-8") for path in tracked_markdown()}
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.env = clean_env(Path(cls._tmp.name))
+        cls._help: dict[tuple[str, ...], str] = {}
+
+    @classmethod
+    def help_text(cls, command: str, *sub: str) -> str:
+        key = (command, *sub)
+        if key not in cls._help:
+            path = REPO / command if command == "install.sh" else BIN / command
+            shebang = path.read_text(encoding="utf-8").splitlines()[0]
+            runner = "bash" if "bash" in shebang else sys.executable
+            proc = subprocess.run(
+                [runner, str(path), *sub, "--help"], env=cls.env, cwd=cls._tmp.name,
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            assert proc.returncode == 0, f"{' '.join(key)} --help exited {proc.returncode}: {proc.stderr}"
+            cls._help[key] = proc.stdout
+        return cls._help[key]
+
+    @classmethod
+    def subcommands(cls, command: str) -> set[str]:
+        choices = re.search(r"\{([a-z,-]+)\}", cls.help_text(command))
+        return set(choices.group(1).split(",")) if choices else set()
+
+    def test_help_is_side_effect_free(self) -> None:
+        for command in HELP_SAFE:
+            self.help_text(command)
+        self.assertEqual(list(Path(self._tmp.name).iterdir()), [], "--help must not write into HOME or the cwd")
+
+    def test_documented_flags_are_in_the_real_help_output(self) -> None:
+        missing = set()
+        checked = 0
+        for path, text in self.docs.items():
+            for words in command_lines(text):
+                command = words[0]
+                if command not in HELP_SAFE:
+                    continue
+                sub = next((w for w in words[1:] if w in self.subcommands(command)), None)
+                accepted = self.help_text(command) + (self.help_text(command, sub) if sub else "")
+                for flag in flags_of(words):
+                    checked += 1
+                    if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", accepted):
+                        missing.add(f"{path.relative_to(REPO)}: {' '.join(filter(None, (command, sub)))} {flag}")
+        self.assertEqual(sorted(missing), [])
+        self.assertGreater(checked, 100, "flag extraction found suspiciously few documented flags")
+
+
+class HumanAgentSplitTests(unittest.TestCase):
+    """README.md is for people, AGENT-README.md is for agents, and the two never drift apart."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.human = HUMAN_README.read_text(encoding="utf-8")
+        cls.agent = AGENT_README.read_text(encoding="utf-8")
+        cls.skill = DOCTOR_SKILL.read_text(encoding="utf-8")
+
+    def test_human_readme_is_short_and_carries_no_build_steps(self) -> None:
+        self.assertLessEqual(len(self.human.splitlines()), 120, "README.md is the skimmable human page")
+        languages = [language for language, _ in fenced_blocks(self.human)]
+        self.assertEqual(sorted(languages), ["mermaid", "text"], "build commands belong in AGENT-README.md")
+        for needle in ("f-bootstrap", "install.sh", "f-hooks install", "install-cli"):
+            self.assertNotIn(needle, self.human, f"README.md must not carry the build step {needle!r}")
+
+    def test_human_readme_hands_the_build_to_the_agent_readme(self) -> None:
+        self.assertIn("[`AGENT-README.md`](AGENT-README.md)", self.human)
+        self.assertRegex(self.human, r"詳細建置步驟與完整命令規格.*AGENT-README\.md")
+        for heading in ("## 為什麼要這樣用", "## 架構一覽", "## 你會用到的 Skills", "## 文件導覽"):
+            self.assertIn(heading, self.human)
+        for mechanism in ("**Harness**", "**Pattern B**", "**多執行器安全 Hook**", "`tracking-task`"):
+            self.assertIn(mechanism, self.human)
+
+    def test_copy_paste_prompt_is_three_lines_and_needs_no_installed_skill(self) -> None:
+        prompts = [lines for language, lines in fenced_blocks(self.human) if language == "text"]
+        self.assertEqual(len(prompts), 1)
+        prompt = prompts[0]
+        self.assertEqual(len(prompt), 3, "the starter prompt is exactly 3 lines")
+        self.assertTrue(all(line.strip() for line in prompt))
+        self.assertIn("AGENT-README.md", prompt[0])
+        self.assertIn("skills/factory-setup-doctor/SKILL.md", prompt[0])
+        self.assertTrue(AGENT_README.is_file() and DOCTOR_SKILL.is_file())
+
+    def test_human_readme_lists_every_skill_that_exists(self) -> None:
+        for skill in sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md")):
+            self.assertIn(f"[`{skill}`](skills/{skill}/SKILL.md)", self.human)
+
+    def test_agent_readme_covers_every_required_topic(self) -> None:
+        headings = [line for line in self.agent.splitlines() if line.startswith("## ")]
+        for number, topic in enumerate((
+            "Prerequisites", "Install Path A", "Install Path B", "Hooks: Idempotent Install & Verification",
+            "Databases: Migration & Decision Brain", "Pattern B Rule Mounting", "Orca Bot Roster",
+            "Handling Summary", "30-Second Acceptance Smoke Test", "Mandatory Guardrails", "Deep Specs",
+        ), start=1):
+            self.assertTrue(
+                any(h.startswith(f"## {number}. ") and topic in h for h in headings), f"section {number} ({topic}) missing",
+            )
+        for needle in (
+            "./bin/f-bootstrap --with-skills --init-pointer --init-decisions", "./scripts/install-cli", "f-hooks install",
+            "f-hooks verify --strict", "f-verify --strict", "f-decide init", "tt-track migrate --ai-native",
+            "tt onboard install", "LOCAL-FACTORY-POINTER.md", "heartbeat is sent twice", "[permission]", "PATH",
+        ):
+            self.assertIn(needle, self.agent)
+
+    def test_agent_readme_points_at_the_deep_specs_instead_of_copying_them(self) -> None:
+        self.assertIn("](README.md)", self.agent)
+        for rel in (
+            "docs/LLM-OPERATIONS.md", "docs/PAIRING-WITH-TRACKING-TASK.md", "docs/06-harness-hooks.md",
+            "docs/QUICKSTART-ORCA.md", "docs/03-workflows.md", "docs/04-private-overlay.md", "AGENTS.md",
+            "skills/factory-setup-doctor/SKILL.md", "skills/task-loop/SKILL.md", "skills/product-discovery/SKILL.md",
+        ):
+            self.assertIn(f"]({rel})", self.agent)
+        self.assertLessEqual(len(self.agent.splitlines()), 280, "AGENT-README.md is an entry file, not a second manual")
+
+    def test_deep_docs_point_back_at_the_agent_entry(self) -> None:
+        for rel in ("docs/LLM-OPERATIONS.md", "docs/QUICKSTART-ORCA.md", "docs/PAIRING-WITH-TRACKING-TASK.md",
+                    "docs/02-setup-0-to-1.md", "docs/06-harness-hooks.md"):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIn("](../AGENT-README.md)", text, rel)
+            self.assertIn("](../skills/factory-setup-doctor/SKILL.md)", text, rel)
+
+    def test_smoke_test_is_identical_in_the_skill_and_the_agent_readme(self) -> None:
+        def smoke(text: str) -> list[str]:
+            return [line for _, lines in fenced_blocks(text) if any("SMOKE_ID=" in x for x in lines) for line in lines]
+
+        self.assertEqual(len(smoke(self.skill)), 11, "5 standalone + 6 paired smoke commands")
+        self.assertEqual(smoke(self.agent), smoke(self.skill))
+
+    def test_tt_invocations_stay_inside_the_pinned_table(self) -> None:
+        unpinned = set()
+        used: set[str] = set()
+        for path, text in ((HUMAN_README, self.human), (AGENT_README, self.agent), (DOCTOR_SKILL, self.skill)):
+            for words in command_lines(text):
+                key = tt_key(words)
+                if key is None:
+                    continue
+                used.add(key)
+                if key not in TT_PINNED:
+                    unpinned.add(f"{path.relative_to(REPO)}: {key}")
+                    continue
+                for flag in flags_of(words):
+                    if flag not in TT_PINNED[key]:
+                        unpinned.add(f"{path.relative_to(REPO)}: {key} {flag}")
+        self.assertEqual(sorted(unpinned), [])
+        self.assertEqual(sorted(set(TT_PINNED) - used), [], "pinned tt commands nothing documents any more")
+
+    @unittest.skipUnless(os.environ.get("FTEAM_TT_REPO"), "set FTEAM_TT_REPO to a tracking-task checkout")
+    def test_pinned_tt_table_matches_the_live_tracking_task_help(self) -> None:
+        tt_repo = Path(os.environ["FTEAM_TT_REPO"]).expanduser()
+        drift = []
+        with tempfile.TemporaryDirectory() as tmp:
+            env = clean_env(Path(tmp))
+            for key, flags in sorted(TT_PINNED.items()):
+                name, *sub = key.split()
+                if name.startswith("install-"):
+                    # Installer scripts are read, never run: not all of them implement `--help`.
+                    source = (tt_repo / "scripts" / name).read_text(encoding="utf-8")
+                    drift += [f"{key} {flag}" for flag in sorted(flags) if f"{flag})" not in source]
+                    continue
+                argv = [sys.executable, str(tt_repo / "bin" / "tt"), *([name[3:]] if name != "tt" else []), *sub]
+                proc = subprocess.run([*argv, "--help"], env=env, cwd=tmp, capture_output=True, text=True, timeout=30, check=False)
+                if proc.returncode != 0:
+                    drift.append(f"{key}: --help exited {proc.returncode}")
+                    continue
+                drift += [f"{key} {flag}" for flag in sorted(flags) if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", proc.stdout)]
+            self.assertEqual(list(Path(tmp).iterdir()), [], "--help must not write into HOME or the cwd")
+        self.assertEqual(drift, [])
+
+
+class SetupDoctorSkillTests(unittest.TestCase):
+    """Structure of `skills/factory-setup-doctor/SKILL.md` and its agreement with the doctors it drives."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.skill = DOCTOR_SKILL.read_text(encoding="utf-8")
+        cls.entry_docs = cls.skill + AGENT_README.read_text(encoding="utf-8")
+        cls.sources = "\n".join(
+            path.read_text(encoding="utf-8") for path in (BIN / "f-hooks", BIN / "f-verify", REPO / "install.sh")
+        )
+
+    def test_every_skill_has_valid_frontmatter(self) -> None:
+        skills = sorted(SKILLS.glob("*/SKILL.md"))
+        self.assertIn(DOCTOR_SKILL, skills)
+        for path in skills:
+            fields = frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(fields.get("name"), path.parent.name, path)
+            self.assertTrue(fields.get("description"), f"{path}: description missing")
+            self.assertLessEqual(len(fields["description"]), 1024, f"{path}: description too long")
+
+    def test_skill_is_in_the_bootstrap_install_list(self) -> None:
+        on_disk = sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md"))
+        expected = load_script("f_verify_docs", BIN / "f-verify").EXPECTED_SKILLS
+        self.assertEqual(sorted(expected), on_disk, "f-verify EXPECTED_SKILLS must list exactly the skills/ directories")
+        self.assertIn("factory-setup-doctor", expected)
+        # `f-bootstrap --with-skills` delegates to install.sh, which links every skills/* directory
+        self.assertIn('"${SCRIPT_DIR}"/skills/*', (REPO / "install.sh").read_text(encoding="utf-8"))
+        self.assertIn("INSTALL_ARGS+=(--with-skills)", (BIN / "f-bootstrap").read_text(encoding="utf-8"))
+
+    def test_three_step_loop_sections_are_present_and_ordered(self) -> None:
+        headings = [line for line in self.skill.splitlines() if line.startswith("#")]
+        wanted = [
+            "## 0. Start Here", "## Step 1 — Setup", "### 1.1 Detect", "### 1.2 Install F-Team", "### 1.3 Paired mode only",
+            "## Step 2 — Doctor", "### 2.1 Run the doctors", "### 2.2 Runner base state", "### 2.3 Repair decision tree",
+            "### 2.4 Loop rules", "## Step 3 — Smoke Test & Handoff", "### 3.1 30-second smoke test", "### 3.2 Report",
+            "## Red Lines",
+        ]
+        positions = [next((i for i, h in enumerate(headings) if h.startswith(w)), -1) for w in wanted]
+        self.assertNotIn(-1, positions, [w for w, pos in zip(wanted, positions) if pos == -1])
+        self.assertEqual(positions, sorted(positions), "sections out of order")
+
+    def test_setup_step_detects_runners_tools_and_the_tracker(self) -> None:
+        detect = next(lines for _, lines in fenced_blocks(self.skill) if any(line.startswith("for tool in") for line in lines))
+        probe = " ".join(detect)
+        for tool in ("python3", "git", "gitleaks", "ruff", "gh", "orca", "claude", "codex", "grok", "gemini", "tt"):
+            self.assertRegex(probe, rf"(?<![\w-]){tool}(?![\w-])")
+        for runner_dir in (".claude", ".codex", ".gemini", ".grok", ".orca"):
+            self.assertIn(runner_dir, probe)
+        for needle in (
+            "skills/factory-setup-doctor/SKILL.md", "set -- --with-skills --init-pointer --init-decisions",
+            '"$FTEAM_ROOT/bin/f-bootstrap" --dry-run "$@"', '"$FTEAM_ROOT/bin/f-bootstrap" "$@"',
+            '"$TT_ROOT/scripts/install-cli" --init-config --with-skills --with-hooks', "tt-track migrate --ai-native",
+            "f-decide init", "LOCAL-FACTORY-POINTER.md", "Antigravity", "Gemini CLI",
+        ):
+            self.assertIn(needle, self.skill)
+
+    def test_skill_never_depends_on_the_working_directory_after_locating_the_checkouts(self) -> None:
+        """Once installed the skill is triggered from any project directory, so repo paths must be anchored."""
+        blocks = [lines for language, lines in fenced_blocks(self.skill) if language == "bash"]
+        locate = blocks[0]
+        self.assertTrue(any("FTEAM_ROOT=" in line for line in locate) and any("TT_ROOT=" in line for line in locate))
+        relative = [line for lines in blocks[1:] for line in lines if re.search(r"(^|\s)(\./|\.\./|cd )", line)]
+        self.assertEqual(relative, [], "use $FTEAM_ROOT / $TT_ROOT instead of a relative path")
+        body = self.skill.split("## Step 2")[1]
+        for repo_path in ("hooks/grok-config.example.toml", "templates/pattern-b/RUNNER-GUARDRAILS.md"):
+            self.assertIn(f"`$FTEAM_ROOT/{repo_path}`", body)
+        # The runner flags the install adds are real f-bootstrap flags, and only skill-linking runners get one
+        flags_line = next(line for lines in blocks for line in lines if '"--with-$runner"' in line)
+        runners = re.search(r"for runner in ([a-z ]+);", flags_line).group(1).split()
+        self.assertEqual(runners, ["claude", "codex", "grok"])
+        bootstrap = (BIN / "f-bootstrap").read_text(encoding="utf-8")
+        for runner in runners:
+            self.assertIn(f"--with-{runner}) WITH_{runner.upper()}=1; WITH_SKILLS=1", bootstrap)
+
+    def test_doctor_step_runs_the_three_doctors_in_order_and_checks_the_runners(self) -> None:
+        doctors = next(lines for _, lines in fenced_blocks(self.skill) if any(line.startswith("f-verify --strict") for line in lines))
+        self.assertEqual(
+            [line.split(" # ")[0].strip() for line in doctors],
+            ["tt doctor --strict", "f-hooks verify --strict", "f-verify --strict"],
+        )
+        for needle in ("tt doctor --harness all --strict", "f-hooks verify --runners all --strict",
+                       "`gh auth status`", "`claude doctor`", "`/hooks-trust`", "Approve the hooks when Codex asks"):
+            self.assertIn(needle, self.skill)
+
+    def test_runner_names_documented_for_both_doctors_are_the_real_ones(self) -> None:
+        hooks = load_script("f_hooks_docs", BIN / "f-hooks")
+        self.assertIn("--runners " + ",".join(hooks.RUNNERS), self.skill)
+        self.assertIn("--harness claude,codex,gemini,antigravity,grok", self.skill)
+
+    def test_naming_every_runner_is_a_warning_for_one_that_is_absent(self) -> None:
+        """The skill's caveat about `--runners all --strict` must stay true."""
+        hooks = load_script("f_hooks_docs_all", BIN / "f-hooks")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".claude").mkdir()
+            named = {c["id"]: c["status"] for c in hooks.collect_checks(home, home / ".local", list(hooks.RUNNERS))}
+            detected = {c["id"]: c["status"] for c in hooks.collect_checks(home, home / ".local")}
+        self.assertEqual(named["hooks_codex"], "WARN")
+        self.assertEqual(detected["runner_codex"], "SKIP")
+
+    def test_repair_tree_covers_the_four_named_failures_with_safe_classes(self) -> None:
+        tree = self.skill.split("### 2.3 Repair decision tree")[1].split("### 2.4")[0]
+        rows = [line for line in tree.splitlines() if line.startswith("| ")]
+        for label, klass in (("**Double heartbeat**", "AUTO"), ("**Missing `PATH`**", "CONFIRM"),
+                             ("**Existing Grok `[permission]` table**", "CONFIRM"), ("**Broken JSON / TOML**", "CONFIRM")):
+            row = next((r for r in rows if r.startswith(f"| {label}")), None)
+            self.assertIsNotNone(row, f"{label} row missing")
+            self.assertIn(klass, row.split("|")[2])
+        for principle in ("backs up", "minimal diff", "re-run 2.1", "At most three rounds", "only CONFIRM items remain"):
+            self.assertIn(principle, self.skill)
+
+    def test_check_ids_and_messages_exist_in_the_doctors(self) -> None:
+        for check_id in DOCTOR_CHECK_IDS:
+            self.assertTrue(f"`{check_id}`" in self.entry_docs, f"{check_id} is pinned but no longer documented")
+            literal = f'"{check_id}"' if "<" not in check_id else 'f"' + check_id.replace("<runner>", "{runner}") + '"'
+            self.assertIn(literal, self.sources, f"{check_id} is not a real doctor check")
+        for message in DOCTOR_MESSAGES:
+            self.assertTrue(message in self.skill, f"{message!r} is pinned but the skill no longer quotes it")
+            self.assertTrue(message in self.sources, f"the doctors no longer print {message!r}")
+
+    def test_smoke_step_and_handoff(self) -> None:
+        smoke = self.skill.split("### 3.1 30-second smoke test")[1]
+        for needle in ("f-task-sync add factory-smoke", "--append-note", "f-task-sync board factory-smoke",
+                       "f-decide match --project factory-smoke", "tt-sync add factory-smoke", "tt-mem match",
+                       "done --note", "**Cleanup**", "OUTCOME: MUST_ASK (security_redline)"):
+            self.assertIn(needle, smoke)
+        for skill in ("task-loop", "product-discovery", "grill-me", "pipeline-builder"):
+            self.assertIn(f"[`{skill}`](../{skill}/SKILL.md)", smoke)
 
 
 if __name__ == "__main__":

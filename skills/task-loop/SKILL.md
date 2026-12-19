@@ -76,4 +76,4 @@ f-decide match --project <project> --topic "<decision question>"
 ## 6. SRE Handoff, Escalation & Anti-Rot
 - **Deploy handoff**: Transition task to `deploy` (`f-task-sync update <id> deploy --sha <merge_sha>`). Never mutate production without SRE read-only Preflight -> `block` -> explicit Owner approval.
 - **Anomaly reporting**: Never silently drop failures after 3 hypotheses; report via `f-notify send --source <project> --key <stable-key> --severity warn --title "<summary>" --body "<evidence>"`.
-- **Anti-Rot**: Changes to background services, hooks/CLIs, runner MCP/rule mounts, non-secret configs, protected roots, or bot routing MUST update Workstation SSOT + bootstrap + read-only verify + backup in the same task and pass `f-verify` (`0 FAIL`).
+- **Anti-Rot**: Changes to background services, hooks/CLIs, runner MCP/rule mounts, non-secret configs, protected roots, or bot routing MUST update Workstation SSOT + bootstrap + read-only verify + backup in the same task and pass `f-verify` (`0 FAIL`). When `f-verify` or `f-hooks verify` reports `WARN` / `FAIL`, run the `factory-setup-doctor` skill (install -> doctor with safe repair -> smoke test) before continuing.

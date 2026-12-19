@@ -2,13 +2,15 @@
 
 `F-Team` 本身就能 100% 獨立運作（零第三方依賴 CLI + 流程規範 + 安全護欄 + 6 角色 Bot 範本）。當你想要把「純 CLI 追蹤與告警」升級為 **7 階段 8-bit 實況辦公室／RPG 看板、0-Token 背景感知、多執行器即時心跳與自架跨機 Hub** 時，將 **`F-Team`** 與 **`tracking-task` (`tt`)** 雙倉無縫配對即可一次到位、零重複造輪子。
 
+> **想交給 Coding Agent 一次完成雙倉安裝、`tt` 資料庫 migration 與健檢？** 讓它讀 [`AGENT-README.md`](../AGENT-README.md) §3，並照 [`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) Skill 執行。這份 Skill 的單一正本只放在 `F-Team`，`tracking-task` 的文件只指向它、不另外複製；只裝 `tt` 時仍可獨立使用 `tt onboard install` + `tt doctor`。
+
 ---
 
 ## 1. 獨立使用 vs. 雙倉配對邊界（Standalone vs. Paired）
 
 | 能力面 | `F-Team` 獨立使用（Standalone） | `F-Team` + `tracking-task` (`tt`) 雙倉配對（Paired） |
 |---|---|---|
-| **流程規範與角色系統** | C0–C3 矩陣、4 份可攜式 Skills、6 角色 Orca Bot `SOUL.md`、Pattern B 雙層規則 | **沿用 `F-Team` 全部規範與角色**（單一正本，不重複定義） |
+| **流程規範與角色系統** | C0–C3 矩陣、5 份可攜式 Skills、6 角色 Orca Bot `SOUL.md`、Pattern B 雙層規則 | **沿用 `F-Team` 全部規範與角色**（單一正本，不重複定義） |
 | **L1/L2 確定性品質閘門** | `f-guard-safety.py` + `f-pre-commit` + `f-check` + `f-codemap` + `f-new-project` | **沿用 `F-Team` L1/L2 全部工具** |
 | **工作站重建與驗真** | `f-bootstrap` + 100% 唯讀 `f-verify` + `templates/workstation/` | **沿用 `F-Team` 重建與唯讀驗真** |
 | **7 階段任務看板** | 純 CLI SQLite 看板（`f-task-sync`） | **升級**：`tt-sync` + **8-bit Office / RPG 實況 Web UI (`http://127.0.0.1:8764`)** + 熱更新自訂流水線（`tt-sync pipelines` + `skills/pipeline-builder`） |
