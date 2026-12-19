@@ -123,6 +123,19 @@ class DocsAlignmentTests(unittest.TestCase):
         self.assertEqual(sorted(missing), [])
         self.assertGreater(checked, 100, "flag extraction found suspiciously few documented flags")
 
+    def test_every_cli_and_subcommand_is_documented(self) -> None:
+        """Reverse direction: nothing a CLI offers is missing from the docs."""
+        corpus = "\n".join(self.docs.values())
+        undocumented = []
+        for name in sorted(self.clis):
+            if name not in corpus:
+                undocumented.append(name)
+            source = (BIN / name).read_text(encoding="utf-8")
+            for sub in re.findall(r"add_parser\(\s*\"([a-z-]+)\"", source):
+                if not re.search(rf"{re.escape(name)}\s+{re.escape(sub)}(?![\w-])", corpus):
+                    undocumented.append(f"{name} {sub}")
+        self.assertEqual(undocumented, [])
+
     def test_every_add_instruction_carries_the_in_place_rule(self) -> None:
         lacking = [
             str(path.relative_to(REPO))

@@ -27,7 +27,9 @@ f-decide match --project <project> --topic "<question>" --no-record-hit     # dr
 f-decide put --scope <project|*> --category <architecture|workflow|ui|ops|product|security_redline> \
   --action <AUTO_DECIDE|DECIDE_AND_NOTIFY|MUST_ASK> --title "<title>" --rule "<rule>" --keywords "<csv>"
 f-decide supersede <old_id> --rule "<new rule>"
-f-decide stale --days 90
+f-decide list --active-only [--scope <project>]                             # what is already decided
+f-decide stale --days 90                                                    # quarterly audit of unreviewed policies
+f-decide touch <id>                                                         # confirm a policy is still valid today
 ```
 
 | Outcome | What you do |
@@ -55,6 +57,8 @@ f-task-sync update <id> review --pr <N> --sha <head_sha>
 f-task-sync update <id> waiting --wait-for "<reason>" --next "<unblock condition>"
 f-task-sync update <id> done --sha <merge_sha>                 # auto-relays tasks waiting on <id>
 f-task-sync show <id>                                          # task + appended notes
+f-task-sync reconcile [--dry-run]                              # close tasks whose PR already merged
+f-task-sync archive-stale --older-than-hours 24 --dry-run      # preview closing open tasks untouched for 24h (always dry-run first)
 ```
 
 ### Update in place — never duplicate (mandatory)
@@ -94,6 +98,8 @@ tt-sync update <id> <current_state> --note "<added requirement>" --no-wake   # o
 | Board and core | `tt-serve --port 8764` · `tt-track <subcommand>` · `tt-hook-ping.sh --runtime <r> --event <session_start\|tool_use\|stop>` |
 
 When both installers are used, run `tt onboard install` first and `f-hooks install` after it (or simply re-run `f-hooks install`): F-Team then stops forwarding the heartbeat because the tracker's own hook already sends it. `f-hooks verify` reports `WARN` ("heartbeat is sent twice") until you do.
+
+`tt-track` is the tracker's low-level registry with many more subcommands than F-Team workflows need; only `quota` and `model` are used here, and the full reference lives in `tracking-task/docs/LLM-TT-OPERATIONS.md`. Upgraded versions also expose `tt doctor` as a shortcut for `tt onboard doctor`.
 
 Most of these are also reachable as `tt <subcommand>` (for example `tt sync board`, `tt mem match`). Operate the tracker only through these CLIs or MCP tools; never write its SQLite tables directly.
 
@@ -145,6 +151,15 @@ Tune with `FTEAM_HANDOFF_PCT` and `FTEAM_CONTEXT_WINDOW` in `~/.config/f-team/co
 | Cross-host deploy | `bot:sre` | `templates/sre-webhook/` (standalone) or `tt-sre dispatch` (paired): read-only preflight -> `block` -> Owner approval -> execute |
 
 Roster and routing: [`templates/orca-bots/ROSTER-MANIFEST.md`](../templates/orca-bots/ROSTER-MANIFEST.md).
+
+Anomalies never get parked silently (after three failed hypotheses, report):
+
+```bash
+f-notify send --source <project> --key <stable-key> --severity warn --title "<summary>" --body "<evidence>"   # 30-minute cooldown per key
+f-notify unread [--json]          # dispatcher inbox
+f-notify ack <id>                 # or: f-notify ack --all
+f-notify status                   # inbox path, total and unread counts
+```
 
 ## 8. Factory Guardrails
 
