@@ -28,6 +28,7 @@ f-decide match --project <project> --topic "<decision question>"
   2. **Blocking Question & Risk**: exact choice needed and downside if wrong.
   3. **Recommended vs. Alternative**: Option A (Recommended) vs. Option B.
   4. **Save as Standing Policy?**: offer to distill via `f-decide put` (or `f-decide supersede <old_id>`).
+- Matching a clear primary policy automatically increments `hit_count` and `last_hit_at` (with a 30s identical-query dedupe guard); pass `--no-record-hit` for dry-run/test inspection (`--record-hit` is kept for backward compatibility).
 - Periodically audit standing policies for staleness (`f-decide stale --days 90`).
 
 ## 3. Scope Lock, Engineering Craft & Root Hygiene (`spec` -> `dev`)
