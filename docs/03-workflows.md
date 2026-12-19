@@ -23,7 +23,11 @@ dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (a
 
 ```bash
 f-decide match --project <project> --topic "<question>"
+# 測試／乾跑或唯讀檢視（不累計 hit_count）：
+f-decide match --project <project> --topic "<question>" --no-record-hit
 ```
+
+> 命中明確主政策時預設自動累計 `hit_count` 與 `last_hit_at`（含 30 秒同查詢指紋防灌水去重）；測試／乾跑請加 `--no-record-hit`（`--record-hit` 保留向後相容）。
 
 | 查詢結果 | 處理動作 |
 |---|---|

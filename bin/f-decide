@@ -11,11 +11,15 @@ Implements the Decision-Before-Ask loop with zero third-party dependencies:
    - NO_MATCH_OR_CONFLICT(pause and send a 4-line plain-language Decision Card)
 4. Supports policy distillation (`put`), atomic replacement (`supersede`),
    periodic staleness audit (`stale --days 90`), and review confirmation (`touch`).
+5. Automatically tracks `hit_count` and `last_hit_at` on primary policy matches
+   (with a 30s identical-query anti-inflation dedupe guard; pass `--no-record-hit`
+   for dry-run/read-only inspection).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -28,6 +32,16 @@ from pathlib import Path
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
 DATA_DIR = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+
+HIT_DEDUPE_WINDOW_SEC = 30
+
+POLICY_CATEGORIES = ("security_redline", "architecture", "workflow", "ui", "ops", "product")
+
+POLICY_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("hit_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_hit_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_hit_query_hash", "TEXT NOT NULL DEFAULT ''"),
+)
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS policy (
@@ -44,7 +58,10 @@ CREATE TABLE IF NOT EXISTS policy (
   superseded_by TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  last_reviewed_at INTEGER NOT NULL
+  last_reviewed_at INTEGER NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  last_hit_at INTEGER NOT NULL DEFAULT 0,
+  last_hit_query_hash TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -167,17 +184,47 @@ def default_db_path() -> Path:
     return Path(os.path.expanduser(raw))
 
 
+def _ensure_policy_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently migrate older policy tables missing hit-tracking columns."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(policy)").fetchall()}
+    if not existing:
+        return
+    mutated = False
+    for col_name, col_def in POLICY_MIGRATION_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE policy ADD COLUMN {col_name} {col_def}")
+            mutated = True
+    if mutated:
+        conn.commit()
+
+
+def _normalize_policy_row(row: dict) -> dict:
+    row["hit_count"] = int(row.get("hit_count") or 0)
+    row["last_hit_at"] = int(row.get("last_hit_at") or 0)
+    row["last_hit_query_hash"] = str(row.get("last_hit_query_hash") or "")
+    return row
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.executescript(SCHEMA_SQL)
+    _ensure_policy_columns(conn)
     return conn
 
 
 def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _hit_query_fingerprint(project: str | None, category: str | None, query: str) -> str:
+    norm_project = _normalize_text(str(project or ""))
+    norm_category = _normalize_text(str(category or ""))
+    norm_query = _normalize_text(str(query or ""))
+    raw = f"{norm_project}|{norm_category}|{norm_query}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _tokenize(text: str) -> set[str]:
@@ -223,15 +270,19 @@ def evaluate_match(
     project: str,
     topic: str,
     tags: list[str] | None = None,
+    category: str | None = None,
 ) -> dict:
     """Pure policy-matching engine (separated from SQLite I/O for deterministic testing)."""
     tag_list = [t.strip() for t in (tags or []) if t.strip()]
     query_text = _normalize_text(" ".join([topic, *tag_list]))
     query_tokens = _tokenize(query_text)
+    cat_filter = category.strip() if category and category.strip() else None
+
+    db_by_id = {str(p["id"]): p for p in active_policies if p.get("id")}
 
     # 1. Always evaluate security_redline policies first (DB + widened built-in baselines + compositional rules)
-    redline_pool = [p for p in active_policies if p.get("category") == "security_redline"]
-    redline_pool.extend(BASELINE_SECURITY_REDLINES)
+    redline_pool: list[dict] = [p for p in active_policies if p.get("category") == "security_redline"]
+    redline_pool.extend(dict(base) for base in BASELINE_SECURITY_REDLINES)
 
     redline_hits: list[dict] = []
     hit_ids: set[str] = set()
@@ -241,7 +292,7 @@ def evaluate_match(
             hit_ids.add(p["id"])
     for _, pat, policy_ref in COMPOSITIONAL_REDLINES:
         if pat.search(query_text) and policy_ref["id"] not in hit_ids:
-            redline_hits.append(policy_ref)
+            redline_hits.append(db_by_id.get(policy_ref["id"], dict(policy_ref)))
             hit_ids.add(policy_ref["id"])
     if redline_hits:
         top = redline_hits[0]
@@ -249,6 +300,7 @@ def evaluate_match(
             "outcome": "MUST_ASK",
             "reason": "security_redline",
             "citation": f"Redline triggered: {top['title']}",
+            "primary_policy": top,
             "matched": redline_hits,
             "decision_card": format_decision_card(project, topic),
         }
@@ -258,6 +310,8 @@ def evaluate_match(
     global_hits: list[dict] = []
     for p in active_policies:
         if p.get("category") == "security_redline":
+            continue
+        if cat_filter and p.get("category") != cat_filter:
             continue
         scope = p.get("scope", "*")
         if scope not in ("*", project):
@@ -275,6 +329,7 @@ def evaluate_match(
             "outcome": "NO_MATCH_OR_CONFLICT",
             "reason": "no_matching_policy",
             "citation": "",
+            "primary_policy": None,
             "matched": [],
             "decision_card": format_decision_card(project, topic),
         }
@@ -285,6 +340,7 @@ def evaluate_match(
             "outcome": "NO_MATCH_OR_CONFLICT",
             "reason": "conflicting_policies",
             "citation": "Conflicting standing policies require Owner clarification",
+            "primary_policy": None,
             "matched": effective,
             "decision_card": format_decision_card(project, topic),
         }
@@ -295,6 +351,7 @@ def evaluate_match(
         "outcome": action,
         "reason": "policy_match",
         "citation": f"Policy ({primary['scope']}/{primary['category']}): {primary['title']} — {primary['rule']}",
+        "primary_policy": primary,
         "matched": effective,
     }
     if action == "MUST_ASK":
@@ -417,23 +474,113 @@ def cmd_supersede(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_match(args: argparse.Namespace) -> int:
-    db_path = Path(args.db)
+def match_policies(
+    db_path: Path | str,
+    project: str,
+    topic: str,
+    tags: list[str] | None = None,
+    *,
+    category: str | None = None,
+    record_hit: bool = True,
+    dedupe_window_sec: int = HIT_DEDUPE_WINDOW_SEC,
+    now: int | None = None,
+) -> dict:
+    """Match active policies from SQLite and atomically record primary-policy hits."""
+    ts = int(time.time()) if now is None else int(now)
+    db = Path(db_path)
+    clean_project = project.strip()
+    clean_topic = topic.strip()
+    tag_list = [t.strip() for t in (tags or []) if t.strip()]
+    cat_filter = category.strip() if category and category.strip() else None
+    query_text = _normalize_text(" ".join([clean_topic, *tag_list]))
+
     active_policies: list[dict] = []
-    if db_path.is_file():
-        # Read-only lookup so match never mutates state
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute("SELECT * FROM policy WHERE status = 'active' ORDER BY updated_at DESC").fetchall()
-            active_policies = [dict(r) for r in rows]
-        except sqlite3.OperationalError:
-            active_policies = []
-        finally:
+    db_policy_ids: set[str] = set()
+    conn: sqlite3.Connection | None = None
+
+    try:
+        if db.is_file():
+            if record_hit:
+                conn = connect(db)
+            else:
+                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5.0)
+                conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute("SELECT * FROM policy WHERE status = 'active' ORDER BY updated_at DESC").fetchall()
+                active_policies = [_normalize_policy_row(dict(r)) for r in rows]
+                db_policy_ids = {str(p["id"]) for p in active_policies}
+            except sqlite3.OperationalError:
+                active_policies = []
+                db_policy_ids = set()
+
+        result = evaluate_match(active_policies, clean_project, clean_topic, tag_list, category=cat_filter)
+        primary = result.get("primary_policy")
+
+        recorded_hit = False
+        hit_deduped = False
+        if (
+            record_hit
+            and conn is not None
+            and primary is not None
+            and str(primary.get("id") or "") in db_policy_ids
+        ):
+            q_hash = _hit_query_fingerprint(clean_project, cat_filter, query_text)
+            win = max(0, int(dedupe_window_sec))
+            if win > 0:
+                cur = conn.execute(
+                    """
+                    UPDATE policy
+                    SET hit_count = hit_count + 1,
+                        last_hit_at = MAX(last_hit_at, ?),
+                        last_hit_query_hash = ?
+                    WHERE id = ?
+                      AND NOT (
+                        last_hit_query_hash = ?
+                        AND last_hit_at > 0
+                        AND ? >= last_hit_at
+                        AND (? - last_hit_at) < ?
+                      )
+                    """,
+                    (ts, q_hash, primary["id"], q_hash, ts, ts, win),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE policy
+                    SET hit_count = hit_count + 1,
+                        last_hit_at = MAX(last_hit_at, ?),
+                        last_hit_query_hash = ?
+                    WHERE id = ?
+                    """,
+                    (ts, q_hash, primary["id"]),
+                )
+            if cur.rowcount > 0:
+                conn.commit()
+                primary["hit_count"] = int(primary.get("hit_count") or 0) + 1
+                primary["last_hit_at"] = max(int(primary.get("last_hit_at") or 0), ts)
+                primary["last_hit_query_hash"] = q_hash
+                recorded_hit = True
+            else:
+                hit_deduped = True
+    finally:
+        if conn is not None:
             conn.close()
 
+    result["recorded_hit"] = recorded_hit
+    result["hit_deduped"] = hit_deduped
+    return result
+
+
+def cmd_match(args: argparse.Namespace) -> int:
     tags = [t.strip() for t in (args.tags or "").split(",") if t.strip()]
-    result = evaluate_match(active_policies, args.project.strip(), args.topic.strip(), tags)
+    result = match_policies(
+        Path(args.db),
+        args.project,
+        args.topic,
+        tags,
+        category=args.category,
+        record_hit=bool(args.record_hit),
+    )
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -467,7 +614,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         print("0 policies recorded.")
         return 0
     for r in rows:
-        print(f"- [{r['status'].upper()}] {r['id']} ({r['scope']}/{r['category']} -> {r['action']}): {r['title']}")
+        print(f"- [{r['status'].upper()}] {r['id']} ({r['scope']}/{r['category']} -> {r['action']}, hits={r['hit_count']}): {r['title']}")
     return 0
 
 
@@ -525,6 +672,26 @@ def main() -> int:
     p_match.add_argument("--project", default="*", help="Project slug (default: *)")
     p_match.add_argument("--topic", required=True, help="Decision question or action description")
     p_match.add_argument("--tags", default="", help="Optional comma-separated tags/keywords")
+    p_match.add_argument(
+        "--category",
+        default=None,
+        choices=POLICY_CATEGORIES,
+        help="Optional category filter (always evaluates security_redline)",
+    )
+    hit_grp = p_match.add_mutually_exclusive_group()
+    hit_grp.add_argument(
+        "--record-hit",
+        dest="record_hit",
+        action="store_true",
+        default=True,
+        help="Increment hit_count & last_hit_at on primary policy match (default: enabled)",
+    )
+    hit_grp.add_argument(
+        "--no-record-hit",
+        dest="record_hit",
+        action="store_false",
+        help="Dry-run / read-only mode: do not increment hit_count or last_hit_at",
+    )
     p_match.add_argument("--json", action="store_true")
     p_match.set_defaults(func=cmd_match)
 
@@ -533,7 +700,7 @@ def main() -> int:
     p_put.add_argument("--scope", default="*", help="Project slug or '*' for global")
     p_put.add_argument(
         "--category",
-        choices=("security_redline", "architecture", "workflow", "ui", "ops", "product"),
+        choices=POLICY_CATEGORIES,
         required=True,
     )
     p_put.add_argument("--action", choices=("AUTO_DECIDE", "DECIDE_AND_NOTIFY", "MUST_ASK"), required=True)
@@ -547,7 +714,7 @@ def main() -> int:
     p_sup.add_argument("old_id", help="Policy ID to supersede")
     p_sup.add_argument("--new-id", help="Optional custom ID for replacement policy")
     p_sup.add_argument("--scope")
-    p_sup.add_argument("--category", choices=("security_redline", "architecture", "workflow", "ui", "ops", "product"))
+    p_sup.add_argument("--category", choices=POLICY_CATEGORIES)
     p_sup.add_argument("--action", choices=("AUTO_DECIDE", "DECIDE_AND_NOTIFY", "MUST_ASK"))
     p_sup.add_argument("--title")
     p_sup.add_argument("--rule", required=True)
