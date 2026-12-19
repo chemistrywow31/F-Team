@@ -37,7 +37,7 @@ Token-budgeted zero-to-one discovery designed for solo builders and small teams 
    - Once approved:
      1. Bootstrap a Pattern B portable repo via `f-new-project <project-slug> --stack <python|node|go> [--gh-repo <owner>/<slug>]`.
      2. Freeze the <=60-line active contract (`active/<project-slug>/mvp.md`).
-     3. Register the vertical PR slices via `f-task-sync add <project-slug> "<title>" --stage spec --complexity <C1|C2|C3>`.
+     3. Register the vertical PR slices via `f-task-sync add <project-slug> "<title>" --stage spec --complexity <C1|C2|C3>` (chain later slices with `--after <previous_id>`; refine an already-registered unstarted slice with `f-task-sync update <id> --append-note "..."` instead of adding a duplicate).
      4. Hand off to `<project-slug>-Lead` to run `spec -> dev -> test -> review -> deploy -> done` autonomously.
 
 ## Red Lines

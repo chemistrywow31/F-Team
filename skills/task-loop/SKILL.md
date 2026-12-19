@@ -12,6 +12,7 @@ Canonical pipeline (backward-compatible with tasks starting directly at `spec` o
 ```text
 dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (aliases: sre, ship) -> done
 ```
+- **Update in place, never duplicate**: When appending requirements to an unstarted/queued task (`waiting`/`ready`/`todo`) on the same topic, prefer `f-task-sync update <id> --append-note "<requirement>" [--title "<title>"]` in place (state omitted = current state kept, no spurious transition) rather than creating a duplicate task via `add`. Paired with `tt`: prefer `tt-sync update` in-place rather than `tt-sync add`.
 - **Chief Dispatcher (`dispatch`)**: Anti-drop intake (`f-task-sync add <project> "<title>" --stage dispatch --complexity <C0-C3>`), backlog check (`f-task-sync board`), anomaly triage (`f-notify unread`), and routing. **NEVER writes code or breaks down engineering subtasks.**
 - **Project Commander (`spec -> dev -> test -> review -> done`)**: Owns scoping, contracts, slicing, testing, review coordination, same-SHA squash merge, and cleanup.
 - **Deployment & Ops SRE (`deploy`)**: 0-token idle, event-woken; read-only checks auto-complete; high-risk production mutations MUST run read-only Preflight -> `block` awaiting Owner approval -> execute & verify.
@@ -37,7 +38,7 @@ f-decide match --project <project> --topic "<decision question>"
 - **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); SSOT schemas/enums; Boy Scout dead-code cleanup.
 - **Root Hygiene & Pattern B**: Work inside isolated child worktrees (`$HOME/workspaces/<project>/`); place scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute `FTEAM_PROTECTED_ROOTS`; never leak machine-local paths/names into Git repos.
 - **Scope Freeze**: Inspect actual code first. If ambiguity remains, run 1–2 crisp rounds of `grill-me` and freeze a <=60-line contract at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` with `Goal`, `Scope Fence`, `Invariants`, `Ordered PR Slices`, `File Ownership Matrix` (only for disjoint parallel tracks), `Decisions Locked`, and `Handoff State`.
-- **40% Context Handoff**: Flush `Handoff State` to the active contract before hitting **40% context usage** or switching runners.
+- **40% Context Handoff**: Flush `Handoff State` to the active contract before hitting **40% context usage** or switching runners (the installed lifecycle hook reminds you where the runner exposes usage), then `f-task-sync update <id> --next "<next exact step>"`.
 
 ## 4. Complexity Index (C0–C3) & PR Code Review Policy (`test` -> `review`)
 
@@ -50,6 +51,7 @@ f-decide match --project <project> --topic "<decision question>"
 
 - **Verdict**: Strictly **`SHIP | NEEDS_WORK | BLOCKED`**. Block merge **ONLY on `HIGH` findings**, failed required checks, leak violations, or dishonest tests; report `MED`/`LOW` as non-blocking `ADVISORY`.
 - **Reviewer Tier Invariant**: **NEVER downgrade reviewer model below the builder tier.**
+- **Dynamic Model Selection**: Pick tier and effort from complexity × task type — intake/routing/bulk edits: fast tier `low`; C1 build: standard `medium`; C2 spec/build/review: high tier `medium/high`; C3: highest tier `high`; lint/merge-verify/sensing: 0-token CLIs. Quota fallback order: same tier on another runner (always for review and C3) -> same model at lower effort (C0/C1 build only) -> park with `f-task-sync update <id> waiting --wait-for "quota reset <time>"`. Never downgrade silently.
 - **Review Runner Routing**:
   - Standard GitHub PRs: prefer Claude Code built-in `/ship` matched to complexity (`C1: low/medium`, `C2: medium/high`, `C3: high`).
   - **No-push / local-only / confidential repos**: MUST use local read-only `/code-review` or an isolated read-only session — **NEVER remote push or open a GitHub PR**.
@@ -60,6 +62,7 @@ f-decide match --project <project> --topic "<decision question>"
   1. `f-pre-commit` (<2s on commit: staged lint, syntax, secret guard)
   2. `f-check <dir>` (full stack lint + typecheck before opening PR)
   3. `.github/workflows/ci.yml` (clean-room remote CI gate)
+- **Auto-Relay Chains**: Queue later slices behind earlier ones with `f-task-sync add <project> "PR-2: <title>" --after <pr1_id>`; closing the parent relays the waiting child automatically.
 - **Default Sequential Slicing**: `C0 / C1 / overlapping-file C2` run sequentially; multi-module `C2/C3` with mutually exclusive files lock `File Ownership Matrix` -> 2–3 isolated worktrees -> read-only Verifier (max 2 fix loops on `HIGH` defects).
 - **Same-SHA Approval & Direct Squash Merge**: Once the **exact same `head SHA`** has Independent Review `SHIP` + applicable final gate (`Architect` / `UI-Director`) + CI green:
   ```bash

@@ -20,10 +20,11 @@
 - **C1 Small** (<=200 LOC, <=5 files, scoped fix/tweak): L2 CI + affected smoke (+ regression test for bug fix) + lightweight independent review (`/ship` `low/medium`) -> merge.
 - **C2 Medium** (multi-file feature, new UI page/API): L2 CI + main & failure paths (+ real browser 0 console errors if UI) + independent review (`/ship` `medium/high`; add `UI-Director` only for major new page/redesign).
 - **C3 High-Risk** (schema/migration, auth/PII/security/payments, core refactor, CI/deploy): L2 CI + full core & security/idempotency tests + independent review (`/ship` `high`) + `Architect` final gate (+ Owner approval on prod/irreversible ops).
-- **Verdict**: Strictly `SHIP | NEEDS_WORK | BLOCKED` (`HIGH`-only blocking; `MED`/`LOW` are `ADVISORY`). Never downgrade reviewer below builder tier. Local-only/confidential repos MUST use local read-only `/code-review` (NEVER remote push/PR); quota limits fall back to another high-tier runner in an isolated read-only session.
+- **Verdict**: Strictly `SHIP | NEEDS_WORK | BLOCKED` (`HIGH`-only blocking; `MED`/`LOW` are `ADVISORY`). Never downgrade reviewer below builder tier; match model tier and effort to complexity × task type, and on quota limits switch runner at the same tier instead of silently downgrading. Local-only/confidential repos MUST use local read-only `/code-review` (NEVER remote push/PR); quota limits fall back to another high-tier runner in an isolated read-only session.
 
 ## 4. Same-SHA Squash Merge, Safety & Workspace Hygiene
 - Check remaining tasks with `f-task-sync board {{PROJECT_NAME}}` before starting; update stages (`dispatch -> spec -> dev -> test -> review -> deploy -> done`) via `f-task-sync update`.
+- **Update in place, never duplicate**: when appending requirements to an unstarted/queued task (`waiting`/`ready`/`todo`) on the same topic, prefer `f-task-sync update <id> --append-note "..."` in place (paired: `tt-sync update`) rather than creating a duplicate task via `add`; chain dependent slices with `--after <id>`.
 - Flush handoff state to `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/{{PROJECT_NAME}}/<slug>.md` when switching runners or reaching **40% context**.
 - Never write scratch files or ad-hoc worktrees into protected parent roots; keep temp artifacts in `$HOME/.cache/factory-tmp/<task>/`.
 - Hard-blocked without explicit Owner approval: reading `.env`/`webhook.env`/`*.pem`/`*.key`/`secrets/`, `git push --force`, direct push to `main`/`master`, `git worktree prune`, `git gc --prune`, `git reflog expire`, `curl|sh`.

@@ -22,12 +22,12 @@
 ## 3. Installed AI Runners & Pattern B Mounts
 List only the runners installed on this machine (graceful fallback handles missing runners):
 
-| Runner | Global Rule Symlink (Pattern B) | Safety Hook Config | Optional MCP Mount |
+| Runner | Global Rule Symlink (Pattern B) | Hook Config (`f-hooks install`) | Optional MCP Mount |
 |---|---|---|---|
 | Claude Code | `~/.claude/CLAUDE.md` -> `~/.config/f-team/LOCAL-FACTORY-POINTER.md` | `~/.claude/settings.json` | `~/.claude.json` / Orca |
 | Codex | `~/.codex/AGENTS.md` -> `~/.config/f-team/LOCAL-FACTORY-POINTER.md` | `~/.codex/hooks.json` + `~/.codex/rules/f-team-safety.rules` | `~/.codex/config.toml` |
-| Antigravity / Gemini | `~/.gemini/GEMINI.md` -> `~/.config/f-team/LOCAL-FACTORY-POINTER.md` | `~/.gemini/config/hooks.json` | `~/.gemini/config/mcp.json` |
-| Grok CLI | `~/.grok/GROK.md` -> `~/.config/f-team/LOCAL-FACTORY-POINTER.md` | `~/.grok/hooks.json` + `~/.grok/config.toml` | `~/.grok/config.toml` |
+| Antigravity / Gemini | `~/.gemini/config/GEMINI.md` + `~/.gemini/GEMINI.md` -> `~/.config/f-team/LOCAL-FACTORY-POINTER.md` | `~/.gemini/config/hooks.json` | `<your runner's MCP config file>` |
+| Grok CLI | `~/.grok/AGENTS.md` -> `~/.config/f-team/LOCAL-FACTORY-POINTER.md` | `~/.grok/hooks/f-team-*.json` + `~/.grok/config.toml` | `~/.grok/config.toml` |
 
 ## 4. Background Services (`launchd` / `cron`)
 | Service Label | Schedule | Command | Log Path |
@@ -50,7 +50,7 @@ List only the runners installed on this machine (graceful fallback handles missi
 3. Restore non-secret templates & `LOCAL-FACTORY-POINTER.md`, then run:
    ```bash
    f-bootstrap --dry-run
-   f-bootstrap --with-skills --init-decisions --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" --verify
+   f-bootstrap --with-skills --init-decisions --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md" --verify   # also re-wires runner hooks (f-hooks install)
    ```
 4. Complete every item in `MANUAL-SECRETS-CHECKLIST.md` (`chmod 0600` files and CLI logins).
 5. Run `f-verify --json` and confirm **`0 FAIL`**.

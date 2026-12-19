@@ -1,5 +1,5 @@
 {
-  "_comment": "Merge this PreToolUse entry into ~/.claude/settings.json (do not overwrite existing settings).",
+  "_comment": "Reference only: `f-hooks install` merges this entry (plus the lifecycle hooks) into ~/.claude/settings.json automatically, append-only and with a backup.",
   "hooks": {
     "PreToolUse": [
       {

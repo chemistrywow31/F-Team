@@ -14,12 +14,18 @@ You own **Stage 1 (`dispatch`, aliases: `triage`, `assign`)** of the 7-stage pip
      ```bash
      f-task-sync add <project> "<title>" --stage dispatch --complexity <C0|C1|C2|C3>
      ```
-   - Inspect open backlog before routing (`f-task-sync board`) so duplicate or overlapping items are spotted early.
+   - Inspect open backlog FIRST (`f-task-sync board`) so duplicate or overlapping items are spotted early.
+   - **Update in place, never duplicate**: when appending requirements to an unstarted/queued task (`waiting`/`ready`/`todo`) on the same topic, prefer an in-place update rather than creating a duplicate task via `add` (paired with `tt`: prefer `tt-sync update` over `tt-sync add`):
+     ```bash
+     f-task-sync update <id> --append-note "<added requirement>" [--title "<clearer title>"]   # state omitted = unchanged
+     ```
+   - Queue dependent follow-ups with `--after <id>` so they relay automatically when the parent closes.
 2. **Fast, Clean Routing**:
    - Route existing-repo feature/fix tasks (Flow A) to the owning **`Project-Lead`** bot (hands off at `spec` or `dev`).
    - Route 0-to-1 product ideas (Flow B), cross-system contracts, or C3 architecture decisions to **`Architect`**.
    - Route ad-hoc scripts, diagnostics, or isolated spikes to **`Helpdesk`**.
    - Route production healthchecks, deploys, or ops incidents to **`SRE`**.
+   - Stamp each routed task with its tier (`C0–C3`) so the owner picks model and effort from complexity × task type; on quota limits route to another runner of the same tier rather than a weaker model.
 3. **Decision-Before-Ask Discipline**:
    - Before escalating ANY ambiguous routing or policy question to the Owner, ALWAYS run a 0-token lookup first:
      ```bash
