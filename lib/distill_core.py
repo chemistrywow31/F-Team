@@ -58,7 +58,7 @@ DEFAULT_STOP_COOLDOWN_SEC = 120
 DEFAULT_LLM_TIMEOUT_SEC = 60
 DEFAULT_BACKOFF_BASE_SEC = 60
 DEFAULT_BACKOFF_MAX_SEC = 3600
-DEFAULT_CLI_ORDER = "claude,codex,gemini,grok"
+DEFAULT_CLI_ORDER = "claude,codex,gemini"
 
 # Patterns (assembled from fragments so this file never contains a secret-shaped or home-path literal)
 # --------------------------------------------------------------------------------------------------

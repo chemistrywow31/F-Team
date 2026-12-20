@@ -6,6 +6,7 @@ All tests run under isolated temporary HOME directories with synthetic transcrip
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -612,6 +613,417 @@ print(json.dumps({{"decisions": [], "memories": [], "skipped": []}}))
         self.assertEqual(st["consecutive_failures"], 0)
         ss_ok = json.loads(self.hook("claude", "session-start", {"cwd": str(self.repo)}, env=env_ok).stdout)
         self.assertNotIn("consecutive time(s)", ss_ok["hookSpecificOutput"]["additionalContext"])
+
+    def test_9_h1_dash_leading_values_and_per_decision_validation_error(self) -> None:
+        """H1: dash-leading values never break argparse; exit-2 parks per decision without stalling queue."""
+        dash_llm = write_executable(
+            self.root / "dash_llm.py",
+            f"""#!{sys.executable}
+import json, sys
+prompt = sys.stdin.read()
+if "batch-dash" in prompt:
+    print(json.dumps({{
+      "decisions": [
+        {{"scope": "acme-shop", "category": "workflow", "action": "MUST_ASK", "title": "--no-verify ban", "rule": "--no-verify must never be used when committing", "keywords": "--no-verify,commit", "rationale": "--no-verify skips hooks", "intent": "new"}}
+      ],
+      "memories": [],
+      "skipped": []
+    }}))
+else:
+    print(json.dumps({{
+      "decisions": [
+        {{"scope": "acme-shop", "category": "architecture", "action": "DECIDE_AND_NOTIFY", "title": "Prefer SQLite WAL", "rule": "Always enable SQLite WAL mode for local queues", "keywords": "sqlite,wal", "intent": "new"}}
+      ],
+      "memories": [],
+      "skipped": []
+    }}))
+""",
+        )
+        env = dict(self.env, FTEAM_DISTILL_LLM_CMD=f"{sys.executable} {dash_llm}")
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        qfile = self.cfg_dir / "pending-distill.jsonl"
+        qfile.write_text(
+            json.dumps({"batch_id": "b-dash", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "d1", "text": "batch-dash: never use --no-verify."}]}) + "\n"
+            + json.dumps({"batch_id": "b-ok", "trigger": "session-end", "project": "acme-shop", "candidates": [{"id": "d2", "text": "batch-ok: enable SQLite WAL."}]}) + "\n",
+            encoding="utf-8",
+        )
+        res = json.loads(self.bg("drain", "--json", env=env).stdout)
+        self.assertEqual(res["status"], "ok", res)
+        self.assertEqual(res["merged_decisions"], 1)  # coalesced into 1 LLM call matching batch-dash first
+        self.assertEqual(qfile.read_text(encoding="utf-8").strip(), "")
+
+        # Verify dash-leading policy actually merged into real f-decide
+        pols = json.loads(
+            subprocess.run([sys.executable, str(DECIDE), "list", "--scope", "acme-shop", "--json"], env=env, capture_output=True, text=True, check=True).stdout
+        )["policies"]
+        self.assertEqual(len(pols), 1)
+        self.assertEqual(pols[0]["title"], "--no-verify ban")
+        self.assertEqual(pols[0]["keywords"], "--no-verify,commit")
+
+        # Verify tt-mem flavor uses --opt=value and `--` before positional query
+        tt_log = self.root / "tt_dash.jsonl"
+        fake_tt = write_executable(
+            self.root / "tt-mem",
+            f"""#!{sys.executable}
+import json, sys
+argv = sys.argv[1:]
+with open({str(tt_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(argv) + "\\n")
+if argv and argv[0] == "match":
+    print(json.dumps({{"ok": True, "verdict": "NO_MATCH_OR_CONFLICT", "conflict": False, "reason": "no_matching_policy", "matches": [], "primary_policy": None}}))
+else:
+    print(json.dumps({{"ok": True, "id": "dec-dash"}}))
+""",
+        )
+        env_tt = dict(self.env, FTEAM_DISTILL_LLM_CMD=f"{sys.executable} {dash_llm}", FTEAM_DECIDE_BIN=str(fake_tt))
+        qfile.write_text(
+            json.dumps({"batch_id": "b-tt", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "t1", "text": "batch-dash: never use --no-verify."}]}) + "\n",
+            encoding="utf-8",
+        )
+        res_tt = json.loads(self.bg("drain", "--json", env=env_tt).stdout)
+        self.assertEqual(res_tt["merged_decisions"], 1)
+        tt_invocations = [json.loads(ln) for ln in tt_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(tt_invocations[0][-2], "--", "tt-mem match must put `--` before positional query")
+        self.assertTrue(tt_invocations[0][-1].startswith("--no-verify"))
+        self.assertIn("--tags=--no-verify,commit", tt_invocations[1])
+        self.assertIn("--topic=--no-verify ban", tt_invocations[1])
+
+        # Exit-2 validation error on one decision parks ONLY that decision and continues batch + following batch
+        two_dec_llm = write_executable(
+            self.root / "two_dec_llm.py",
+            f"""#!{sys.executable}
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({{
+  "decisions": [
+    {{"scope": "acme-shop", "category": "workflow", "action": "AUTO_DECIDE", "title": "Bad item", "rule": "Trigger exit 2 validation error", "keywords": "bad-item", "intent": "new"}},
+    {{"scope": "acme-shop", "category": "workflow", "action": "AUTO_DECIDE", "title": "Good item", "rule": "Always run unit tests before commit", "keywords": "pytest,unit", "intent": "new"}}
+  ],
+  "memories": [],
+  "skipped": []
+}}))
+""",
+        )
+        flaky_decide = write_executable(
+            self.root / "flaky-tt-mem",
+            f"""#!{sys.executable}
+import json, sys
+argv = sys.argv[1:]
+joined = " ".join(argv)
+if "Bad item" in joined:
+    sys.stderr.write("error: invalid flag value\\n")
+    sys.exit(2)
+if argv and argv[0] == "match":
+    print(json.dumps({{"ok": True, "verdict": "NO_MATCH_OR_CONFLICT", "conflict": False, "reason": "no_matching_policy", "matches": [], "primary_policy": None}}))
+else:
+    print(json.dumps({{"ok": True, "id": "dec-good"}}))
+""",
+        )
+        env_val = dict(
+            self.env,
+            FTEAM_DISTILL_LLM_CMD=f"{sys.executable} {two_dec_llm}",
+            FTEAM_DECIDE_BIN=str(flaky_decide),
+            FTEAM_DECIDE_FLAVOR="tt-mem",
+        )
+        qfile.write_text(
+            json.dumps({"batch_id": "b-val", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "v1", "text": "mixed batch"}]}) + "\n",
+            encoding="utf-8",
+        )
+        res_val = json.loads(self.bg("drain", "--json", env=env_val).stdout)
+        self.assertEqual(res_val["status"], "ok")
+        self.assertEqual(res_val["merged_decisions"], 1, "good decision in same batch must still merge")
+        self.assertEqual(res_val["parked_conflicts"], 1, "exit-2 decision must be parked")
+        self.assertEqual(qfile.read_text(encoding="utf-8").strip(), "", "queue must be acked, not stalled")
+        st = json.loads(self.bg("status", "--json", env=env_val).stdout)
+        self.assertEqual(st["consecutive_failures"], 0)
+        confs = json.loads(self.bg("conflicts", "--json", env=env_val).stdout)["conflicts"]
+        self.assertTrue(any(c["reason"] == "decision_cli_validation_error" for c in confs))
+
+    def test_10_h2_contradictions_and_changed_decisions_parked_never_merged_or_dropped(self) -> None:
+        """H2: contradictions & changed decisions must PARK (never auto-merge or silently drop); exact dup skips."""
+        cases = [
+            # (a) Contradictions on real f-decide (must PARK, never auto-merge)
+            ("postgres-vs-mysql",
+             ("architecture", "DECIDE_AND_NOTIFY", "Use Postgres", "Use Postgres for primary storage", "postgres,datastore"),
+             ("architecture", "DECIDE_AND_NOTIFY", "Use MySQL", "Use MySQL for primary storage", "mysql,database")),
+            ("pnpm-vs-npm",
+             ("workflow", "AUTO_DECIDE", "Always use pnpm", "Always use pnpm for workspace installs", ""),
+             ("workflow", "AUTO_DECIDE", "Standardize on npm", "Standardize on npm for workspace installs", "")),
+            ("zh-pnpm-contradiction",
+             ("workflow", "AUTO_DECIDE", "套件管理規範", "一律使用 pnpm 安裝套件", "套件管理,安裝"),
+             ("workflow", "AUTO_DECIDE", "停用 pnpm", "不要使用 pnpm 安裝套件", "pnpm")),
+            # (b) Changed decisions with high overlap (must PARK, NEVER drop as duplicate)
+            ("changed-db-long",
+             ("architecture", "DECIDE_AND_NOTIFY", "Backend DB", "Always use Postgres for all new backend services in this repo", "postgres,backend"),
+             ("architecture", "DECIDE_AND_NOTIFY", "Backend DB", "Always use MySQL for all new backend services in this repo", "mysql,backend")),
+            ("swapped-pkg-mgr",
+             ("workflow", "AUTO_DECIDE", "JS package manager", "Use pnpm instead of npm", "pnpm,npm"),
+             ("workflow", "AUTO_DECIDE", "JS package manager", "Use npm instead of pnpm", "pnpm,npm")),
+            ("changed-coverage-threshold",
+             ("workflow", "AUTO_DECIDE", "Test coverage", "Require 80 percent coverage", "coverage"),
+             ("workflow", "AUTO_DECIDE", "Test coverage", "Require 50 percent coverage", "coverage")),
+        ]
+
+        for label, existing_spec, proposed_spec in cases:
+            with self.subTest(case=label):
+                case_home = self.root / f"h2-{label}"
+                case_home.mkdir()
+                case_env = clean_env(case_home)
+                case_env["FTEAM_DECIDE_BIN"] = f"{sys.executable} {DECIDE}"
+                ex_cat, ex_act, ex_title, ex_rule, ex_kw = existing_spec
+                pr_cat, pr_act, pr_title, pr_rule, pr_kw = proposed_spec
+
+                subprocess.run(
+                    [
+                        sys.executable, str(DECIDE), "put",
+                        "--scope=acme-shop", f"--category={ex_cat}", f"--action={ex_act}",
+                        f"--title={ex_title}", f"--rule={ex_rule}", f"--keywords={ex_kw}",
+                    ],
+                    env=case_env, capture_output=True, text=True, check=True,
+                )
+                llm = write_executable(
+                    case_home / "llm.py",
+                    f"""#!{sys.executable}
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({{
+  "decisions": [
+    {{"scope": "acme-shop", "category": {pr_cat!r}, "action": {pr_act!r}, "title": {pr_title!r}, "rule": {pr_rule!r}, "keywords": {pr_kw!r}, "intent": "new"}}
+  ],
+  "memories": [],
+  "skipped": []
+}}))
+""",
+                )
+                case_env["FTEAM_DISTILL_LLM_CMD"] = f"{sys.executable} {llm}"
+                cfg_dir = case_home / ".config" / "f-team"
+                cfg_dir.mkdir(parents=True, exist_ok=True)
+                (cfg_dir / "pending-distill.jsonl").write_text(
+                    json.dumps({"batch_id": f"b-{label}", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "c1", "text": pr_rule}]}) + "\n",
+                    encoding="utf-8",
+                )
+
+                res = json.loads(self.bg("drain", "--json", env=case_env).stdout)
+                self.assertEqual(res["status"], "ok", res)
+                self.assertEqual(res["merged_decisions"], 0, f"{label}: must NEVER auto-merge contradiction/change")
+                self.assertEqual(res["parked_conflicts"], 1, f"{label}: must PARK conflict, not silently drop")
+
+                pols = json.loads(
+                    subprocess.run([sys.executable, str(DECIDE), "list", "--scope", "acme-shop", "--json"], env=case_env, capture_output=True, text=True, check=True).stdout
+                )["policies"]
+                self.assertEqual(len(pols), 1, f"{label}: existing policy count must remain 1")
+                self.assertEqual(pols[0]["rule"], ex_rule)
+
+        # True exact normalized duplicate skips cleanly, while an unrelated policy merges cleanly
+        dup_home = self.root / "h2-exact-dup"
+        dup_home.mkdir()
+        dup_env = clean_env(dup_home)
+        dup_env["FTEAM_DECIDE_BIN"] = f"{sys.executable} {DECIDE}"
+        subprocess.run(
+            [
+                sys.executable, str(DECIDE), "put",
+                "--scope=acme-shop", "--category=workflow", "--action=AUTO_DECIDE",
+                "--title=Test coverage", "--rule=Require 80 percent coverage.", "--keywords=coverage",
+            ],
+            env=dup_env, capture_output=True, text=True, check=True,
+        )
+        dup_llm = write_executable(
+            dup_home / "dup_llm.py",
+            f"""#!{sys.executable}
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({{
+  "decisions": [
+    {{"scope": "acme-shop", "category": "workflow", "action": "AUTO_DECIDE", "title": "Coverage threshold", "rule": "require 80 percent coverage", "keywords": "coverage", "intent": "new"}},
+    {{"scope": "acme-shop", "category": "workflow", "action": "AUTO_DECIDE", "title": "Conventional commits", "rule": "Always write conventional commit titles", "keywords": "commits,conventional", "intent": "new"}}
+  ],
+  "memories": [],
+  "skipped": []
+}}))
+""",
+        )
+        dup_env["FTEAM_DISTILL_LLM_CMD"] = f"{sys.executable} {dup_llm}"
+        dcfg = dup_home / ".config" / "f-team"
+        dcfg.mkdir(parents=True, exist_ok=True)
+        (dcfg / "pending-distill.jsonl").write_text(
+            json.dumps({"batch_id": "b-dup", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "c1", "text": "Require 80 percent coverage."}]}) + "\n",
+            encoding="utf-8",
+        )
+        dres = json.loads(self.bg("drain", "--json", env=dup_env).stdout)
+        self.assertEqual((dres["merged_decisions"], dres["parked_conflicts"]), (1, 0), dres)
+
+    def test_11_h3_llm_isolated_empty_0700_cwd_and_tool_restriction_flags(self) -> None:
+        """H3: Stage 2 LLM runs in an empty private 0700 temp cwd and passes strict tool-restriction flags."""
+        from helpers import load_script
+
+        cwd_report = self.root / "cwd_report.json"
+        cwd_spy = write_executable(
+            self.root / "cwd_spy.py",
+            f"""#!{sys.executable}
+import json, os, stat, sys
+_ = sys.stdin.read()
+cwd = os.getcwd()
+info = {{
+    "cwd": cwd,
+    "entries": os.listdir(cwd),
+    "mode": stat.S_IMODE(os.stat(cwd).st_mode),
+}}
+with open({str(cwd_report)!r}, "w", encoding="utf-8") as fh:
+    json.dump(info, fh)
+print(json.dumps({{"decisions": [], "memories": [], "skipped": []}}))
+""",
+        )
+        env = dict(self.env, FTEAM_DISTILL_LLM_CMD=f"{sys.executable} {cwd_spy}")
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg_dir / "pending-distill.jsonl").write_text(
+            json.dumps({"batch_id": "b-cwd", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "c1", "text": "We decided to isolate cwd."}]}) + "\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, str(BG_WORKER), "drain", "--json"],
+            cwd=str(self.repo),
+            env=env, capture_output=True, text=True, timeout=20, check=True,
+        )
+        self.assertEqual(json.loads(proc.stdout)["status"], "ok")
+        info = json.loads(cwd_report.read_text(encoding="utf-8"))
+        self.assertNotEqual(Path(info["cwd"]).resolve(), self.repo.resolve())
+        self.assertEqual(info["entries"], [], "LLM sandbox cwd must be empty")
+        self.assertEqual(info["mode"], 0o700, "LLM sandbox cwd must be private 0700")
+        self.assertFalse(Path(info["cwd"]).exists(), "LLM sandbox cwd must be cleaned up after invocation")
+
+        # Verify exact auto-detected tool-restriction argv for claude, codex, gemini (and grok excluded)
+        bg_mod = load_script("f_memory_distill_bg_h3", BG_WORKER)
+        fake_bin = self.root / "cli_stubs"
+        fake_bin.mkdir()
+        for name in ("claude", "codex", "gemini", "grok"):
+            write_executable(fake_bin / name, "#!/bin/sh\nexit 0\n")
+
+        old_path = os.environ.get("PATH", "")
+        old_llm = os.environ.pop("FTEAM_DISTILL_LLM_CMD", None)
+        old_order = os.environ.pop("FTEAM_DISTILL_CLI_ORDER", None)
+        old_model = os.environ.pop("FTEAM_DISTILL_MODEL", None)
+        try:
+            os.environ["PATH"] = str(fake_bin)
+            self.assertEqual(
+                bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "claude"}),
+                [str(fake_bin / "claude"), "-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
+            )
+            self.assertEqual(
+                bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "claude", "FTEAM_DISTILL_MODEL": "fast-1"}),
+                [str(fake_bin / "claude"), "-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--model", "fast-1"],
+            )
+            self.assertEqual(
+                bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "codex"}),
+                [str(fake_bin / "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-"],
+            )
+            self.assertEqual(
+                bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "codex", "FTEAM_DISTILL_MODEL": "mini-1"}),
+                [str(fake_bin / "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--model", "mini-1", "-"],
+            )
+            self.assertEqual(
+                bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "gemini"}),
+                [str(fake_bin / "gemini"), "--approval-mode", "plan", "-p", ""],
+            )
+            # Grok is NOT auto-detected (lacks provable tool-disabled flag)
+            with self.assertRaises(RuntimeError):
+                bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "grok"})
+        finally:
+            os.environ["PATH"] = old_path
+            if old_llm is not None:
+                os.environ["FTEAM_DISTILL_LLM_CMD"] = old_llm
+            if old_order is not None:
+                os.environ["FTEAM_DISTILL_CLI_ORDER"] = old_order
+            if old_model is not None:
+                os.environ["FTEAM_DISTILL_MODEL"] = old_model
+
+    def test_12_m1_m10_m12_decide_flavor_stage1_resilience_and_audit_secret_redaction(self) -> None:
+        """M1: FTEAM_DECIDE_FLAVOR override; M10: Stage 1 error keeps heartbeat & AGY JSON; M12: secret redacted in audit."""
+        # M1: custom-named binary with FTEAM_DECIDE_FLAVOR=tt-mem
+        flavor_log = self.root / "flavor.jsonl"
+        custom_bin = write_executable(
+            self.root / "custom-decision-cli",
+            f"""#!{sys.executable}
+import json, sys
+argv = sys.argv[1:]
+with open({str(flavor_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(argv) + "\\n")
+if argv and argv[0] == "match":
+    print(json.dumps({{"ok": True, "verdict": "NO_MATCH_OR_CONFLICT", "conflict": False, "reason": "no_matching_policy", "matches": [], "primary_policy": None}}))
+else:
+    print(json.dumps({{"ok": True, "id": "custom-1"}}))
+""",
+        )
+        ok_llm = write_executable(
+            self.root / "flavor_llm.py",
+            f"""#!{sys.executable}
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({{
+  "decisions": [
+    {{"scope": "acme-shop", "category": "architecture", "action": "DECIDE_AND_NOTIFY", "title": "Custom store rule", "rule": "Use custom decision store via flavor override", "keywords": "flavor", "intent": "new"}}
+  ],
+  "memories": [],
+  "skipped": []
+}}))
+""",
+        )
+        env_m1 = dict(
+            self.env,
+            FTEAM_DISTILL_LLM_CMD=f"{sys.executable} {ok_llm}",
+            FTEAM_DECIDE_BIN=str(custom_bin),
+            FTEAM_DECIDE_FLAVOR="tt-mem",
+        )
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg_dir / "pending-distill.jsonl").write_text(
+            json.dumps({"batch_id": "b-m1", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "c1", "text": "We decided to test flavor."}]}) + "\n",
+            encoding="utf-8",
+        )
+        r_m1 = json.loads(self.bg("drain", "--json", env=env_m1).stdout)
+        self.assertEqual(r_m1["merged_decisions"], 1)
+        calls = [json.loads(ln) for ln in flavor_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([c[0] for c in calls], ["match", "put"])
+        self.assertIn("--", calls[0])
+        self.assertTrue(any(a.startswith("--authority=") for a in calls[1]))
+
+        # M10: Stage 1 error (unwritable XDG_CONFIG_HOME file) must NOT prevent heartbeat or AGY JSON output
+        bindir = self.root / "m10bin"
+        bindir.mkdir()
+        hb_log = self.root / "m10_hb.log"
+        write_executable(bindir / "tt-hook-ping.sh", f"#!/bin/sh\necho \"$*\" >> {hb_log}\ncat >/dev/null\n")
+        blocker_file = self.root / "not-a-dir"
+        blocker_file.write_text("blocker", encoding="utf-8")
+        tr = self.home / "m10.jsonl"
+        tr.write_text(user_row("We decided to verify Stage 1 resilience."), encoding="utf-8")
+        env_m10 = clean_env(self.home, extra_path=bindir)
+        env_m10["XDG_CONFIG_HOME"] = str(blocker_file)
+        proc_agy = self.hook("agy", "stop", {"cwd": str(self.repo), "session_id": "m10", "transcript_path": str(tr)}, env=env_m10)
+        self.assertEqual(proc_agy.returncode, 0)
+        self.assertEqual(json.loads(proc_agy.stdout), {"decision": ""})
+        self.assertTrue(hb_log.is_file(), "heartbeat must still be forwarded when Stage 1 fails")
+        self.assertIn("--event stop", hb_log.read_text(encoding="utf-8"))
+
+        # M12: Secret in LLM stderr must be redacted in distill-audit.jsonl and bg-distill-worker.json
+        fake_secret = "ghp" + "_" + ("s" * 24)
+        leaky_llm = write_executable(
+            self.root / "leaky_llm.py",
+            f"""#!{sys.executable}
+import sys
+_ = sys.stdin.read()
+sys.stderr.write("auth failed with token {fake_secret}\\n")
+sys.exit(1)
+""",
+        )
+        env_m12 = dict(self.env, FTEAM_DISTILL_LLM_CMD=f"{sys.executable} {leaky_llm}")
+        (self.cfg_dir / "pending-distill.jsonl").write_text(
+            json.dumps({"batch_id": "b-m12", "trigger": "stop", "project": "acme-shop", "candidates": [{"id": "c1", "text": "We decided to redact secret errors."}]}) + "\n",
+            encoding="utf-8",
+        )
+        r_m12 = json.loads(self.bg("drain", "--json", "--force", env=env_m12).stdout)
+        self.assertEqual(r_m12["status"], "error")
+        self.assertNotIn(fake_secret, r_m12["error"])
+        self.assertIn("redacted", r_m12["error"])
+        self.assertNotIn(fake_secret, (self.cfg_dir / "distill-audit.jsonl").read_text(encoding="utf-8"))
+        self.assertNotIn(fake_secret, (self.cfg_dir / "bg-distill-worker.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -70,16 +71,6 @@ MAX_DRAIN_ITERS = 20
 MAX_COALESCED_CANDIDATES = 50
 FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
 DATE_LINE_PREFIX = re.compile(r"^\s*-\s*\d{4}-\d{2}-\d{2}\s+")
-NEG_POLARITY_RE = re.compile(
-    r"\b(?:never|do not|don't|must not|must never|forbid|prohibit|disallow|disable|avoid|no longer)\b|"
-    r"禁止|嚴禁|絕不|絕對不|不要|不得|不准|不可以|不可|停用|關閉",
-    re.IGNORECASE,
-)
-POS_POLARITY_RE = re.compile(
-    r"\b(?:always|must|require|use|adopt|enable|allow|prefer|standardi[sz]e)\b|"
-    r"一律|務必|必須|採用|使用|啟用|允許|偏好|統一用",
-    re.IGNORECASE,
-)
 SECRET_PATH_RE = re.compile(r"(?:^|/)(?:\.env(?:\.[^/]+)?|id_rsa|id_ed25519|.*\.pem|.*\.key|credentials\.json)$", re.IGNORECASE)
 
 FDECIDE_TO_TT_CAT = {
@@ -96,6 +87,58 @@ ACTION_TO_TT_AUTH = {
     "MUST_ASK": "must_ask",
 }
 TT_AUTH_TO_ACTION = {v: k for k, v in ACTION_TO_TT_AUTH.items()}
+
+CONFLICT_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "these", "those", "from", "into", "onto", "over", "under",
+    "all", "any", "not", "are", "was", "were", "can", "may", "but", "our", "your", "they", "them", "their",
+    "have", "has", "had", "will", "would", "could", "should", "must", "need", "needs", "want", "only", "also",
+    "just", "very", "most", "some", "many", "such", "when", "where", "while", "until", "unless", "instead",
+    "rather", "than", "then", "here", "there", "every", "each", "more", "less", "same", "other", "first",
+    "last", "next", "before", "after", "during", "without", "within", "across", "about", "never", "always",
+    "use", "uses", "used", "using", "prefer", "prefers", "adopt", "adopted", "standardize", "standardized",
+    "require", "requires", "required", "enable", "enabled", "disable", "disabled", "allow", "allowed",
+    "forbid", "forbidden", "avoid", "keep", "make", "take", "give", "run", "check", "checks", "write",
+    "read", "save", "store", "change", "changes", "update", "new", "old", "repo", "repos", "repository",
+    "project", "projects", "rule", "rules", "policy", "policies", "decision", "decisions", "flag", "flags",
+    "local", "file", "files", "mode", "code", "service", "services", "system", "data", "config", "setting",
+    "settings", "workflow", "process", "tool", "tools", "command", "commands", "option", "options", "value",
+    "values", "state", "output", "input", "error", "errors", "test", "tests", "build", "builds", "line",
+    "lines", "text", "name", "path", "dir", "directory", "folder", "general", "shared", "common", "primary",
+    "main", "base", "core", "auto", "manual", "default", "email", "phone", "host",
+})
+CJK_STOPWORDS = (
+    "從現在起", "不可以", "絕對不", "統一用", "一律", "不要", "不得", "不准", "不可", "禁止", "嚴禁",
+    "絕不", "使用", "採用", "改用", "統一", "選擇", "必須", "應該", "務必", "偏好", "預設", "所有",
+    "每個", "全部", "這個", "我們", "以後", "往後", "今後", "規則", "專案", "系統", "檔案", "工具",
+    "方式", "模式", "處理", "執行", "進行", "保持", "確保", "避免", "優先",
+)
+CONCEPT_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("db_engine", frozenset({
+        "postgres", "postgresql", "mysql", "mariadb", "sqlite", "mongodb", "dynamodb",
+        "redis", "datastore", "database", "databases", "rdbms", "資料庫", "數據庫",
+    })),
+    ("js_pkg_mgr", frozenset({"pnpm", "npm", "yarn", "bun", "套件管理", "套件管理器", "package-manager"})),
+    ("py_pkg_mgr", frozenset({"uv", "poetry", "pipenv", "conda", "pip"})),
+    ("merge_strategy", frozenset({"squash", "rebase", "merge-commit", "fast-forward"})),
+    ("branch_model", frozenset({"trunk-based", "trunk", "gitflow", "git-flow", "branching"})),
+    ("test_coverage", frozenset({"coverage", "覆蓋率"})),
+    ("lint_format", frozenset({"ruff", "flake8", "black", "prettier", "eslint", "biome"})),
+    ("container_rt", frozenset({"docker", "podman", "containerd"})),
+)
+
+
+class DecideValidationError(RuntimeError):
+    """Non-transient decision CLI validation or usage error (exit code 2)."""
+
+
+def _sanitize_error(raw: str) -> str:
+    """Scrub PII and redact any secret material before persisting error text."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if has_secret(text):
+        return "[redacted: secret material in error output]"
+    return scrub(text)[:300]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -193,26 +236,24 @@ def resolve_llm_command(cfg: dict[str, str]) -> list[str]:
     model = setting("FTEAM_DISTILL_MODEL", "", cfg).strip()
 
     for cli in order:
+        if cli not in ("claude", "codex", "gemini"):
+            continue
         exe = shutil.which(cli)
         if not exe:
             continue
         if cli == "claude":
-            cmd = [exe, "-p"]
+            cmd = [exe, "-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
             if model:
                 cmd += ["--model", model]
             return cmd
         if cli == "codex":
-            cmd = [exe, "exec", "-"]
+            cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral"]
             if model:
                 cmd += ["--model", model]
+            cmd.append("-")
             return cmd
         if cli == "gemini":
-            cmd = [exe, "-p", ""]
-            if model:
-                cmd += ["--model", model]
-            return cmd
-        if cli == "grok":
-            cmd = [exe, "-p"]
+            cmd = [exe, "--approval-mode", "plan", "-p", ""]
             if model:
                 cmd += ["--model", model]
             return cmd
@@ -259,20 +300,26 @@ def invoke_llm(prompt: str, cfg: dict[str, str]) -> dict:
         min_val=1,
         max_val=600,
     )
+    sandbox_cwd = tempfile.mkdtemp(prefix="f-team-distill-cwd-")
     try:
-        proc = subprocess.run(
-            cmd,
-            input=prompt,
-            env=stage2_child_env(),
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"LLM command timed out after {timeout_sec}s") from exc
-    except OSError as exc:
-        raise RuntimeError(f"LLM command failed to start: {exc}") from exc
+        os.chmod(sandbox_cwd, 0o700)
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=prompt,
+                cwd=sandbox_cwd,
+                env=stage2_child_env(),
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"LLM command timed out after {timeout_sec}s") from exc
+        except OSError as exc:
+            raise RuntimeError(f"LLM command failed to start: {exc}") from exc
+    finally:
+        shutil.rmtree(sandbox_cwd, ignore_errors=True)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[:240]
         raise RuntimeError(f"LLM command exited {proc.returncode}: {err}")
@@ -393,25 +440,31 @@ def validate_and_sanitize_output(parsed: dict, default_project: str) -> tuple[li
 
 def resolve_decide_backend(cfg: dict[str, str]) -> tuple[list[str], str]:
     """Return (command_prefix, flavor) where flavor is 'tt-mem' or 'f-decide'."""
+    flavor_override = setting("FTEAM_DECIDE_FLAVOR", "auto", cfg).strip().lower()
+    if flavor_override not in ("", "auto", "f-decide", "tt-mem"):
+        raise RuntimeError(f"invalid FTEAM_DECIDE_FLAVOR: {flavor_override!r} (expected auto, f-decide, or tt-mem)")
+
     explicit = setting("FTEAM_DECIDE_BIN", "", cfg).strip()
     if explicit:
         tokens = shlex.split(explicit)
         if not tokens:
             raise RuntimeError("FTEAM_DECIDE_BIN is empty")
+        if flavor_override in ("f-decide", "tt-mem"):
+            return tokens, flavor_override
         base = Path(tokens[0]).name.lower()
         flavor = "tt-mem" if ("tt-mem" in base or (base == "tt" and len(tokens) > 1 and tokens[1] == "mem")) else "f-decide"
         return tokens, flavor
 
     tt_mem = shutil.which("tt-mem")
-    if tt_mem:
+    if tt_mem and flavor_override != "f-decide":
         return [tt_mem], "tt-mem"
 
     sibling = Path(__file__).resolve().parent / "f-decide"
     if sibling.is_file():
-        return [sys.executable, str(sibling)], "f-decide"
+        return [sys.executable, str(sibling)], (flavor_override if flavor_override in ("f-decide", "tt-mem") else "f-decide")
     found = shutil.which("f-decide")
     if found:
-        return [found], "f-decide"
+        return [found], (flavor_override if flavor_override in ("f-decide", "tt-mem") else "f-decide")
     raise RuntimeError("no decision store CLI found (checked FTEAM_DECIDE_BIN, tt-mem, f-decide)")
 
 
@@ -424,6 +477,9 @@ def _run_decide(argv: list[str]) -> dict:
         timeout=30,
         check=False,
     )
+    if proc.returncode == 2:
+        err = (proc.stderr or proc.stdout or "").strip()[:240]
+        raise DecideValidationError(f"decision CLI exited 2: {err}")
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[:240]
         raise RuntimeError(f"decision CLI exited {proc.returncode}: {err}")
@@ -436,49 +492,101 @@ def _run_decide(argv: list[str]) -> dict:
     return data
 
 
-def _polarity(text: str) -> str:
-    neg = bool(NEG_POLARITY_RE.search(text))
-    pos = bool(POS_POLARITY_RE.search(text))
-    if neg and not pos:
-        return "neg"
-    if pos and not neg:
-        return "pos"
-    if neg and pos:
-        return "neg"
-    return "neutral"
+def _meaningful_tokens(text: str) -> set[str]:
+    """Extract normalized topic tokens (ASCII technical words + CJK segments) excluding boilerplate."""
+    tokens: set[str] = set()
+    low = text.lower()
+    for raw in re.findall(r"[a-z0-9][a-z0-9._-]*", low):
+        tok = raw.strip("._-")
+        if len(tok) >= 2 and tok not in CONFLICT_STOPWORDS:
+            tokens.add(tok)
+    cleaned_cjk = text
+    for sw in CJK_STOPWORDS:
+        cleaned_cjk = cleaned_cjk.replace(sw, " ")
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", cleaned_cjk):
+        tokens.add(seg)
+        if len(seg) >= 4:
+            for idx in range(len(seg) - 1):
+                tokens.add(seg[idx : idx + 2])
+    return tokens
 
 
-def _token_set(text: str) -> set[str]:
-    return {t for t in re.findall(r"[a-z0-9\u4e00-\u9fff]{2,}", text.lower())}
+def _concept_groups(text: str, tokens: set[str]) -> set[str]:
+    low = text.lower()
+    groups: set[str] = set()
+    for group_name, terms in CONCEPT_GROUPS:
+        if tokens & terms:
+            groups.add(group_name)
+            continue
+        for term in terms:
+            if any(ord(ch) > 127 for ch in term) and term in low:
+                groups.add(group_name)
+                break
+            if "-" in term and re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", low):
+                groups.add(group_name)
+                break
+    return groups
 
 
 def _is_consistent_duplicate(proposed: dict, existing: dict) -> bool:
-    """Return True only when proposed decision is clearly already covered & non-conflicting."""
+    """Return True ONLY when action matches and normalized rule text is identical."""
     ex_action_raw = str(existing.get("action") or existing.get("authority") or "").strip()
     ex_action = TT_AUTH_TO_ACTION.get(ex_action_raw.lower(), ex_action_raw.upper())
     if ex_action and ex_action != proposed["action"]:
         return False
 
     ex_text = str(existing.get("rule") or existing.get("decision") or existing.get("default_action") or "").strip()
-    ex_title = str(existing.get("title") or existing.get("topic") or "").strip()
-    prop_text = proposed["rule"]
-
-    if not ex_text and not ex_title:
+    prop_text = proposed["rule"].strip()
+    if not ex_text or not prop_text:
         return False
-    if fingerprint(prop_text) == fingerprint(ex_text) or (ex_title and fingerprint(proposed["title"]) == fingerprint(ex_title) and fingerprint(prop_text) == fingerprint(ex_text)):
-        return True
+    return fingerprint(prop_text) == fingerprint(ex_text)
 
-    pol_prop = _polarity(prop_text)
-    pol_ex = _polarity(ex_text or ex_title)
-    if pol_prop != "neutral" and pol_ex != "neutral" and pol_prop != pol_ex:
-        return False
 
-    a = _token_set(f"{proposed['title']} {prop_text}")
-    b = _token_set(f"{ex_title} {ex_text}")
-    if not a or not b:
-        return False
-    jaccard = len(a & b) / len(a | b)
-    return jaccard >= 0.65
+def _existing_summary(existing: dict) -> dict:
+    return {
+        "id": existing.get("id", ""),
+        "scope": existing.get("scope", ""),
+        "category": existing.get("category", ""),
+        "action": existing.get("action") or existing.get("authority", ""),
+        "title": existing.get("title") or existing.get("topic", ""),
+        "rule": existing.get("rule") or existing.get("decision", ""),
+    }
+
+
+def _find_overlapping_policy(proposed: dict, active_policies: list[dict], project: str) -> tuple[dict | None, bool]:
+    """Check active policies in scope for exact duplicate or lexical/topic overlap.
+
+    Returns (matched_policy, is_exact_duplicate).
+    """
+    prop_blob = f"{proposed['title']} {proposed['rule']} {proposed['keywords']}"
+    prop_tokens = _meaningful_tokens(prop_blob)
+    prop_groups = _concept_groups(prop_blob, prop_tokens)
+
+    overlap_hit: dict | None = None
+    for pol in active_policies:
+        if not isinstance(pol, dict):
+            continue
+        if pol.get("status", "active") != "active" or pol.get("category") == "security_redline":
+            continue
+        scope = str(pol.get("scope") or "*")
+        if scope not in ("*", project):
+            continue
+        if _is_consistent_duplicate(proposed, pol):
+            return pol, True
+        if overlap_hit is not None:
+            continue
+        ex_blob = f"{pol.get('title', '')} {pol.get('rule', '')} {pol.get('keywords', '')}"
+        ex_tokens = _meaningful_tokens(ex_blob)
+        ex_groups = _concept_groups(ex_blob, ex_tokens)
+        if (prop_tokens & ex_tokens) or (prop_groups & ex_groups):
+            overlap_hit = pol
+    return overlap_hit, False
+
+
+def _list_active_fdecide_policies(prefix: list[str]) -> list[dict]:
+    res = _run_decide([*prefix, "list", "--active-only", "--json"])
+    policies = res.get("policies")
+    return [p for p in policies if isinstance(p, dict)] if isinstance(policies, list) else []
 
 
 def park_conflict(reason: str, proposed: dict, existing: dict | None, project: str) -> bool:
@@ -510,6 +618,7 @@ def merge_decisions(decisions: list[dict], default_project: str, cfg: dict[str, 
     if not decisions:
         return counts
     prefix, flavor = resolve_decide_backend(cfg)
+    active_fdecide: list[dict] = _list_active_fdecide_policies(prefix) if flavor == "f-decide" else []
 
     for dec in decisions:
         project = dec["scope"] if dec["scope"] != "*" else (safe_slug(default_project) or "*")
@@ -534,83 +643,117 @@ def merge_decisions(decisions: list[dict], default_project: str, cfg: dict[str, 
             continue
 
         query = f"{dec['title']} {dec['rule']}"
-        if flavor == "tt-mem":
-            match_argv = [*prefix, "match", query, "--project", project, "--no-record-hit", "--json"]
-        else:
-            match_argv = [*prefix, "match", "--project", project, "--topic", query, "--no-record-hit", "--json"]
-            if dec["keywords"]:
-                match_argv += ["--tags", dec["keywords"]]
-        match_res = _run_decide(match_argv)
-
-        reason = str(match_res.get("reason") or "")
-        matched = match_res.get("matched") or match_res.get("matches") or []
-        primary = match_res.get("primary_policy")
-        conflict_flag = bool(match_res.get("conflict"))
-
-        if reason == "security_redline" or any(
-            isinstance(m, dict) and m.get("category") == "security_redline" for m in matched
-        ):
-            if park_conflict("security_redline_hit", dec, primary if isinstance(primary, dict) else None, project):
-                counts["parked_conflict"] += 1
+        try:
+            if flavor == "tt-mem":
+                match_argv = [
+                    *prefix, "match",
+                    f"--project={project}",
+                    "--no-record-hit",
+                    "--json",
+                    "--",
+                    query,
+                ]
             else:
-                counts["skipped_duplicate"] += 1
-            continue
+                match_argv = [
+                    *prefix, "match",
+                    f"--project={project}",
+                    f"--topic={query}",
+                    "--no-record-hit",
+                    "--json",
+                ]
+                if dec["keywords"]:
+                    match_argv.append(f"--tags={dec['keywords']}")
+            match_res = _run_decide(match_argv)
 
-        if conflict_flag or reason == "conflicting_policies":
-            if park_conflict("conflicting_policies", dec, primary if isinstance(primary, dict) else None, project):
-                counts["parked_conflict"] += 1
-            else:
-                counts["skipped_duplicate"] += 1
-            continue
+            reason = str(match_res.get("reason") or "")
+            matched = match_res.get("matched") or match_res.get("matches") or []
+            primary = match_res.get("primary_policy")
+            conflict_flag = bool(match_res.get("conflict"))
 
-        existing = primary if isinstance(primary, dict) else (matched[0] if matched and isinstance(matched[0], dict) else None)
-        if existing is not None:
-            if _is_consistent_duplicate(dec, existing):
-                counts["skipped_duplicate"] += 1
-            else:
-                existing_summary = {
-                    "id": existing.get("id", ""),
-                    "scope": existing.get("scope", ""),
-                    "category": existing.get("category", ""),
-                    "action": existing.get("action") or existing.get("authority", ""),
-                    "title": existing.get("title") or existing.get("topic", ""),
-                    "rule": existing.get("rule") or existing.get("decision", ""),
-                }
-                if park_conflict("conflicts_with_existing", dec, existing_summary, project):
+            if reason == "security_redline" or any(
+                isinstance(m, dict) and m.get("category") == "security_redline" for m in matched
+            ):
+                if park_conflict("security_redline_hit", dec, primary if isinstance(primary, dict) else None, project):
                     counts["parked_conflict"] += 1
                 else:
                     counts["skipped_duplicate"] += 1
-            continue
+                continue
 
-        # New, consistent, non-conflicting, non-redline -> safe put
-        if flavor == "tt-mem":
-            tt_scope = "global" if dec["scope"] == "*" else f"project:{dec['scope']}"
-            tt_cat = FDECIDE_TO_TT_CAT.get(dec["category"], "general")
-            tt_auth = ACTION_TO_TT_AUTH.get(dec["action"], "decide_and_notify")
-            put_argv = [
-                *prefix, "put",
-                "--scope", tt_scope,
-                "--topic", dec["title"],
-                "--decision", dec["rule"],
-                "--category", tt_cat,
-                "--authority", tt_auth,
-                "--source", PROG,
-                "--tags", dec["keywords"],
-                "--json",
-            ]
-        else:
-            put_argv = [
-                *prefix, "put",
-                "--scope", dec["scope"],
-                "--category", dec["category"],
-                "--action", dec["action"],
-                "--title", dec["title"],
-                "--rule", dec["rule"],
-                "--keywords", dec["keywords"],
-                "--rationale", dec["rationale"],
-            ]
-        _run_decide(put_argv)
-        counts["merged"] += 1
+            if conflict_flag or reason == "conflicting_policies":
+                if park_conflict("conflicting_policies", dec, primary if isinstance(primary, dict) else None, project):
+                    counts["parked_conflict"] += 1
+                else:
+                    counts["skipped_duplicate"] += 1
+                continue
+
+            existing = primary if isinstance(primary, dict) else (matched[0] if matched and isinstance(matched[0], dict) else None)
+            if existing is not None:
+                if _is_consistent_duplicate(dec, existing):
+                    counts["skipped_duplicate"] += 1
+                elif park_conflict("conflicts_with_existing", dec, _existing_summary(existing), project):
+                    counts["parked_conflict"] += 1
+                else:
+                    counts["skipped_duplicate"] += 1
+                continue
+
+            # For f-decide, also inspect active policies directly so keyword-mismatch contradictions cannot slip through
+            if flavor == "f-decide" and active_fdecide:
+                overlap, is_dup = _find_overlapping_policy(dec, active_fdecide, project)
+                if overlap is not None:
+                    if is_dup:
+                        counts["skipped_duplicate"] += 1
+                    elif park_conflict("conflicts_with_existing", dec, _existing_summary(overlap), project):
+                        counts["parked_conflict"] += 1
+                    else:
+                        counts["skipped_duplicate"] += 1
+                    continue
+
+            # New, consistent, non-conflicting, non-redline -> safe put (--opt=value prevents dash-leading parse errors)
+            if flavor == "tt-mem":
+                tt_scope = "global" if dec["scope"] == "*" else f"project:{dec['scope']}"
+                tt_cat = FDECIDE_TO_TT_CAT.get(dec["category"], "general")
+                tt_auth = ACTION_TO_TT_AUTH.get(dec["action"], "decide_and_notify")
+                put_argv = [
+                    *prefix, "put",
+                    f"--scope={tt_scope}",
+                    f"--topic={dec['title']}",
+                    f"--decision={dec['rule']}",
+                    f"--category={tt_cat}",
+                    f"--authority={tt_auth}",
+                    f"--source={PROG}",
+                    f"--tags={dec['keywords']}",
+                    "--json",
+                ]
+            else:
+                put_argv = [
+                    *prefix, "put",
+                    f"--scope={dec['scope']}",
+                    f"--category={dec['category']}",
+                    f"--action={dec['action']}",
+                    f"--title={dec['title']}",
+                    f"--rule={dec['rule']}",
+                    f"--keywords={dec['keywords']}",
+                    f"--rationale={dec['rationale']}",
+                ]
+            put_res = _run_decide(put_argv)
+            counts["merged"] += 1
+            if flavor == "f-decide":
+                active_fdecide.append({
+                    "id": put_res.get("id", ""),
+                    "scope": dec["scope"],
+                    "category": dec["category"],
+                    "action": dec["action"],
+                    "title": dec["title"],
+                    "rule": dec["rule"],
+                    "keywords": dec["keywords"],
+                    "status": "active",
+                })
+        except DecideValidationError as exc:
+            if park_conflict("decision_cli_validation_error", dec, {"error": _sanitize_error(str(exc))}, project):
+                counts["parked_conflict"] += 1
+            else:
+                counts["skipped_duplicate"] += 1
+            continue
 
     return counts
 
@@ -841,7 +984,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
                 totals["rejected_unsafe"] += rejected
             except Exception as exc:  # noqa: BLE001 - preserve queue, persist backoff, audit explicitly
                 duration_ms = int((time.monotonic() - started) * 1000)
-                err_msg = scrub(str(exc))[:300]
+                err_msg = _sanitize_error(str(exc))
                 failures = int(w_state.get("consecutive_failures") or 0) + 1
                 base = parse_int_setting(
                     setting("FTEAM_DISTILL_BACKOFF_BASE_SEC", str(DEFAULT_BACKOFF_BASE_SEC), cfg),
