@@ -914,15 +914,15 @@ print(json.dumps({{"decisions": [], "memories": [], "skipped": []}}))
             )
             self.assertEqual(
                 bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "codex"}),
-                [str(fake_bin / "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-"],
+                [str(fake_bin / "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-"],
             )
             self.assertEqual(
                 bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "codex", "FTEAM_DISTILL_MODEL": "mini-1"}),
-                [str(fake_bin / "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--model", "mini-1", "-"],
+                [str(fake_bin / "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--model", "mini-1", "-"],
             )
             self.assertEqual(
                 bg_mod.resolve_llm_command({"FTEAM_DISTILL_CLI_ORDER": "gemini"}),
-                [str(fake_bin / "gemini"), "--approval-mode", "plan", "-p", ""],
+                [str(fake_bin / "gemini"), "--skip-trust", "--approval-mode", "plan", "-p", ""],
             )
             # Grok is NOT auto-detected (lacks provable tool-disabled flag)
             with self.assertRaises(RuntimeError):

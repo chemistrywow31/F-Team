@@ -247,13 +247,13 @@ def resolve_llm_command(cfg: dict[str, str]) -> list[str]:
                 cmd += ["--model", model]
             return cmd
         if cli == "codex":
-            cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral"]
+            cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config"]
             if model:
                 cmd += ["--model", model]
             cmd.append("-")
             return cmd
         if cli == "gemini":
-            cmd = [exe, "--approval-mode", "plan", "-p", ""]
+            cmd = [exe, "--skip-trust", "--approval-mode", "plan", "-p", ""]
             if model:
                 cmd += ["--model", model]
             return cmd
