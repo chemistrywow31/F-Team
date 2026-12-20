@@ -38,6 +38,7 @@ f-decide match --project <project> --topic "<decision question>"
 - **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); SSOT schemas/enums; Boy Scout dead-code cleanup.
 - **Root Hygiene & Pattern B**: Work inside isolated child worktrees (`$HOME/workspaces/<project>/`); place scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute `FTEAM_PROTECTED_ROOTS`; never leak machine-local paths/names into Git repos.
 - **Scope Freeze**: Inspect actual code first. If ambiguity remains, run 1–2 crisp rounds of `grill-me` and freeze a <=60-line contract at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` with `Goal`, `Scope Fence`, `Invariants`, `Ordered PR Slices`, `File Ownership Matrix` (only for disjoint parallel tracks), `Decisions Locked`, and `Handoff State`.
+- **Task close and 40% handoff** — Use [`memory-distill`](../memory-distill/SKILL.md) before closing or switching sessions. Retain only verified durable decisions or lessons, check for a match first and leave progress in the task.
 - **40% Context Handoff**: Flush `Handoff State` to the active contract before hitting **40% context usage** or switching runners (the installed lifecycle hook reminds you where the runner exposes usage), then `f-task-sync update <id> --next "<next exact step>"`.
 
 ## 4. Complexity Index (C0–C3) & PR Code Review Policy (`test` -> `review`)

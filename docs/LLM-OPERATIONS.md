@@ -131,6 +131,8 @@ Never review with a weaker tier than the builder, and never silently downgrade. 
 3. `f-task-sync update <id> --next "<next exact step>"`.
 4. The next session reads only `AGENTS.md` + `docs/CODEMAP.md` + the contract + `git log -n 5`. When the contract and Git disagree, Git wins.
 
+At handoff and task close, use [`memory-distill`](../skills/memory-distill/SKILL.md) for durable, verified decisions and lessons. The first handoff reminder includes one prompt unless `FTEAM_MEMORY_DISTILL_NUDGE=0`. Preview recent transcripts with `f-memory-distill --dry-run`.
+
 Tune with `FTEAM_HANDOFF_PCT` in `~/.config/f-team/config.env`.
 
 The percentage is measured against the session's context window, resolved in this order:

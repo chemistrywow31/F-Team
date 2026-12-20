@@ -18,6 +18,15 @@
 
 ---
 
+## Upgrade Mode (closed-loop verification)
+
+1. In the updated checkout run `./bin/f-verify`. Compare `installed_version` with [VERSION](VERSION). For paired installs also check `./bin/tt doctor` in the tracking-task checkout. A missing receipt means unknown history. Check the target before downgrading.
+2. Read [UPGRADE.md](UPGRADE.md) and [CHANGELOG.md](CHANGELOG.md) in each checkout. List missing CLIs, skills, hooks, rules, DB migrations and config keys per intervening release. Separate automatic items from manual choices.
+3. Preview each installer with `--dry-run`. Keep prior prefixes, hook choices and runner flags. Preserve user settings and databases, request approval for user-owned edits and leave OS schedules disabled. Put the intended bin directory first on PATH.
+4. From F-Team run `./bin/f-bootstrap --with-skills --verify`. If paired, from tracking-task run `./scripts/install-cli --init-config --with-skills && tt onboard install`, then `f-hooks install` to reconcile heartbeat forwarding.
+5. Repeat the safe repair loop until `f-hooks verify --strict` and `f-verify --strict` pass, plus `tt doctor --strict` when paired. Report blockers if a retry makes no progress.
+6. Check `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/installed-version` and, if paired, the sibling `tt/installed-version`. Require regular `0600` files matching each checkout’s `VERSION`. Confirm `f-verify --version`, then run the smoke test and report any manual choices left.
+
 ## 1. Prerequisites & Directory Layout
 
 - **Required**: `git`, `python3` (3.10+), `bash`, and at least one supported runner (Claude Code / Codex / Antigravity or Gemini CLI / Grok CLI). A runner counts as installed when its config directory exists (`~/.claude`, `~/.codex`, `~/.gemini`, `~/.grok`); the others report `SKIP` and the doctors still pass.
@@ -48,7 +57,7 @@ cd "$HOME/workspaces/F-Team"
 
 That one command:
 
-- links all 14 `f-*` CLIs into `~/.local/bin/` and every skill under `skills/` (`factory-setup-doctor`, `task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`;
+- links all 15 `f-*` CLIs into `~/.local/bin/` and every skill under `skills/` (`factory-setup-doctor`, `memory-distill`, `task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`;
 - creates `~/.config/f-team/config.env` (`0600`, `FTEAM_PROTECTED_ROOTS="$HOME/repos"`) and `~/.config/f-team/LOCAL-FACTORY-POINTER.md` when absent;
 - mounts the pointer into each installed runner's global rules file (§6);
 - runs `f-hooks install` (§4), seeds the Decision Brain (`f-decide init`, §5) and runs the read-only doctor `f-verify`.
@@ -269,4 +278,4 @@ Wider machine-checkable checks, when needed:
 | End-to-end walkthrough | [`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md) |
 | Repository rules for contributors and agents | [`AGENTS.md`](AGENTS.md) |
 | Module map | [`docs/CODEMAP.md`](docs/CODEMAP.md) |
-| Skills | [`skills/factory-setup-doctor/SKILL.md`](skills/factory-setup-doctor/SKILL.md), [`skills/task-loop/SKILL.md`](skills/task-loop/SKILL.md), [`skills/product-discovery/SKILL.md`](skills/product-discovery/SKILL.md), [`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md), [`skills/pipeline-builder/SKILL.md`](skills/pipeline-builder/SKILL.md) |
+| Skills | [`skills/memory-distill/SKILL.md`](skills/memory-distill/SKILL.md), [`skills/factory-setup-doctor/SKILL.md`](skills/factory-setup-doctor/SKILL.md), [`skills/task-loop/SKILL.md`](skills/task-loop/SKILL.md), [`skills/product-discovery/SKILL.md`](skills/product-discovery/SKILL.md), [`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md), [`skills/pipeline-builder/SKILL.md`](skills/pipeline-builder/SKILL.md) |

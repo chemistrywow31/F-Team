@@ -134,7 +134,7 @@ f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則
 
 ## 5. 40% Context 交接協議（跨 Runner 無縫切換）
 當單一對話接近 **40% 上下文**、切換執行器或因阻塞暫停時（已安裝的生命週期 Hook 會在可取得用量的執行器上於達到門檻時自動提醒，門檻可用 `FTEAM_HANDOFF_PCT` 調整；其餘執行器依規則檔護欄區塊執行，見 [`docs/06-harness-hooks.md`](06-harness-hooks.md)）：
-1. 確保工作樹乾淨或已 commit 至 feature branch。
+1. 在交接或結案前，用 [`memory-distill`](../skills/memory-distill/SKILL.md) 確認值得保留的決策與教訓，工作進度仍放在契約與看板。確保工作樹乾淨或已 commit 至 feature branch。
 2. 更新契約檔底部 `Handoff State`（`Last Runner`、`Branch / Head SHA`、`Checks Run`、`NOT_RUN`、`Next Exact Step`、`Blocker`）。
 3. 執行 `f-task-sync update <id> --next "<下一步>"`（省略 state 即保留目前狀態）。
 4. 下一棒新對話只需讀 `AGENTS.md` + `docs/CODEMAP.md` + 契約檔 + `git log -n 5` 即可無縫接續（文件與 Git 衝突時以 Git 為準）。

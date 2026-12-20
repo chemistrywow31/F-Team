@@ -234,7 +234,7 @@ class BlankHomeE2E(unittest.TestCase):
         self.assertTrue(report["read_only"])
         self.assertEqual((report["summary"]["fail"], report["summary"]["warn"]), (0, 0))
         status = {c["id"]: c["status"] for c in report["checks"]}
-        expected_pass = ["cli_tools", "config_env", "factory_dirs", "portable_skills", "safety_guard_smoke",
+        expected_pass = ["installed_version", "cli_tools", "config_env", "factory_dirs", "portable_skills", "safety_guard_smoke",
                          "codex_rules", "grok_permissions", "protected_roots_hygiene", "decision_db_ro"]
         for runner in hooks.RUNNERS:
             expected_pass += [f"hooks_{runner}", f"hook_exec_{runner}", f"guardrails_{runner}", f"runner_{runner}"]

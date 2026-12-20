@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily local memory review
+
+[Timer]
+OnCalendar=*-*-* 08:15:00
+Persistent=true
+Unit=memory-distill.service
+
+[Install]
+WantedBy=timers.target

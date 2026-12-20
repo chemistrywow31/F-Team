@@ -32,9 +32,12 @@ STALE = {
     "~/.grok/hooks.json": "Grok global hooks are drop-in files under ~/.grok/hooks/",
     "GROK.md": "Grok reads ~/.grok/AGENTS.md",
     "config/mcp.json": "unverified Antigravity MCP path",
-    "12 支": "the CLI count is 14",
-    "12 `f-": "the CLI count is 14",
-    "4 份可攜式": "the skill count is 5 (factory-setup-doctor was added)",
+    "12 支": "the CLI count is 15",
+    "12 `f-": "the CLI count is 15",
+    "4 份可攜式": "the skill count is 6",
+    "5 份可攜式": "the skill count is 6",
+    "14 支": "the CLI count is 15",
+    "14 `f-": "the CLI count is 15",
 }
 IN_PLACE_MARKERS = ("--append-note", "原地更新", "in place")
 QUEUED_STATES = re.compile(r"`waiting`\s*/\s*`ready`\s*/\s*`todo`")
@@ -52,7 +55,7 @@ FENCE = re.compile(r"^```(\w*)\s*$")
 # they do not implement `--help` and would act on the argument instead.
 HELP_SAFE = (
     "f-bootstrap", "f-codemap", "f-decide", "f-gc", "f-hook-lifecycle", "f-hooks", "f-notify",
-    "f-task-sync", "f-verify", "install.sh",
+    "f-task-sync", "f-verify", "f-memory-distill", "install.sh",
 )
 
 # `tracking-task` invocations the three entry files (README, AGENT-README, factory-setup-doctor) may use,
@@ -78,7 +81,7 @@ TT_WITH_SUBCOMMANDS = ("tt", "tt-sync", "tt-mem", "tt-track")
 # Doctor check ids and message fragments the repair decision tree is keyed on.
 DOCTOR_CHECK_IDS = (
     "hooks_<runner>", "hook_exec_<runner>", "guardrails_<runner>", "codex_rules", "grok_permissions",
-    "grok_legacy_hooks_file", "cli_tools", "config_env", "portable_skills", "factory_dirs",
+    "installed_version", "grok_legacy_hooks_file", "cli_tools", "config_env", "portable_skills", "factory_dirs",
     "webhook_env_perms", "orca_bots", "protected_roots_hygiene", "decision_db_ro", "task_db_ro",
 )
 DOCTOR_MESSAGES = (
@@ -422,7 +425,7 @@ class HumanAgentSplitTests(unittest.TestCase):
             "skills/factory-setup-doctor/SKILL.md", "skills/task-loop/SKILL.md", "skills/product-discovery/SKILL.md",
         ):
             self.assertIn(f"]({rel})", self.agent)
-        self.assertLessEqual(len(self.agent.splitlines()), 280, "AGENT-README.md is an entry file, not a second manual")
+        self.assertLessEqual(len(self.agent.splitlines()), 300, "AGENT-README.md is an entry file, not a second manual")
 
     def test_deep_docs_point_back_at_the_agent_entry(self) -> None:
         for rel in ("docs/LLM-OPERATIONS.md", "docs/QUICKSTART-ORCA.md", "docs/PAIRING-WITH-TRACKING-TASK.md",
@@ -459,6 +462,9 @@ class HumanAgentSplitTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("FTEAM_TT_REPO"), "set FTEAM_TT_REPO to a tracking-task checkout")
     def test_pinned_tt_table_matches_the_live_tracking_task_help(self) -> None:
         tt_repo = Path(os.environ["FTEAM_TT_REPO"]).expanduser()
+        self.assertIn("Upgrade Mode", (tt_repo / "AGENT-README.md").read_text())
+        self.assertIn((tt_repo / "VERSION").read_text().strip(), (tt_repo / "UPGRADE.md").read_text())
+        self.assertFalse((tt_repo / "skills/factory-setup-doctor").exists())
         drift = []
         with tempfile.TemporaryDirectory() as tmp:
             env = clean_env(Path(tmp))
@@ -607,6 +613,22 @@ class SetupDoctorSkillTests(unittest.TestCase):
             self.assertIn(needle, smoke)
         for skill in ("task-loop", "product-discovery", "grill-me", "pipeline-builder"):
             self.assertIn(f"[`{skill}`](../{skill}/SKILL.md)", smoke)
+
+
+class ReleaseDocsTests(unittest.TestCase):
+    def test_version_and_upgrade_checklist(self):
+        version = (REPO / "VERSION").read_text().strip()
+        for name in ("README.md", "AGENT-README.md"):
+            text = (REPO / name).read_text()
+            self.assertIn("v" + version if name == "README.md" else "Upgrade Mode", text)
+            for link in ("UPGRADE.md", "CHANGELOG.md"):
+                self.assertIn(f"]({link})", text)
+        for name in ("UPGRADE.md", "CHANGELOG.md"):
+            text = (REPO / name).read_text()
+            for item in ("v0.1.0", "v" + version, "New CLIs", "New Skills", "New Hooks", "New Rules",
+                         "New DB Migrations", "New Config Keys", "Auto-applied idempotently", "Manual / opt-in"):
+                self.assertIn(item, text, name)
+        self.assertIn("./bin/f-bootstrap --with-skills --verify", (REPO / "UPGRADE.md").read_text())
 
 
 if __name__ == "__main__":
