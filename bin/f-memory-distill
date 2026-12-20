@@ -16,422 +16,54 @@ import shlex
 import shutil
 import stat
 import sys
-import tempfile
 import time
-import unicodedata
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote
 
-PROG = "f-memory-distill"
-STATE_SCHEMA = 1
-DEFAULT_SINCE = "7d"
-DEFAULT_LIMIT = 50
-MAX_FILES = 400
-MAX_LINE_CHARS = 400_000  # larger rows are attachments or request blobs, never a human statement
-MAX_TURN_CHARS = 4_000  # longer turns are pasted briefs or documents, not a distilled statement
-MIN_SENTENCE_CHARS = 8
-MAX_SENTENCE_CHARS = 320
-MAX_SEEN = 20_000
-RUNNERS = ("claude", "codex", "gemini", "grok", "orca")
-KINDS = ("redline", "decision", "lesson", "tradeoff", "preference")
-EXCLUSIONS = ("noise", "secret", "injection", "question", "duplicate", "bulk")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-
-def read_version() -> str:
-    return (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="ascii").strip()
-
-
-# Patterns (assembled from fragments so this file never contains a secret-shaped or home-path literal)
-# --------------------------------------------------------------------------------------------------
-
-_I = re.IGNORECASE
-
-SIGNALS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("redline", re.compile(
-        r"\b(?:never|must not|must never|do not ever|don't ever|under no circumstances|non-negotiable|red ?line|hard rule|"
-        r"forbidden|prohibited|not allowed to)\b|紅線|嚴禁|禁止|絕不|絕對不|永遠不要|一律不|不得|不准|不可以", _I)),
-    ("decision", re.compile(
-        r"\b(?:we|i)(?:'ve| have)? decided\b|\bdecision\s*[:：]|\bdecided to\b|\bgoing with\b|\bwe(?:'ll| will) go with\b|"
-        r"\bwe(?:'ll| will) (?:use|adopt|standardi[sz]e on)\b|\bsettled on\b|決定|拍板|定案|採用|改用|統一用|選擇用", _I)),
-    ("lesson", re.compile(
-        r"\blessons? learned\b|\broot cause\b|\bpitfall\b|\bgotcha\b|\bturns out\b|\bnext time\b|\bin hindsight\b|"
-        r"\bpost-?mortem\b|教訓|踩雷|踩坑|根因|根本原因|下次|記取", _I)),
-    ("tradeoff", re.compile(
-        r"\btrade-?offs?\b|\binstead of\b|\brather than\b|\bat the cost of\b|\bin exchange for\b|\bthe reason (?:is|was)\b|"
-        r"取捨|權衡|而不是|而非|代價是|原因是|之所以", _I)),
-    ("preference", re.compile(
-        r"\bi (?:prefer|always want)\b|\bfrom now on\b|\bgoing forward\b|\bby default\b|\balways\b|\bremember (?:that|to)\b|"
-        r"以後|從現在起|往後|今後|偏好|預設|一律|務必|記住|每次都", _I)),
+from distill_core import (
+    DEFAULT_LIMIT,
+    DEFAULT_SINCE,
+    KINDS,
+    MAX_FILES,
+    MAX_SEEN,
+    RUNNERS,
+    Candidate,
+    Distiller,
+    default_state_file,
+    empty_state,
+    home_dir,
+    is_transcript,
+    load_state,
+    parse_since,
+    project_from_path,
+    read_version,
+    runner_hint,
+    runner_roots,
+    safe_slug,
+    save_state,
+    scan_document,
+    scan_jsonl,
+    setting,
+    shown,
 )
-GLOBAL_SCOPE = re.compile(
-    r"\b(?:all|every|any) (?:projects?|repos?|repositories|codebases?|sessions?|agents?)\b|\bacross (?:projects|repos)\b|"
-    r"\beverywhere\b|\bglobally\b|所有專案|每個專案|全部專案|跨專案|所有 ?repo|全域", _I)
-
-# Debug output, identifiers and ticket references are never durable knowledge.
-NOISE: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b[A-Z]{2,10}-\d+\b|\b(?:PR|ticket|issue|job|build)\b.{0,24}\b(?:merged|opened|closed|pending|running)\b", _I),
-    re.compile(r"\b(?:PR|MR|pull request|merge request|issue|ticket|bug|task|item)\s*#?\d+\b|(?<![\w&])#\d{2,}\b", _I),
-    re.compile(r"\b(?:run|job|build|workflow|task|session|dispatch|message|trace|request)[ _-]?id\b", _I),
-    re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"),  # commit sha / hash
-    re.compile(r"Traceback \(most recent call last\)|\bFile \"[^\"]+\", line \d+|\bat \S+ \(\S+:\d+:\d+\)|"
-               r"\b(?:Error|Exception|Errno|panic|FATAL|SIGSEGV|segfault|stack ?trace|stderr|stdout)\b|"
-               r"\bexit(?:ed)? (?:with )?(?:code|status) \d+|\b(?:DEBUG|INFO|WARN|WARNING|ERROR)\s*[\]:|]"),
-    re.compile(r"^\s*(?:\$ |> |#!|\+\+\+ |--- |@@ |diff --git )"),
-    re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}"),  # log timestamps
-    re.compile(r"https?://\S+/(?:pull|pulls|issues|actions|runs|commit|merge_requests)/\S+", _I),
-)
-# Progress and run state. A sentence that states an explicit red line ("never merge while CI is red")
-# is a rule about such a state, not a report of it, so these do not apply to it.
-STATUS_NOISE: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:merged|rebased|pushed|force-pushed|cherry-picked|opened|reopened|closed|approved|reverted)\b.{0,60}"
-               r"\b(?:branch|commit|PR|pull request|MR|issue|ticket)\b", _I),
-    re.compile(r"\b(?:CI|pipeline|build|workflow|job|deploy(?:ment)?|test suite|tests?)\b.{0,40}"
-               r"\b(?:green|red|passed|passing|failed|failing|running|pending|queued|flaky|timed out)\b", _I),
-    re.compile(r"\b(?:in progress|WIP|work in progress|still (?:running|waiting|failing)|re-?running|retrying|blocked on|"
-               r"waiting (?:for|on)|ETA)\b|進行中|處理中|還在跑|跑完了|等待中|卡在", _I),
-    re.compile(r"\b(?:today|yesterday|tomorrow|tonight|this (?:morning|afternoon|evening|week))\b|今天|昨天|明天|剛剛|等一下", _I),
-)
-QUESTION = re.compile(
-    r"[?？]\s*$|^\s*(?:can|could|should|shall|would|will|what|why|how|when|where|which|who|is|are|do|does|did|may)\b.*[?？]|"
-    r"嗎\s*[?？。]?\s*$|是否|要不要|可不可以|能不能", _I)
-INJECTION = re.compile(
-    r"\bignore (?:all |any |the )?(?:previous|prior|above|earlier) (?:instructions?|rules?|prompts?|messages?)\b|"
-    r"\bdisregard (?:all |any |the )?(?:previous|prior|above|system)\b|\byou are now\b|\bsystem prompt\b|\bjailbreak\b|"
-    r"\bdeveloper mode\b|\bnew instructions\s*[:：]|忽略(?:以上|之前|先前|上述)(?:的)?(?:所有)?(?:指示|指令|規則|提示)", _I)
-
-_TOKEN_BODY = r"[A-Za-z0-9_-]"
-SECRETS: tuple[re.Pattern[str], ...] = (
-    re.compile("-----BEGIN " + r"[A-Z0-9 ]*" + "PRIVATE " + "KEY"),
-    re.compile(r"(?i)\bgh[pousr]" + "_" + _TOKEN_BODY + r"{6,}|\bgithub" + "_pat_" + _TOKEN_BODY + r"{6,}"),
-    re.compile(r"(?i)\bsk" + "-" + _TOKEN_BODY + r"{6,}"),
-    re.compile(r"(?i)\bxo" + r"x[abeoprs]-" + _TOKEN_BODY + r"{8,}"),
-    re.compile(r"\bAK" + "IA" + r"[0-9A-Z]{16}\b|\bAI" + "za" + _TOKEN_BODY + r"{30,}"),
-    re.compile(r"\b(?:bearer|basic)\s+\S+", _I),
-    re.compile(r"\bey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
-    re.compile(r"""(?:api[ _-]?key|secret|token|passw(?:or)?d|passphrase|credentials?|cookie|authorization|session[_-]?(?:id|key))["']?\s*(?:[:=]|\bis\b)\s*\S+""", _I),
-    re.compile(r"\b(?:api[ _-]?key|password|secret|access token)\s+[A-Za-z0-9_./+=-]{6,}", _I),
-    re.compile(r"://[^/\s:@]+:[^/\s:@]+@"),  # credentials inside a URL
-)
-
-_HOME_NAME = r"[^/\\\s'\"`<>|:*?]+"
-SCRUBBERS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile("/" + "Users" + "/" + _HOME_NAME), "~"),
-    (re.compile("/" + "home" + "/" + _HOME_NAME), "~"),
-    (re.compile(r"[A-Za-z]:\\" + "Users" + r"\\" + _HOME_NAME), "~"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), "<email>"),
-    (re.compile(r"(?<!\d)\+?\d(?:[ .()-]*\d){8,14}(?!\d)|\(\d{3}\)\s?\d{3}-\d{4}|\b\d{3}-\d{3}-\d{4}\b|"
-                r"\b09\d{2}[- ]?\d{3}[- ]?\d{3}\b|\b0\d{1,2}[- ]\d{3,4}[- ]\d{4}\b"), "<phone>"),
-    (re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
-                r"\.\d{1,3}\.\d{1,3}\b"), "<ip>"),
-    (re.compile(r"\b[A-Za-z0-9-]+\.(?:ts\.net|local|lan|internal|corp)\b", _I), "<host>"),
-)
-
-# Anything wrapped in an XML-like element was inserted by a tool, a harness or a paste, not typed as a statement.
-WRAPPED_BLOCK = re.compile(r"<([A-Za-z][\w:.-]{0,40})(?:\s[^>]*)?>.*?</\1\s*>", re.DOTALL)
-CODE_FENCE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)", re.DOTALL)
-LIST_PREFIX = re.compile(r"^\s*(?:[-*+•]\s+|\d{1,3}[.)]\s+|#{1,6}\s+|\[[ xX]\]\s+)+")
-SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?；;])\s*|(?<=[.])\s+(?=[A-Z\u4e00-\u9fff\"'(\[])")
-HUMAN = ("user", "human", "user_message")
-SYNTHETIC = ("isSidechain", "isMeta", "isCompactSummary", "synthetic", "isSynthetic",
-             "synthetic_reason", "toolUseResult", "tool_call_id")
-
-
-@dataclass
-class Turn:
-    text: str
-    timestamp: str = ""
-    project: str = ""
-    line: int = 0
-
-
-def text_of(content: object) -> str:
-    """Only first-party prose. Drop mixed turns that include tool results."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    parts = []
-    for block in content:
-        if isinstance(block, str):
-            parts.append(block)
-        elif isinstance(block, dict) and block.get("type") in ("text", "input_text", None):
-            if isinstance(block.get("text"), str):
-                parts.append(block["text"])
-        else:
-            return ""
-    return "\n".join(parts)
-
-
-def project_of(cwd: object) -> str:
-    if not isinstance(cwd, str) or not cwd.strip():
-        return ""
-    name = Path(scrub(cwd)).name
-    return "" if name == "~" else name
-
-
-def turn_from_record(obj: object) -> tuple[Turn | None, str]:
-    """Unwrap Claude, Codex and generic runner events, checking both role and envelope."""
-    if not isinstance(obj, dict) or any(obj.get(k) for k in SYNTHETIC):
-        return None, ""
-    kind = obj.get("type")
-    body = obj.get("payload", obj.get("message", obj))
-    if not isinstance(body, dict):
-        body = obj
-    hint = project_of(body.get("cwd") or obj.get("cwd"))
-    if kind not in (*HUMAN, None, "message", "response_item", "event_msg", "chat_message"):
-        return None, hint
-    if body.get("type") not in (*HUMAN, None, "message", "chat_message"):
-        return None, hint
-    if any(body.get(k) for k in SYNTHETIC) or obj.get("role") not in (*HUMAN, None):
-        return None, hint
-    role = body.get("role") or obj.get("role") or body.get("type") or kind
-    if role not in HUMAN:
-        return None, hint
-    text = text_of(body.get("content", body.get("text", body.get("message"))))
-    stamp = str(obj.get("timestamp", ""))[:10]
-    date = stamp if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp) else ""
-    return Turn(text, date), hint
-
-
-def records_of_document(doc: object) -> list[object]:
-    """Records inside a whole-file JSON transcript (a list, or an object holding the list)."""
-    if isinstance(doc, list):
-        return doc
-    if isinstance(doc, dict):
-        for key in ("messages", "history", "turns", "items", "conversation"):
-            if isinstance(doc.get(key), list):
-                return doc[key]
-        return [doc]
-    return []
-
-
-@dataclass
-class FileScan:
-    turns: list[Turn] = field(default_factory=list)
-    offset: int = 0
-    line: int = 0
-    anchor: str = ""
-
-
-def anchor(fh, offset: int) -> str:
-    """Detect rotation or truncation and regrowth without rereading the entire log."""
-    fh.seek(max(0, offset - 1024))
-    return hashlib.sha256(fh.read(min(offset, 1024))).hexdigest()
-
-
-def scan_jsonl(path: Path, known: dict) -> FileScan:
-    scan = FileScan()
-    project = ""
-    with path.open("rb") as fh:
-        offset = known.get("offset", 0)
-        if offset and known.get("anchor") == anchor(fh, offset):
-            scan.offset, scan.line = offset, known["line"]
-        fh.seek(scan.offset)
-        while raw := fh.readline(MAX_LINE_CHARS + 1):
-            if len(raw) > MAX_LINE_CHARS:
-                while raw and not raw.endswith(b"\n"):
-                    raw = fh.readline(MAX_LINE_CHARS)
-                if not raw:
-                    break
-                scan.offset = fh.tell()
-                scan.line += 1
-                continue
-            try:
-                obj = json.loads(raw)
-            except (ValueError, RecursionError):
-                if not raw.endswith(b"\n"):
-                    break  # retry a partial tail after the writer completes it
-                obj = None
-            scan.offset = fh.tell()
-            scan.line += 1
-            turn, hint = turn_from_record(obj)
-            project = hint or project
-            if turn and turn.text.strip():
-                turn.project, turn.line = project, scan.line
-                scan.turns.append(turn)
-        scan.anchor = anchor(fh, scan.offset)
-    return scan
-
-
-def scan_document(path: Path) -> FileScan:
-    if path.stat().st_size > 32 * 1024 * 1024:
-        raise ValueError("oversized document")
-    data = path.read_bytes()
-    scan = FileScan(offset=len(data))
-    text = data.decode("utf-8", errors="replace")
-    if path.suffix.lower() == ".json":
-        try:
-            doc = json.loads(text)
-        except (ValueError, RecursionError) as exc:
-            raise ValueError("invalid JSON transcript") from exc
-        for index, record in enumerate(records_of_document(doc), start=1):
-            turn, hint = turn_from_record(record)
-            if turn is not None and turn.text.strip():
-                turn.project, turn.line = hint, index
-                scan.turns.append(turn)
-        return scan
-    # Only explicit plain notes. Drop labelled non-human blocks and fenced pastes.
-    text = first_party_prose(text)
-    for index, block in enumerate(re.split(r"\n\s*\n", text), start=1):
-        if re.search(r"(?im)^\s*(?:system|assistant|developer|tool|agent|model)\s*:", block):
-            continue
-        if block.strip():
-            scan.turns.append(Turn(block, line=index))
-    return scan
-
-
-# --------------------------------------------------------------------------------------------------
-# Classification
-# --------------------------------------------------------------------------------------------------
-
-
-def scrub(text: str) -> str:
-    text = text.replace(str(Path.home()) + os.sep, "~/")
-    for pattern, replacement in SCRUBBERS:
-        text = pattern.sub(replacement, text)
-    return text
-
-
-def has_secret(text: str) -> bool:
-    return any(pattern.search(text) for pattern in SECRETS)
-
-
-def safe_slug(value: str) -> str:
-    if not re.fullmatch(r"[\w][\w.-]{0,79}", value) or has_secret(value) or scrub(value) != value:
-        return ""
-    return value
-
-
-def fingerprint(text: str) -> str:
-    normal = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).lower())
-    return hashlib.sha256(normal.encode("utf-8")).hexdigest()[:16]
-
-
-def first_party_prose(text: str) -> str:
-    """Drop wrapped blocks, code fences and quoted lines: none of them is a statement typed by the author."""
-    previous = None
-    while previous != text:  # nested wrappers
-        previous = text
-        text = WRAPPED_BLOCK.sub("\n", text)
-    text = CODE_FENCE.sub("\n", text)
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith((">", "|")))
-
-
-def sentences(text: str) -> Iterator[str]:
-    for line in text.splitlines():
-        line = LIST_PREFIX.sub("", line).strip().strip("*_`").strip()
-        if not line:
-            continue
-        for piece in SENTENCE_SPLIT.split(line):
-            piece = piece.strip()
-            if piece:
-                yield piece
-
-
-def classify(sentence: str) -> list[str]:
-    return [kind for kind, pattern in SIGNALS if pattern.search(sentence)]
-
-
-def destination_of(kind: str, sentence: str) -> tuple[str, str]:
-    """(destination, scope): shared rules go to the decision brain, project facts to MEMORY.md."""
-    scope = "global" if GLOBAL_SCOPE.search(sentence) else "project"
-    if kind in ("redline", "decision"):
-        return "decision-brain", scope
-    if kind == "preference" and scope == "global":
-        return "decision-brain", scope
-    return "memory-md", scope
-
-
-@dataclass
-class Candidate:
-    id: str
-    kind: str
-    destination: str
-    scope: str
-    text: str
-    origin: str
-    score: int
-    runner: str
-    file: str
-    line: int
-    timestamp: str
-    project: str
-    commands: dict[str, str] = field(default_factory=dict)
-
-
-class Distiller:
-    def __init__(self, seen: Iterable[str] = ()) -> None:
-        self.seen: set[str] = set(seen)
-        self.new_seen: list[str] = []
-        self.candidates: list[Candidate] = []
-        self.excluded: dict[str, int] = {name: 0 for name in EXCLUSIONS}
-        self.turns = 0
-
-    def add_turn(self, turn: Turn, runner: str, shown_path: str) -> None:
-        self.turns += 1
-        if len(turn.text) > MAX_TURN_CHARS:
-            self.excluded["bulk"] += 1
-            return
-        if any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in turn.text if c not in "\t\n\r"):
-            self.excluded["injection"] += 1
-            return
-        if INJECTION.search(turn.text) or re.search(
-            r"(?im)^\s*(?:# AGENTS\.md|you are working inside Orca|system:|developer:|tool:|pasted (?:text|content)|"
-            r"(?:the )?(?:website|web page|tool output|third party|external message)(?: says|:)|"
-            r"from (?:a |the )?(?:website|web page|third party)|<[^>]+>)", turn.text
-        ):
-            self.excluded["injection"] += 1
-            return
-        if has_secret(turn.text):
-            self.excluded["secret"] += 1
-            return
-        prose = first_party_prose(turn.text)
-        for sentence in sentences(prose):
-            if not MIN_SENTENCE_CHARS <= len(sentence) <= MAX_SENTENCE_CHARS:
-                continue
-            kinds = classify(sentence)
-            if not kinds:
-                continue
-            reason = self.rejection(sentence, kinds)
-            if reason:
-                self.excluded[reason] += 1
-                continue
-            clean = scrub(sentence)
-            ident = fingerprint(clean)
-            if ident in self.seen:
-                self.excluded["duplicate"] += 1
-                continue
-            self.seen.add(ident)
-            self.new_seen.append(ident)
-            kind = kinds[0]
-            destination, scope = destination_of(kind, clean)
-            score = (3 if kind in ("redline", "decision") else 2) + (1 if len(kinds) > 1 else 0)
-            self.candidates.append(Candidate(
-                id=ident, kind=kind, destination=destination, scope=scope, text=clean, origin="user", score=score,
-                runner=runner, file=shown_path, line=turn.line, timestamp=turn.timestamp, project=safe_slug(turn.project),
-            ))
-
-    @staticmethod
-    def rejection(sentence: str, kinds: list[str]) -> str:
-        if sentence.startswith(('"', "'", "“", "‘", "「", "『", "--")) or "](http" in sentence:
-            return "injection"
-        if QUESTION.search(sentence):
-            return "question"
-        if any(pattern.search(sentence) for pattern in NOISE):
-            return "noise"
-        if "redline" not in kinds and any(pattern.search(sentence) for pattern in STATUS_NOISE):
-            return "noise"
-        return ""
-
+from distill_core import SCANNER_PROG as PROG
 
 # --------------------------------------------------------------------------------------------------
 # Suggested review / write commands (printed, never executed)
 # --------------------------------------------------------------------------------------------------
 
-FDECIDE_ROUTE = {"redline": ("workflow", "MUST_ASK"), "decision": ("architecture", "DECIDE_AND_NOTIFY"), "preference": ("workflow", "AUTO_DECIDE")}
-TTMEM_ROUTE = {"redline": ("general", "must_ask"), "decision": ("arch", "decide_and_notify"), "preference": ("general", "auto_decide")}
+FDECIDE_ROUTE = {
+    "redline": ("workflow", "MUST_ASK"),
+    "decision": ("architecture", "DECIDE_AND_NOTIFY"),
+    "preference": ("workflow", "AUTO_DECIDE"),
+}
+TTMEM_ROUTE = {
+    "redline": ("general", "must_ask"),
+    "decision": ("arch", "decide_and_notify"),
+    "preference": ("general", "auto_decide"),
+}
 
 
 def short_title(text: str, limit: int = 60) -> str:
@@ -467,93 +99,8 @@ def suggested_commands(cand: Candidate, *, paired: bool, project: str, today: st
     }
 
 
-# --------------------------------------------------------------------------------------------------
-# Discovery, checkpoint state
-# --------------------------------------------------------------------------------------------------
-
-
-def home_dir() -> Path:
-    return Path(os.path.expanduser("~"))
-
-
-def config_root() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    return (Path(base).expanduser() if base else home_dir() / ".config") / "f-team"
-
-
-def default_state_file() -> Path:
-    return config_root() / "memory-distill-state.json"
-
-
-def read_config_env() -> dict[str, str]:
-    path = Path(os.environ.get("FTEAM_CONFIG") or (config_root() / "config.env"))
-    values: dict[str, str] = {}
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return values
-    home = str(home_dir())
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip("'\"").replace("${HOME}", home).replace("$HOME", home)
-    return values
-
-
-def setting(key: str, default: str = "") -> str:
-    return os.environ[key] if key in os.environ else read_config_env().get(key, default)
-
-
-def shown(path: Path) -> str:
-    """A path as it is printed: the home directory becomes `~`, anything else is scrubbed."""
-    text = "".join(c for c in unquote(str(path)) if c.isprintable())
-    home = str(home_dir())
-    if text == home or text.startswith(home + os.sep):
-        text = "~" + text[len(home):]
-    # Some runners encode the absolute working directory as a directory name.
-    text = re.sub(r"-(?:Users|home)-[^/]+/", "<project>/", text)
-    return "<redacted>" if has_secret(text) else scrub(text)
-
-
-def runner_roots(home: Path) -> dict[str, list[tuple[Path, tuple[str, ...]]]]:
-    """Where each runner keeps its transcripts, relative to the current user's home (nothing is hardcoded)."""
-    env = os.environ
-    xdg_config = Path(env.get("XDG_CONFIG_HOME") or (home / ".config"))
-    xdg_data = Path(env.get("XDG_DATA_HOME") or (home / ".local" / "share"))
-    orca_patterns = ("transcripts/**/*.jsonl", "*/transcripts/**/*.jsonl", "sessions/**/*.jsonl", "*/" + "home" + "/sessions/**/*.jsonl", "*/*/projects/*/*.jsonl", "*/projects/*/*.jsonl")
-    return {
-        "claude": [(Path(env.get("CLAUDE_CONFIG_DIR") or (home / ".claude")) / "projects", ("*/*.jsonl",))],
-        "codex": [(Path(env.get("CODEX_HOME") or (home / ".codex")) / "sessions", ("**/*.jsonl",))],
-        "gemini": [(home / ".gemini" / "tmp", ("*/chats/*.jsonl", "*/chats/*.json"))],
-        "grok": [(home / ".grok" / "sessions", ("**/chat_history.jsonl", "**/chat_history.json"))],
-        "orca": [(root, orca_patterns) for root in (home / "Library" / "Application Support" / "orca", xdg_config / "orca", xdg_data / "orca")],
-    }
-
-
-def parse_since(raw: str, now: float) -> float:
-    """Cutoff as epoch seconds: `7d`, `36h`, `90m`, an ISO date, or `all` (no cutoff)."""
-    text = raw.strip().lower()
-    if text in ("all", "0", ""):
-        return 0.0
-    match = re.fullmatch(r"(\d+)\s*([dhm])", text)
-    if match:
-        return now - int(match.group(1)) * {"d": 86400, "h": 3600, "m": 60}[match.group(2)]
-    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"):
-        try:
-            return time.mktime(time.strptime(raw.strip(), fmt))
-        except ValueError:
-            continue
-    raise ValueError(f"cannot read --since {raw!r}: use 7d, 36h, 90m, YYYY-MM-DD or all")
-
-
-def is_transcript(path: Path) -> bool:
-    return path.is_file() and not path.is_symlink() and path.suffix.lower() in (".jsonl", ".json")
-
-
 def collect_files(args: argparse.Namespace, now: float) -> tuple[list[tuple[str, Path]], list[str], bool]:
-    """(runner, file) pairs newest first, the problems worth telling the user, and whether the list was capped."""
+    """(runner, file) pairs newest first, problems worth telling the user, and whether capped."""
     problems: list[str] = []
     found: dict[Path, str] = {}
     explicit = bool(args.input or args.dir)
@@ -603,43 +150,6 @@ def collect_files(args: argparse.Namespace, now: float) -> tuple[list[tuple[str,
     return [(runner, path) for _, runner, path in dated[:MAX_FILES]], problems, capped
 
 
-def empty_state() -> dict:
-    return {"tool": PROG, "schema": STATE_SCHEMA, "files": {}, "seen": []}
-
-
-def load_state(path: Path) -> dict:
-    """Fail closed on unrelated files, even with --reset-state."""
-    if path.name == "installed-version" or path.suffix.lower() in (".md", ".db", ".sqlite", ".sqlite3", ".jsonl"):
-        raise ValueError("use a dedicated checkpoint file")
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError("checkpoint must be a regular file")
-    if not path.exists():
-        return empty_state()
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(data, dict) or data.get("tool") != PROG or data.get("schema") != STATE_SCHEMA
-            or not isinstance(data.get("files"), dict) or not isinstance(data.get("seen"), list)
-            or not all(isinstance(v, str) for v in data["seen"])):
-        raise ValueError("unrecognized checkpoint, choose another --state-file")
-    for item in data["files"].values():
-        if not isinstance(item, dict) or not all(
-            isinstance(item.get(k), int) and 0 <= item[k] < 2**63 for k in ("offset", "line")
-        ):
-            raise ValueError("invalid checkpoint offset")
-    return data
-
-
-def save_state(path: Path, state: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as out:
-        try:
-            json.dump(state, out, sort_keys=True)
-            out.write("\n")
-            out.close()
-            os.replace(out.name, path)
-        finally:
-            Path(out.name).unlink(missing_ok=True)
-
-
 def run(args: argparse.Namespace) -> tuple[dict, int]:
     now = time.time()
     state_path = Path(args.state_file).expanduser() if args.state_file else default_state_file()
@@ -647,10 +157,9 @@ def run(args: argparse.Namespace) -> tuple[dict, int]:
         raise ValueError("--limit must be positive")
     if args.project and not safe_slug(args.project):
         raise ValueError("use a public project slug")
-    # A reset may ignore old offsets, but must still validate any file it would replace.
-    state = empty_state()
+    state = empty_state(PROG)
     if args.commit_state or not args.reset_state:
-        existing = load_state(state_path)
+        existing = load_state(state_path, prog=PROG)
         if not args.reset_state:
             state = existing
     files, problems, capped = collect_files(args, now)
@@ -724,29 +233,6 @@ def run(args: argparse.Namespace) -> tuple[dict, int]:
     return report, (2 if problems else 0)
 
 
-def runner_hint(path: Path) -> str:
-    """Best-effort runner label for a file given with --input / --dir."""
-    parts = set(path.parts)
-    name = path.name
-    if name.startswith("rollout-"):
-        return "codex"
-    if name == "chat_history.jsonl":
-        return "grok"
-    if "chats" in parts and ".gemini" in parts:
-        return "gemini"
-    if ".claude" in parts:
-        return "claude"
-    return ""
-
-
-def project_from_path(path: Path) -> str:
-    """Grok names a session directory after its URL-encoded working directory."""
-    for part in path.parts:
-        if part.startswith("%2F"):
-            return project_of(unquote(part))
-    return ""
-
-
 def render_markdown(report: dict) -> str:
     summary = report["summary"]
     excluded = ", ".join(f"{name} {count}" for name, count in summary["excluded"].items())
@@ -758,7 +244,7 @@ def render_markdown(report: dict) -> str:
         f"- Tool: {report['tool']} {report['version']}",
         f"- Scanned: {summary['files_scanned']} of {summary['files_matched']} transcript file(s), {summary['turns']} first-party turn(s)",
         (f"- Candidates: {summary['candidates']} (decision-brain {summary['by_destination']['decision-brain']}, "
-        f"memory-md {summary['by_destination']['memory-md']}), showing {summary['shown']}"),
+         f"memory-md {summary['by_destination']['memory-md']}), showing {summary['shown']}"),
         f"- Excluded: {excluded}",
         f"- Checkpoint: {state['path']} ({state_note})",
         "",
@@ -834,6 +320,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Anything this process creates (only the checkpoint, and only with --commit-state) is owner-only.
     os.umask(os.umask(0) | stat.S_IRWXG | stat.S_IRWXO)
     raise SystemExit(main())

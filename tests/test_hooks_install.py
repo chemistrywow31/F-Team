@@ -187,7 +187,8 @@ class TestInstallMerge(HooksTestCase):
         (claude / "settings.json").write_text(json.dumps(existing), encoding="utf-8")
         self.assertTrue(self.install("claude")["ok"])
         life = [c for c in self.commands(".claude/settings.json") if "f-hook-lifecycle" in c]
-        self.assertEqual(len(life), 4)
+        self.assertEqual(len(life), 5)
+        self.assertTrue(any("--event session-end" in c for c in life), "Claude wires native SessionEnd")
         self.assertTrue(all(c.endswith("--no-heartbeat-forward") for c in life), "must not double-ping the tracker")
 
     def test_grok_tracker_dropin_converges_whatever_its_file_name(self) -> None:
