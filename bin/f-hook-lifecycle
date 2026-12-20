@@ -414,6 +414,9 @@ def context_reminder(payload: dict, event: str, cwd: str, cfg: dict[str, str]) -
             f"({active_dir}/{project}/<slug>.md, <=60 lines), run `{upd_cmd} <id> --next \"<next exact step>\"`, "
             f"then continue in a fresh session that reads AGENTS.md + docs/CODEMAP.md + the contract."
         )
+        if not reminded and not state.get("distill_nudged") and get_setting("FTEAM_MEMORY_DISTILL_NUDGE", cfg, "1") != "0":
+            message += " Review durable decisions with the memory-distill skill before handoff."
+            state["distill_nudged"] = True
         if basis == "assumed":
             message += (
                 f" (This runner does not report its window; if this session has a larger one, set "

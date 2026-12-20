@@ -6,6 +6,33 @@
 # backup-first, append-only merge that never clobbers existing user hooks or rules.
 set -euo pipefail
 
+# Also sourced by f-bootstrap, which defers the receipt until its final install step.
+record_version() {
+  python3 -IB - "$1/VERSION" "$2/installed-version" <<'PY'
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+source, marker = map(Path, sys.argv[1:])
+data = source.read_bytes()
+if not marker.is_symlink() and marker.is_file() and marker.read_bytes() == data and stat.S_IMODE(marker.stat().st_mode) == 0o600:
+    sys.exit(0)
+with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as out:
+    try:
+        out.write(data)
+        out.close()
+        os.replace(out.name, marker)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
+PY
+}
+
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  return 0
+fi
+
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [OPTIONS]
@@ -35,6 +62,7 @@ WITH_CODEX=0
 WITH_AGY=0
 WITH_HOOKS=0
 HOOKS_BY_CALLER=0
+VERSION_BY_CALLER=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +78,7 @@ while [ $# -gt 0 ]; do
     --with-codex) WITH_CODEX=1; WITH_SKILLS=1; shift ;;
     --with-agy) WITH_AGY=1; shift ;;
     --with-hooks) WITH_HOOKS=1; shift ;;
+    --version-by-caller) VERSION_BY_CALLER=1; shift ;;
     --hooks-by-caller) HOOKS_BY_CALLER=1; shift ;;  # internal: f-bootstrap wires hooks in its own step
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -187,6 +216,10 @@ case ":${PATH}:" in
     echo ""
     ;;
 esac
+
+if [ "$VERSION_BY_CALLER" = "0" ] && [ "$DRY_RUN" = "0" ]; then
+  record_version "$SCRIPT_DIR" "$CONFIG_DIR"
+fi
 
 echo "Done! Next quick checks:"
 echo "  f-verify          # full read-only workstation doctor"

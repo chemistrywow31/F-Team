@@ -14,6 +14,7 @@ usage() {
 Usage: f-bootstrap [OPTIONS]
 
 Options:
+  --version            Show the checkout version and exit
   --dry-run            Preview planned actions without modifying any files
   --verify             Run read-only `f-verify` after bootstrapping
   --prefix DIR         Install CLIs under DIR/bin (default: $HOME/.local)
@@ -34,6 +35,7 @@ Options:
 EOF
 }
 
+SHOW_VERSION=0
 DRY_RUN=0
 DO_VERIFY=0
 FORCE=0
@@ -50,6 +52,7 @@ INIT_DECISIONS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --version) SHOW_VERSION=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --verify) DO_VERIFY=1; shift ;;
     --prefix)
@@ -150,6 +153,10 @@ link_rule_safe() {
 BIN_DIR="$(resolve_self_dir)"
 FTEAM_ROOT="${FTEAM_HOME:-$(cd "${BIN_DIR}/.." && pwd)}"
 INSTALLER="${FTEAM_ROOT}/install.sh"
+if [ "$SHOW_VERSION" = "1" ]; then
+  printf 'f-bootstrap %s\n' "$(<"$FTEAM_ROOT/VERSION")"
+  exit 0
+fi
 
 echo "=== F-Team Turnkey Workstation Bootstrap (mode: $([ "$DRY_RUN" = "1" ] && echo "dry-run" || echo "apply")) ==="
 
@@ -168,7 +175,7 @@ run_step mkdir -p \
 
 echo ""
 echo "[2/5] Running idempotent F-Team installer"
-INSTALL_ARGS=(--prefix "$PREFIX")
+INSTALL_ARGS=(--prefix "$PREFIX" --version-by-caller)
 [ "$DRY_RUN" = "1" ] && INSTALL_ARGS+=(--dry-run)
 [ "$FORCE" = "1" ] && INSTALL_ARGS+=(--force)
 [ "$WITH_SKILLS" = "1" ] && INSTALL_ARGS+=(--with-skills)
@@ -242,6 +249,10 @@ if [ "$INIT_DECISIONS" = "1" ]; then
 fi
 
 echo ""
+if [ "$DRY_RUN" = "0" ]; then
+  source "$INSTALLER"
+  record_version "$FTEAM_ROOT" "$CONFIG_ROOT"
+fi
 echo "[5/5] Verification"
 if [ "$DO_VERIFY" = "1" ]; then
   if [ "$DRY_RUN" = "1" ]; then

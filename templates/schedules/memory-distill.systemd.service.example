@@ -1,0 +1,8 @@
+[Unit]
+Description=Review recent memory candidates locally
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p %h/.cache/f-team-logs
+ExecStart=/bin/sh -c 'exec "$HOME/.local/bin/f-memory-distill" --dry-run --since 7d > "$HOME/.cache/f-team-logs/memory-distill.md"'

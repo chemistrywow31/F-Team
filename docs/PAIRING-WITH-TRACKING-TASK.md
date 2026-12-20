@@ -10,7 +10,7 @@
 
 | 能力面 | `F-Team` 獨立使用（Standalone） | `F-Team` + `tracking-task` (`tt`) 雙倉配對（Paired） |
 |---|---|---|
-| **流程規範與角色系統** | C0–C3 矩陣、5 份可攜式 Skills、6 角色 Orca Bot `SOUL.md`、Pattern B 雙層規則 | **沿用 `F-Team` 全部規範與角色**（單一正本，不重複定義） |
+| **流程規範與角色系統** | C0–C3 矩陣、6 份可攜式 Skills、6 角色 Orca Bot `SOUL.md`、Pattern B 雙層規則 | **沿用 `F-Team` 全部規範與角色**（單一正本，不重複定義） |
 | **L1/L2 確定性品質閘門** | `f-guard-safety.py` + `f-pre-commit` + `f-check` + `f-codemap` + `f-new-project` | **沿用 `F-Team` L1/L2 全部工具** |
 | **工作站重建與驗真** | `f-bootstrap` + 100% 唯讀 `f-verify` + `templates/workstation/` | **沿用 `F-Team` 重建與唯讀驗真** |
 | **7 階段任務看板** | 純 CLI SQLite 看板（`f-task-sync`） | **升級**：`tt-sync` + **8-bit Office / RPG 實況 Web UI (`http://127.0.0.1:8764`)** + 熱更新自訂流水線（`tt-sync pipelines` + `skills/pipeline-builder`） |

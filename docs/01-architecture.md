@@ -108,8 +108,8 @@ flowchart TD
 | **L2 Auto-Lint** | [`bin/f-pre-commit`](../bin/f-pre-commit), [`bin/f-check`](../bin/f-check) | 0-Token 提交前（<2s）與開 PR 前完整堆疊 Lint／語法／機密檔攔截 |
 | **Craft & Flow B** | [`bin/f-codemap`](../bin/f-codemap), [`bin/f-new-project`](../bin/f-new-project) | 0-Token 產生 ≤160 行 `docs/CODEMAP.md`；一鍵開案（Pattern B `AGENTS.md` + CI + 契約） |
 | **L4 Merge & GC** | [`bin/f-verify-merge`](../bin/f-verify-merge), [`bin/f-gc`](../bin/f-gc) | 離線 `git` 第一父系合併驗真；Squash-Merge 感知安全 Worktree／分支清理器 |
-| **L5 Backlog & Brain** | [`bin/f-task-sync`](../bin/f-task-sync), [`bin/f-decide`](../bin/f-decide), [`bin/f-notify`](../bin/f-notify) | 7 階段 SQLite 防掉球看板（`--after` 依賴串接自動接力、`update` 原地更新）、0-Token Decision Brain 政策庫、30 分鐘去重告警收件匣 |
-| **Skills** | [`skills/`](../skills/) | 跨執行器標準技能：`factory-setup-doctor`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` |
+| **L5 Backlog & Brain** | [`bin/f-task-sync`](../bin/f-task-sync), [`bin/f-decide`](../bin/f-decide), [`bin/f-memory-distill`](../bin/f-memory-distill), [`bin/f-notify`](../bin/f-notify) | 7 階段 SQLite 防掉球看板（`--after` 依賴串接自動接力、`update` 原地更新）、0-Token Decision Brain 政策庫、30 分鐘去重告警收件匣 |
+| **Skills** | [`skills/`](../skills/) | 跨執行器標準技能：`factory-setup-doctor`、`memory-distill`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` |
 | **Bot Roster** | [`templates/orca-bots/`](../templates/orca-bots/) | 6 份即貼即用 Orca Bot `SOUL.md`（Dispatcher / Architect / UI-Director / Project-Lead / Helpdesk / SRE）與路由清單 |
 | **Pattern B & Ops** | [`templates/pattern-b/`](../templates/pattern-b/), [`templates/pipelines/`](../templates/pipelines/), [`templates/sre-webhook/`](../templates/sre-webhook/), [`templates/workstation/`](../templates/workstation/) | Pattern B 雙層規則、7 階段 Pipeline Schema JSON、SRE Mailbox 寫入器與 Webhook 推送器、零機密重建與備份範本 |
 

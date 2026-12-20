@@ -24,7 +24,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="ascii").strip()
+
 EXPECTED_CLIS = (
+    "f-memory-distill",
     "f-guard-safety.py",
     "f-pre-commit",
     "f-check",
@@ -41,7 +44,7 @@ EXPECTED_CLIS = (
     "f-hook-lifecycle",
 )
 
-EXPECTED_SKILLS = ("factory-setup-doctor", "task-loop", "grill-me", "product-discovery", "pipeline-builder")
+EXPECTED_SKILLS = ("factory-setup-doctor", "memory-distill", "task-loop", "grill-me", "product-discovery", "pipeline-builder")
 
 SCRATCH_PATTERNS = (
     re.compile(r".*-(bin|shots|logs|briefs|out|rerun|preview|handoff|drafts)$", re.IGNORECASE),
@@ -116,12 +119,28 @@ def _check_sqlite_ro(checks: list[dict], check_id: str, label: str, db_path: Pat
         checks.append({"id": check_id, "status": "FAIL", "detail": f"{label} unreadable ({db_path}): {exc}"})
 
 
+def check_version(marker: Path) -> dict:
+    installed = "unknown (pre-versioning)"
+    ok = False
+    try:
+        if not marker.is_symlink() and marker.is_file():
+            value = marker.read_bytes()
+            installed = "v" + value.decode().strip() if re.fullmatch(rb"\d+\.\d+\.\d+\n?", value) else "invalid"
+            ok = installed == f"v{VERSION}" and stat.S_IMODE(marker.stat().st_mode) == 0o600
+    except OSError:
+        installed = "unreadable"
+    detail = f"installed {installed} vs repo v{VERSION}"
+    if not ok:
+        detail += ". See UPGRADE.md and check mode 0600. Run ./bin/f-bootstrap --with-skills --verify"
+    return {"id": "installed_version", "status": "PASS" if ok else "WARN", "detail": detail}
+
+
 def run_verification(prefix: Path, home_dir: Path, config_dir: Path, data_dir: Path) -> dict:
     home = str(home_dir)
     bin_dir = prefix / "bin"
     cfg_file = Path(os.environ.get("FTEAM_CONFIG") or (config_dir / "f-team" / "config.env"))
     cfg = _read_config_env(cfg_file, home)
-    checks: list[dict] = []
+    checks: list[dict] = [check_version(config_dir / "f-team" / "installed-version")]
 
     # 1. Core bin directory & CLI tools
     if not bin_dir.is_dir():
@@ -307,6 +326,7 @@ def main() -> int:
         prog="f-verify",
         description="100% read-only F-Team workstation & factory readiness verifier",
     )
+    ap.add_argument("--version", action="version", version=f"f-verify {VERSION}")
     ap.add_argument("--prefix", default=os.path.join(os.path.expanduser("~"), ".local"), help="Install prefix (default: $HOME/.local)")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     ap.add_argument("--strict", action="store_true", help="Also exit non-zero on WARN")

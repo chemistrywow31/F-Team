@@ -1,11 +1,20 @@
 ---
 name: factory-setup-doctor
-description: One-stop F-Team installer and environment doctor (a `claude doctor` for the whole factory). Detects runners, prerequisite tools and an optional tracking-task (tt) checkout, runs the idempotent install (CLIs, skills, hooks, Pattern B pointer, Decision Brain, tt database migration), loops the strict doctors with a safe repair decision tree until everything is green, then runs a 30-second smoke test and hands over to the daily skills. Use for a first install, after an upgrade, or whenever a doctor reports WARN / FAIL.
+description: One-stop F-Team installer and environment doctor (a `claude doctor` for the whole factory). Detects runners, prerequisite tools and an optional tracking-task (tt) checkout, runs the idempotent install (CLIs, skills, hooks, Pattern B pointer, Decision Brain, tt database migration), loops the strict doctors with a safe repair decision tree until everything is green, then runs a 30-second smoke test and hands over to the daily skills. Use for a first install, in Upgrade Mode, or whenever a doctor reports WARN / FAIL.
 ---
 
 # Factory Setup Doctor
 
 Three steps, always in order: **Step 1 Setup -> Step 2 Doctor -> Step 3 Smoke & Handoff**. Every command is idempotent or read-only. Longer explanations live in [`AGENT-README.md`](../../AGENT-README.md); this file is the single source for the repair decision tree and the smoke test.
+
+## Upgrade Mode (closed-loop verification)
+
+1. In the updated checkout run `./bin/f-verify`. Compare `installed_version` with [VERSION](../../VERSION). For paired installs also check `./bin/tt doctor` in the tracking-task checkout. A missing receipt means unknown history. Check the target before downgrading.
+2. Read [UPGRADE.md](../../UPGRADE.md) and [CHANGELOG.md](../../CHANGELOG.md) in each checkout. List missing CLIs, skills, hooks, rules, DB migrations and config keys per intervening release. Separate automatic items from manual choices.
+3. Preview each installer with `--dry-run`. Keep prior prefixes, hook choices and runner flags. Preserve user settings and databases, request approval for user-owned edits and leave OS schedules disabled. Put the intended bin directory first on PATH.
+4. From F-Team run `./bin/f-bootstrap --with-skills --verify`. If paired, from tracking-task run `./scripts/install-cli --init-config --with-skills && tt onboard install`, then `f-hooks install` to reconcile heartbeat forwarding.
+5. Repeat the safe repair loop until `f-hooks verify --strict` and `f-verify --strict` pass, plus `tt doctor --strict` when paired. Report blockers if a retry makes no progress.
+6. Check `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/installed-version` and, if paired, the sibling `tt/installed-version`. Require regular `0600` files matching each checkout’s `VERSION`. Confirm `f-verify --version`, then run the smoke test and report any manual choices left.
 
 ## 0. Start Here (works before anything is installed)
 

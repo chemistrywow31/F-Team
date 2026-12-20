@@ -44,7 +44,7 @@ f-hooks uninstall          # 只移除 F-Team 自己裝的項目
 | 5 | **Context 40% 交接提醒** | Native `UserPromptSubmit` + `PostToolUse`（讀對話紀錄用量） | Native 事件已接線；可讀 rollout 的 `token_count` 與回報的視窗大小，Hook 輸入未帶對話紀錄路徑時退回 Rule | Rule | Native 事件已接線；讀不到用量時退回 Rule | `f-hooks install` | `hooks_<runner>`、`guardrails_<runner>` |
 | 6 | **任務心跳／自動觸發 `tt-`**（轉送 `tt-hook-ping`，供實況看板與 `tt-sense`） | Native `SessionStart` / `PostToolUse` / `Stop` | Native 同左 | Native `PreInvocation` / `PostToolUse` / `Stop` | Native 同 Claude | `f-hooks install`（偵測到已另外掛 `tt-hook-ping` 時自動不重複轉送） | `hook_activity`、`f-hooks status` |
 | 7 | **全域規則掛載**（Pattern B 指標檔 + 受管護欄區塊） | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/config/GEMINI.md`、`~/.gemini/GEMINI.md` | `~/.grok/AGENTS.md` | `f-bootstrap --init-pointer`、`f-hooks install` | `guardrails_<runner>` |
-| 8 | **可攜式 Skills**（`factory-setup-doctor`、`task-loop` 等） | `~/.claude/skills/` | `~/.codex/skills/` | `~/.agents/skills/` | `~/.grok/skills/` | `f-bootstrap --with-skills [--with-<runner>]` | `portable_skills` |
+| 8 | **可攜式 Skills**（`factory-setup-doctor`、`memory-distill`、`task-loop` 等） | `~/.claude/skills/` | `~/.codex/skills/` | `~/.agents/skills/` | `~/.grok/skills/` | `f-bootstrap --with-skills [--with-<runner>]` | `portable_skills` |
 | 9 | **L2 `pre-commit`**（Git Hook，逐倉） | 與執行器無關 | 同左 | 同左 | 同左 | `f-new-project` 自動；既有倉 `f-hooks install --repo <path>` | `f-hooks verify --repo <path>` → `git_pre_commit` |
 | 10 | **共享 Hub MCP**（選配；`tt mcp`） | `claude mcp add` | `codex mcp add` | 依 `tracking-task/examples/hub-mcp-client-configs.json` | 同左 | 不自動安裝（需先裝 `tracking-task`；CLI 功能等價） | `hub_mcp`（未裝為 `SKIP`） |
 | 11 | **背景排程**（`f-task-sync reconcile`、暫存清理；配對時 `tt-sense`） | 與執行器無關 | 同左 | 同左 | 同左 | 不自動安裝（系統服務需你明確同意；見 `templates/schedules/`） | 手動；變更後重跑 `f-verify` |
@@ -105,3 +105,7 @@ python3 -m unittest discover -s tests -p 'test_blank_home_e2e.py' -v   # 空白 
 體檢出現 `WARN` / `FAIL` 時，照 [`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) Skill 的修復決策樹處理（可自動修的先備份再修；會動到你既有檔案的先給最小 diff 等你確認；修完重跑直到全綠）。
 
 `hook_exec_<runner>` 會把**已安裝設定檔裡的指令**原樣交給 shell 執行（唯讀模式）：安全閘門必須擋下強推並放行一般指令，生命週期 Hook 必須回傳符合該執行器格式的輸出。
+
+### 交接時整理長期記憶
+
+每次對話首次達到交接門檻（預設 40%）時，原本的提醒會帶上 `memory-distill`。後續用量級距不再重複這句，`Stop` 也不輸出。設 `FTEAM_MEMORY_DISTILL_NUDGE=0` 可關閉這句提示。結案時由 [task-loop](../skills/task-loop/SKILL.md) 引導人工檢查。
