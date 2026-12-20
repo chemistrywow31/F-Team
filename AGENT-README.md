@@ -57,7 +57,7 @@ cd "$HOME/workspaces/F-Team"
 
 That one command:
 
-- links all 15 `f-*` CLIs into `~/.local/bin/` and every skill under `skills/` (`factory-setup-doctor`, `memory-distill`, `task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`;
+- links all 16 `f-*` CLIs into `~/.local/bin/` and every skill under `skills/` (`factory-setup-doctor`, `memory-distill`, `task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`;
 - creates `~/.config/f-team/config.env` (`0600`, `FTEAM_PROTECTED_ROOTS="$HOME/repos"`) and `~/.config/f-team/LOCAL-FACTORY-POINTER.md` when absent;
 - mounts the pointer into each installed runner's global rules file (§6);
 - runs `f-hooks install` (§4), seeds the Decision Brain (`f-decide init`, §5) and runs the read-only doctor `f-verify`.
@@ -104,7 +104,7 @@ f-hooks status             # when each runner last fired a lifecycle hook
 | Antigravity / Gemini | `~/.gemini/config/hooks.json` | `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md` | — |
 | Grok CLI | `~/.grok/hooks/f-team-safety-guard.json`, `~/.grok/hooks/f-team-lifecycle.json` | `~/.grok/AGENTS.md` | `~/.grok/config.toml` `[permission]` |
 
-- Installed: the `PreToolUse` safety guard (`f-guard-safety.py`) and the lifecycle hook (`f-hook-lifecycle`: backlog and decision reminders, 40% context handoff, `tt` heartbeat forward). Runners without a matching native hook follow the managed guardrail block in their rules file.
+- Installed: the `PreToolUse` safety guard (`f-guard-safety.py`) and the lifecycle hook (`f-hook-lifecycle`: backlog and decision reminders, 40% context handoff, `tt` heartbeat forward, and two-stage post-conversation background memory distillation on `SessionEnd` / debounced `Stop` via `f-memory-distill-bg`; opt out with `FTEAM_BG_DISTILL=0`). Runners without a matching native hook follow the managed guardrail block in their rules file.
 - Runner selection: default `--runners auto` (config directory exists). `--runners all` or a list (`claude,codex,agy,grok`) names runners explicitly; a named runner that is not installed is a `WARN`, so use `all` with `--strict` only when every runner is installed. `tt doctor --harness all` behaves the same way with its own names (`claude,codex,gemini,antigravity,grok`).
 - Per-repo L2 hook: `f-hooks install --repo <repo>` attaches `f-pre-commit`; check with `f-hooks verify --repo <repo>`.
 - Remove only F-Team's entries: `f-hooks uninstall` (`--dry-run` to preview).
@@ -208,6 +208,7 @@ Rule: **fix automatically only what the installers own (they back up first); for
 | `guardrails_<runner>` `WARN` (rules file symlinks to an unmanaged file) | Paste `templates/pattern-b/RUNNER-GUARDRAILS.md`, or `f-hooks install --pointer <file>` | User confirms |
 | `hooks_<runner>` `WARN` "config dir missing" | Runner not installed: re-check without `--runners all` | — |
 | `cli_tools` / `config_env` `FAIL`, `portable_skills` `WARN` | Re-run `./bin/f-bootstrap --with-skills --init-pointer --init-decisions` | Agent |
+| `bg_distill` `WARN` (parked conflicts or repeated worker failures) | Inspect `f-memory-distill-bg conflicts` or `f-memory-distill-bg status` | User confirms conflict writes |
 | `tt doctor` `db:heartbeat` | `tt onboard install` (or `tt-track migrate --ai-native`) | Agent |
 
 `SKIP` is never a problem. `--strict` turns `WARN` into a non-zero exit on `f-verify`, `f-hooks verify` and `tt doctor`.

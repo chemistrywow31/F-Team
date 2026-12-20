@@ -66,6 +66,7 @@ class TestInstallAndBootstrap(unittest.TestCase):
                 "f-bootstrap",
                 "f-verify",
                 "f-memory-distill",
+                "f-memory-distill-bg",
             ):
                 link = prefix / "bin" / tool
                 self.assertTrue(link.is_symlink(), f"missing symlink: {link}")

@@ -128,6 +128,7 @@ f-verify --strict
 | `tt doctor` `db:heartbeat` `WARN` / `FAIL` | AUTO | `tt onboard install` (or `tt-track migrate --ai-native`). |
 | `tt doctor` `cli:*` `FAIL` / `config:*` `WARN` | AUTO | Run the `fix:` line printed under the check. |
 | `orca_bots` `WARN`, `protected_roots_hygiene` `WARN` | CONFIRM | Report it; moving files or creating bots is the user's decision. |
+| `bg_distill` `WARN` (parked conflicts or repeated worker failures) | CONFIRM | Inspect `f-memory-distill-bg conflicts` (review and manually `supersede` if appropriate, then `--resolve <id>`) or `f-memory-distill-bg status` for worker errors. |
 
 ### 2.4 Loop rules
 

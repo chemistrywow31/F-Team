@@ -51,6 +51,7 @@ LIFE_SIG = "f-hook-lifecycle"
 TT_PING_SIG = "tt-hook-ping"
 NO_FORWARD_FLAG = "--no-heartbeat-forward"
 HEARTBEAT_KINDS = ("session-start", "post-tool", "stop")  # lifecycle events that forward a tracker heartbeat
+HEARTBEAT_EVENT_NAMES = ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
 BLOCK_BEGIN = "<!-- F-TEAM:GUARDRAILS:BEGIN"
 BLOCK_END = "<!-- F-TEAM:GUARDRAILS:END -->"
 CODEX_RULES_HEADER = "# F-Team Open-Source Codex ExecPolicy Safety Rules"
@@ -126,13 +127,16 @@ def hook_specs(runner: str, bin_dir: Path, forward_heartbeat: bool = True) -> li
 
     guard_file = ".grok/hooks/f-team-safety-guard.json" if runner == "grok" else target
     base = {"group": None, "shape": "grouped", "timeout": 10}
-    return [
+    specs = [
         {**base, "file": guard_file, "event": "PreToolUse", "matcher": guard_matcher, "command": guard, "kind": "guard"},
         {**base, "file": target, "event": "SessionStart", "matcher": None, "command": life("session-start"), "kind": "session-start"},
         {**base, "file": target, "event": "UserPromptSubmit", "matcher": None, "command": life("user-prompt"), "kind": "user-prompt"},
         {**base, "file": target, "event": "PostToolUse", "matcher": any_matcher, "command": life("post-tool"), "kind": "post-tool"},
         {**base, "file": target, "event": "Stop", "matcher": None, "command": life("stop"), "kind": "stop"},
     ]
+    if runner == "claude":
+        specs.append({**base, "file": target, "event": "SessionEnd", "matcher": None, "command": life("session-end"), "kind": "session-end"})
+    return specs
 
 
 def spec_matches(command: str, kind: str) -> bool:
@@ -196,8 +200,11 @@ def command_target(command: str, sig: str, home: Path) -> Path | None:
 
 
 def has_separate_heartbeat(data: dict, runner: str) -> bool:
+    """True when a separate tracker heartbeat hook already handles an overlapping core lifecycle event."""
     for container in event_containers(data, runner):
-        for entries in container.values():
+        for event_name, entries in container.items():
+            if event_name not in HEARTBEAT_EVENT_NAMES:
+                continue
             for hook in iter_hook_dicts(entries):
                 if TT_PING_SIG in hook["command"] and LIFE_SIG not in hook["command"]:
                     return True
@@ -731,7 +738,7 @@ def check_runner_hooks(runner: str, home: Path, bin_dir: Path, checks: list[dict
                 ok = False
         if not ok:
             issues.append("session-start hook did not return the expected output")
-    for kind in ("user-prompt", "post-tool", "stop"):
+    for kind in ("user-prompt", "post-tool", "stop", "session-end"):
         if kind in found:
             rc, _ = run_hook_command(found[kind]["command"], {"cwd": str(home), "session_id": "f-verify"}, home)
             if rc != 0:
@@ -842,6 +849,16 @@ def check_hook_activity(home: Path, runners: list[str], checks: list[dict]) -> N
         _check(checks, "hook_activity", "SKIP", "no lifecycle hook has fired yet (start a session; then re-check with `f-hooks status`)")
 
 
+def check_bg_distill(home: Path, checks: list[dict]) -> None:
+    """Read-only background memory distill health check ("bg_distill")."""
+    sys.dont_write_bytecode = True
+    lib_dir = str(repo_root() / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    from distill_core import bg_distill_check
+    checks.append(bg_distill_check(home, cfg_root=config_home(home) / "f-team"))
+
+
 def collect_checks(home: Path, prefix: Path, runners: list[str] | None = None, repos: list[Path] | None = None) -> list[dict]:
     """Read-only doctor used by both `f-hooks verify` and `f-verify`."""
     checks: list[dict] = []
@@ -944,6 +961,7 @@ def main() -> int:
     if args.cmd == "status":
         checks: list[dict] = []
         check_hook_activity(home, explicit or [r for r in RUNNERS if (home / RUNNER_DIRS[r]).is_dir()], checks)
+        check_bg_distill(home, checks)
     else:
         checks = collect_checks(home, prefix, explicit, [Path(r) for r in args.repo])
     summary = summarize(checks)

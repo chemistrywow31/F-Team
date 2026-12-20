@@ -214,7 +214,7 @@ f-hooks status          # 各執行器最後一次真的觸發 Hook 的時間
 
 - [ ] **`f-verify` 回傳退出碼 `0` 且 `summary.fail == 0`**。
 - [ ] **`installed_version` = `PASS`**：安裝紀錄與 `VERSION` 相符。若不符，請讀 [UPGRADE.md](../UPGRADE.md)。
-- [ ] **`cli_tools` = `PASS`**：全部 15 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
+- [ ] **`cli_tools` = `PASS`**：全部 16 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
 - [ ] **`config_env` = `PASS`**：`~/.config/f-team/config.env` 存在且已設定 `FTEAM_PROTECTED_ROOTS`。
 - [ ] **`portable_skills` = `PASS`**：`factory-setup-doctor`、`memory-distill`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
 - [ ] **`safety_guard_smoke` = `PASS`**：`f-guard-safety.py` 實測成功攔截 `git push --force` 且放行合法 feature branch push。

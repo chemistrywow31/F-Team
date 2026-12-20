@@ -69,11 +69,14 @@ Hook 指令一律寫成 `<prefix>/bin/...` 的絕對路徑（依你實際的 `--
 
 | 事件 | 行為 |
 |---|---|
-| `session-start` | 注入工廠護欄提醒：本專案未結任務（唯讀查詢，不存在就不建立）、同主題原地更新規則、先查決策記憶、40% 交接、受保護母目錄；並轉送心跳 |
+| `session-start` | 注入工廠護欄提醒：本專案未結任務（唯讀查詢，不存在就不建立）、同主題原地更新規則、先查決策記憶、40% 交接、受保護母目錄；若有待審決策衝突或背景 worker 連續失敗 ≥ 2 次，附加 1–2 行提醒；並轉送心跳 |
 | `user-prompt` / `post-tool` | 讀對話紀錄的實際用量；達 `FTEAM_HANDOFF_PCT`（預設 40）時提醒交接，每跨 10% 再提醒一次 |
-| `stop` | 轉送心跳 |
+| `stop` | 轉送心跳，並以冷卻去抖（`FTEAM_DISTILL_STOP_COOLDOWN_SEC`，預設 120 秒）+ offset/指紋檢查點執行 Stage 1 0-token 記憶預篩 |
+| `session-end` | Claude Code 原生接線：略過 `Stop` 冷卻立即掃描尚未記錄檢查點的新回合，有候選才入佇列並背景啟動 `f-memory-distill-bg drain` |
 
 - 永遠以結束碼 `0` 結束、不會擋住執行器；遇到壞輸入一律靜默略過。
+- **防遞迴紅線**：入口最頂端先檢查 `FTEAM_DISTILL_IN_PROGRESS=1`，若成立立即靜默 `exit 0`（0 輸出、0 寫檔、0 子程序）；Stage 2 啟動任何 LLM CLI 或決策庫子程序皆強制注入 `FTEAM_DISTILL_IN_PROGRESS=1` 與 `FTEAM_DISTILL_SOURCE=f-memory-distill-bg`。
+- **兩段式背景記憶萃取**：設 `FTEAM_BG_DISTILL=0` 可關閉。Stage 1 零候選時直接靜默退出（0 token、不建佇列、不開 worker）；≥1 候選才寫入 `${XDG_CONFIG_HOME:-~/.config}/f-team/pending-distill.jsonl`（`0600`）並以 detached 啟動 `f-memory-distill-bg drain`（單實例 `fcntl.flock`、Stage 2 子程序於空白 `0700` 暫存目錄以限制工具模式執行 `claude`/`codex`/`gemini` 或自訂 `FTEAM_DISTILL_LLM_CMD`、失敗指數退避保留佇列、輸出安全閘門、衝突與 `security_redline` 永不自動 `supersede` 而暫存於 `pending-conflicts.jsonl`，亦支援 `FTEAM_DECIDE_FLAVOR=auto|f-decide|tt-mem`）。健康狀態顯示於 `f-hooks status` 與 `f-verify` 的 `bg_distill` 項目，並可用 `f-memory-distill-bg status` / `f-memory-distill-bg conflicts` 檢視。
 - 視窗大小依序決定：`FTEAM_CONTEXT_WINDOW`（全域覆寫）→ 執行器回報值（Codex 會回報）→ `FTEAM_MODEL_WINDOWS`（依模型，例：`"my-model-*=1m"`，只有 `*` 是萬用字元）→ 模型名稱帶 `[1m]` 標記 → 預設 `200000`；同一個工作階段只要曾超過該視窗（目前用量、先前紀錄或壓縮前用量），之後一律視為 `1000000`。
 - Claude 格式的對話紀錄不會記錄視窗大小，所以**未設定**的 1M 工作階段在用量超過 20 萬前仍以 20 萬計算；這時提醒會寫明 `of an assumed 200,000-token window` 並附上可貼進 `config.env` 的 `FTEAM_MODEL_WINDOWS` 設定。
 - 暫時停用：`touch ~/.config/f-team/DISABLED_LIFECYCLE_HOOKS`（安全閘門另有 `DISABLED_SAFETY_GUARD`）。

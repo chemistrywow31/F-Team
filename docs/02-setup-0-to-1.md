@@ -26,7 +26,7 @@ cd "$HOME/workspaces/F-Team"
 # 1. 先乾跑確認要建立的目錄與軟連結（不修改任何檔案）
 ./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
-# 2. 實際安裝（連結全部 15 支 f-* CLI、6 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
+# 2. 實際安裝（連結全部 16 支 f-* CLI、6 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
 #    各已安裝執行器的 Hook 與護欄規則、Decision Brain），並跑 100% 唯讀驗證
 ./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
 ```
@@ -141,6 +141,8 @@ gh repo edit <owner>/<repo> --delete-branch-on-merge=true      # 合併後自動
 ## 長期記憶預覽（選配）
 
 `f-memory-distill --since 7d` 依檔案修改時間選取最近的對話。可用 `--dir` 指定 JSON 或 JSONL 目錄，`--input` 指定單一檔案（也接受自己寫的純文字），或在 `config.env` 設 `FTEAM_TRANSCRIPT_DIRS`。預設不寫入。人工審閱後，`--commit-state` 只更新 `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/memory-distill-state.json`（0600）。用 `--reset-state` 忽略進度重新預覽。請依 [memory-distill](../skills/memory-distill/SKILL.md) 逐項確認來源與保存位置。
+
+對話結束後的兩段式背景萃取由 `f-hook-lifecycle`（`SessionEnd`／冷卻去抖 `Stop`）與 `f-memory-distill-bg` 負責，預設啟用（設 `FTEAM_BG_DISTILL=0` 可關閉），透過 `f-memory-distill-bg status` 與 `f-memory-distill-bg conflicts` 檢視健康狀態與暫存衝突。
 
 [排程範本](../templates/schedules/) 只產生預覽，安裝程式不會啟用。取得同意後只選一種，先確認排程環境能找到 Python 3 和 CLI。每天 08:15 覆寫 `~/.cache/f-team-logs/memory-distill.md`。報告可能含私人內容，請限制讀取權限、留在本機並於審閱後刪除。
 

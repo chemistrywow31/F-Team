@@ -133,6 +133,8 @@ Never review with a weaker tier than the builder, and never silently downgrade. 
 
 At handoff and task close, use [`memory-distill`](../skills/memory-distill/SKILL.md) for durable, verified decisions and lessons. The first handoff reminder includes one prompt unless `FTEAM_MEMORY_DISTILL_NUDGE=0`. Preview recent transcripts with `f-memory-distill --dry-run`.
 
+Post-conversation background distillation runs automatically in two stages unless `FTEAM_BG_DISTILL=0`: Stage 1 (`SessionEnd` on Claude Code, debounced `Stop` across runners) filters human turns with 0 tokens and enqueues only sanitized candidates; Stage 2 (`f-memory-distill-bg drain`) acquires an exclusive lock, refines via the configured LLM backend (`FTEAM_DISTILL_LLM_CMD` or PATH CLI auto-detection), validates every item through a programmatic safety gate, safely merges non-conflicting policies and optional `MEMORY.md` facts, and parks conflicts or `security_redline` proposals in `pending-conflicts.jsonl` (`0600`). Inspect pipeline health with `f-memory-distill-bg status` and review or resolve parked items with `f-memory-distill-bg conflicts` (`--resolve <id>`, `--clear-resolved`).
+
 Tune with `FTEAM_HANDOFF_PCT` in `~/.config/f-team/config.env`.
 
 The percentage is measured against the session's context window, resolved in this order:

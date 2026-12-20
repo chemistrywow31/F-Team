@@ -32,12 +32,14 @@ STALE = {
     "~/.grok/hooks.json": "Grok global hooks are drop-in files under ~/.grok/hooks/",
     "GROK.md": "Grok reads ~/.grok/AGENTS.md",
     "config/mcp.json": "unverified Antigravity MCP path",
-    "12 支": "the CLI count is 15",
-    "12 `f-": "the CLI count is 15",
+    "12 支": "the CLI count is 16",
+    "12 `f-": "the CLI count is 16",
     "4 份可攜式": "the skill count is 6",
     "5 份可攜式": "the skill count is 6",
-    "14 支": "the CLI count is 15",
-    "14 `f-": "the CLI count is 15",
+    "14 支": "the CLI count is 16",
+    "14 `f-": "the CLI count is 16",
+    "15 支": "the CLI count is 16",
+    "15 `f-": "the CLI count is 16",
 }
 IN_PLACE_MARKERS = ("--append-note", "原地更新", "in place")
 QUEUED_STATES = re.compile(r"`waiting`\s*/\s*`ready`\s*/\s*`todo`")
@@ -55,7 +57,7 @@ FENCE = re.compile(r"^```(\w*)\s*$")
 # they do not implement `--help` and would act on the argument instead.
 HELP_SAFE = (
     "f-bootstrap", "f-codemap", "f-decide", "f-gc", "f-hook-lifecycle", "f-hooks", "f-notify",
-    "f-task-sync", "f-verify", "f-memory-distill", "install.sh",
+    "f-task-sync", "f-verify", "f-memory-distill", "f-memory-distill-bg", "install.sh",
 )
 
 # `tracking-task` invocations the three entry files (README, AGENT-README, factory-setup-doctor) may use,
@@ -82,7 +84,7 @@ TT_WITH_SUBCOMMANDS = ("tt", "tt-sync", "tt-mem", "tt-track")
 DOCTOR_CHECK_IDS = (
     "hooks_<runner>", "hook_exec_<runner>", "guardrails_<runner>", "codex_rules", "grok_permissions",
     "installed_version", "grok_legacy_hooks_file", "cli_tools", "config_env", "portable_skills", "factory_dirs",
-    "webhook_env_perms", "orca_bots", "protected_roots_hygiene", "decision_db_ro", "task_db_ro",
+    "webhook_env_perms", "orca_bots", "protected_roots_hygiene", "decision_db_ro", "task_db_ro", "bg_distill",
 )
 DOCTOR_MESSAGES = (
     "heartbeat is sent twice", "config dir missing", "is not in your current PATH",

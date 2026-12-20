@@ -1,6 +1,6 @@
 # F-Team — 個人 AI 軟體工廠（Open-Source Edition）
 
-**v0.2.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md)
+**v0.3.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md)
 
 更新原本的 repo 後，執行 `./bin/f-verify` 比對安裝版本，或請 `factory-setup-doctor` 進入 Upgrade Mode，檢查缺少的元件並重跑健檢。
 
@@ -63,7 +63,7 @@ flowchart LR
 
 | Skill | 什麼時候用 | 你要做的事 |
 |---|---|---|
-| [`memory-distill`](skills/memory-distill/SKILL.md) | 結案、交接，或想整理長期決策時。 | 輸入 `/memory-distill`，或先用 `f-memory-distill --since 7d` 預覽候選項目。確認後才保存，排程另行啟用。 |
+| [`memory-distill`](skills/memory-distill/SKILL.md) | 對話結束自動背景萃取、結案、交接，或想整理長期決策時。 | 背景只安全合併無衝突項目（衝突與紅線暫存待審）；可用 `f-memory-distill --since 7d` 預覽，或 `f-memory-distill-bg conflicts` 審閱衝突。 |
 | [`factory-setup-doctor`](skills/factory-setup-doctor/SKILL.md) | 第一次安裝、升級之後、或環境怪怪的時候。安裝 → 全套健檢與安全修復 → 30 秒煙測，一次跑完。 | 貼上面那 3 行；Agent 給你最小 diff 時回覆確認。 |
 | [`task-loop`](skills/task-loop/SKILL.md) | 日常開發：做功能、修 Bug、出版。 | 說出需求；只有碰到紅線決策才會回來問你。 |
 | [`product-discovery`](skills/product-discovery/SKILL.md) | 有新點子、要從零開一個產品。 | 給主題，審一頁機會簡報，決定做不做。 |

@@ -1,6 +1,9 @@
-"""Simulate a pre-distillation install and exercise the documented upgrade twice."""
+"""Simulate prior-release installs (0.1.0 and v0.2.0 git archive) and verify in-place upgrades."""
+
+from __future__ import annotations
 
 import json
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -10,8 +13,19 @@ from pathlib import Path
 from helpers import REPO_ROOT, clean_env, snapshot_tree
 
 
+def _copy_working_tree(src: Path, dst: Path) -> None:
+    """Copy current repo working tree (excluding .git and caches) into dst to simulate `git pull`."""
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(
+        src,
+        dst,
+        ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".ruff_cache", ".pytest_cache"),
+    )
+
+
 class UpgradeTests(unittest.TestCase):
-    def test_upgrade_preserves_settings(self):
+    def test_upgrade_preserves_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             bins = home / ".local/bin"
@@ -27,7 +41,7 @@ class UpgradeTests(unittest.TestCase):
             settings.write_bytes(original)
             settings.chmod(0o600)
             marker = config / "installed-version"
-            marker.write_text("0.1.0\n")
+            marker.write_text("0.1.0\n", encoding="utf-8")
             marker.chmod(0o600)
             before = run(REPO_ROOT / "bin/f-verify", "--json")
             version = next(c for c in json.loads(before.stdout)["checks"] if c["id"] == "installed_version")
@@ -41,10 +55,115 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(marker.read_bytes(), (REPO_ROOT / "VERSION").read_bytes())
                 self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
                 self.assertTrue((home / ".agents/skills/memory-distill/SKILL.md").is_file())
-                self.assertEqual(run("f-memory-distill", "--version").stdout.strip(),
-                                 "f-memory-distill " + marker.read_text().strip())
+                self.assertEqual(
+                    run("f-memory-distill", "--version").stdout.strip(),
+                    "f-memory-distill " + marker.read_text(encoding="utf-8").strip(),
+                )
+                self.assertEqual(
+                    run("f-memory-distill-bg", "--version").stdout.strip(),
+                    "f-memory-distill-bg " + marker.read_text(encoding="utf-8").strip(),
+                )
                 self.assertFalse(any("memory-distill." in path for path in snapshot_tree(home)))
                 doctor = run("f-verify", "--strict", "--json")
                 self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
                 checks = {c["id"]: c["status"] for c in json.loads(doctor.stdout)["checks"]}
                 self.assertEqual(checks["installed_version"], "PASS")
+                self.assertEqual(checks["bg_distill"], "PASS")
+
+    def test_fresh_home_upgrade_v0_2_0_to_v0_3_0(self) -> None:
+        """Fresh empty HOME: install v0.2.0 from git archive -> upgrade in place to v0.3.0."""
+        probe = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "v0.2.0"],
+            capture_output=True, text=True, check=False,
+        )
+        base_ref = "v0.2.0" if probe.returncode == 0 else ""
+        if not base_ref:
+            probe_main = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "main"],
+                capture_output=True, text=True, check=False,
+            )
+            if probe_main.returncode == 0:
+                ver_main = subprocess.run(
+                    ["git", "-C", str(REPO_ROOT), "show", "main:VERSION"],
+                    capture_output=True, text=True, check=False,
+                ).stdout.strip()
+                if ver_main == "0.2.0":
+                    base_ref = "main"
+        if not base_ref:
+            self.skipTest("v0.2.0 git ref not available in shallow checkout")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "home"
+            home.mkdir()
+            (home / ".claude").mkdir()
+            checkout = base / "F-Team"
+            checkout.mkdir()
+            bins = home / ".local/bin"
+            env = clean_env(home, bins)
+
+            archive = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "archive", base_ref],
+                capture_output=True, check=True,
+            )
+            subprocess.run(["tar", "-x", "-C", str(checkout)], input=archive.stdout, check=True)
+            self.assertEqual((checkout / "VERSION").read_text(encoding="utf-8").strip(), "0.2.0")
+
+            def run(*cmd):
+                return subprocess.run(cmd, env=env, cwd=checkout, text=True, capture_output=True, check=False)
+
+            # 1. Install v0.2.0 on fresh empty HOME
+            ins_old = run("bash", str(checkout / "bin/f-bootstrap"), "--with-skills", "--with-claude", "--init-pointer", "--init-decisions", "--verify")
+            self.assertEqual(ins_old.returncode, 0, ins_old.stdout + ins_old.stderr)
+            marker = home / ".config/f-team/installed-version"
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "0.2.0")
+            self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+            self.assertFalse((bins / "f-memory-distill-bg").exists())
+            old_claude = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))
+            self.assertNotIn("SessionEnd", old_claude["hooks"])
+
+            # 2. Customize user config.env (must survive byte-identical)
+            cfg = home / ".config/f-team/config.env"
+            custom_cfg = b'# user v0.2.0 config\nFTEAM_PROTECTED_ROOTS="$HOME/repos"\nFTEAM_HANDOFF_PCT=42\n'
+            cfg.write_bytes(custom_cfg)
+            cfg.chmod(0o600)
+
+            # 3. Pull v0.3.0 into the same checkout directory
+            _copy_working_tree(REPO_ROOT, checkout)
+            self.assertEqual((checkout / "VERSION").read_text(encoding="utf-8").strip(), "0.3.0")
+
+            # 4. Pre-upgrade f-verify detects version lag
+            lag = json.loads(run(str(checkout / "bin/f-verify"), "--json").stdout)
+            ver_check = next(c for c in lag["checks"] if c["id"] == "installed_version")
+            self.assertEqual(ver_check["status"], "WARN")
+            self.assertIn("installed v0.2.0 vs repo v0.3.0", ver_check["detail"])
+
+            # 5. Run documented upgrade (without --force)
+            ins_new = run("bash", str(checkout / "bin/f-bootstrap"), "--with-skills", "--with-claude", "--verify")
+            self.assertEqual(ins_new.returncode, 0, ins_new.stdout + ins_new.stderr)
+
+            # 6. Verify custom config preserved, marker 0600 == 0.3.0, SessionEnd wired, doctors green
+            self.assertEqual(cfg.read_bytes(), custom_cfg)
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "0.3.0")
+            self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+            self.assertEqual(run("f-memory-distill-bg", "--version").stdout.strip(), "f-memory-distill-bg 0.3.0")
+            new_claude = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))
+            self.assertIn("SessionEnd", new_claude["hooks"])
+
+            doctor = run("f-verify", "--strict", "--json")
+            self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
+            doc_checks = {c["id"]: c["status"] for c in json.loads(doctor.stdout)["checks"]}
+            self.assertEqual(doc_checks["installed_version"], "PASS")
+            self.assertEqual(doc_checks["cli_tools"], "PASS")
+            self.assertEqual(doc_checks["hooks_claude"], "PASS")
+            self.assertEqual(doc_checks["hook_exec_claude"], "PASS")
+            self.assertEqual(doc_checks["bg_distill"], "PASS")
+
+            status = run("f-hooks", "status", "--json")
+            self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+            st_checks = {c["id"]: c["status"] for c in json.loads(status.stdout)["checks"]}
+            self.assertEqual(st_checks["bg_distill"], "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()

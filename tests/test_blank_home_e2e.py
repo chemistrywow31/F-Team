@@ -235,14 +235,14 @@ class BlankHomeE2E(unittest.TestCase):
         self.assertEqual((report["summary"]["fail"], report["summary"]["warn"]), (0, 0))
         status = {c["id"]: c["status"] for c in report["checks"]}
         expected_pass = ["installed_version", "cli_tools", "config_env", "factory_dirs", "portable_skills", "safety_guard_smoke",
-                         "codex_rules", "grok_permissions", "protected_roots_hygiene", "decision_db_ro"]
+                         "codex_rules", "grok_permissions", "protected_roots_hygiene", "decision_db_ro", "bg_distill"]
         for runner in hooks.RUNNERS:
             expected_pass += [f"hooks_{runner}", f"hook_exec_{runner}", f"guardrails_{runner}", f"runner_{runner}"]
         for cid in expected_pass:
             self.assertEqual(status.get(cid), "PASS", f"{cid} -> {status.get(cid)}")
 
         # Every CLI resolves by bare name; private config is owner-only; default protected root exists
-        for tool in ("f-hooks", "f-hook-lifecycle", "f-guard-safety.py", "f-task-sync", "f-decide", "f-verify"):
+        for tool in ("f-hooks", "f-hook-lifecycle", "f-guard-safety.py", "f-task-sync", "f-decide", "f-verify", "f-memory-distill-bg"):
             self.assertTrue((self.bin / tool).exists(), tool)
         cfg = self.home / ".config" / "f-team" / "config.env"
         self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)

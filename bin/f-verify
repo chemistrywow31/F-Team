@@ -28,6 +28,7 @@ VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="
 
 EXPECTED_CLIS = (
     "f-memory-distill",
+    "f-memory-distill-bg",
     "f-guard-safety.py",
     "f-pre-commit",
     "f-check",
@@ -306,6 +307,14 @@ def run_verification(prefix: Path, home_dir: Path, config_dir: Path, data_dir: P
     dec_db = _expand(os.environ.get("FTEAM_DECISION_DB", cfg.get("FTEAM_DECISION_DB", str(data_dir / "f-team" / "decisions.sqlite3"))), home)
     _check_sqlite_ro(checks, "task_db_ro", "f-task-sync DB", task_db, "task")
     _check_sqlite_ro(checks, "decision_db_ro", "f-decide DB", dec_db, "policy")
+
+    # 11. Read-only background memory distillation health check ("bg_distill")
+    sys.dont_write_bytecode = True
+    lib_dir = str(Path(__file__).resolve().parents[1] / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    from distill_core import bg_distill_check
+    checks.append(bg_distill_check(home_dir, cfg, cfg_root=config_dir / "f-team"))
 
     summary = {
         "pass": sum(1 for c in checks if c["status"] == "PASS"),

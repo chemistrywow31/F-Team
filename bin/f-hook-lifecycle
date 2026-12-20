@@ -28,17 +28,34 @@ Owner override: touch ~/.config/f-team/DISABLED_LIFECYCLE_HOOKS
 
 from __future__ import annotations
 
+import os
+import sys
+
+# Anti-recursion hard redline: exit silently before any imports, I/O, or child processes.
+if os.environ.get("FTEAM_DISTILL_IN_PROGRESS") == "1":
+    sys.exit(0)
+
+sys.dont_write_bytecode = True
+
 import argparse
 import json
-import os
 import re
 import shutil
 import sqlite3
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import NamedTuple
+
+_LIB_DIR = Path(__file__).resolve().parents[1] / "lib"
+if _LIB_DIR.is_dir():
+    sys.path.insert(0, str(_LIB_DIR))
+
+try:
+    from distill_core import session_start_distill_reminder, stage1_prefilter
+except ImportError:
+    session_start_distill_reminder = None
+    stage1_prefilter = None
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
@@ -46,7 +63,7 @@ DATA_DIR = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "shar
 STATE_DIR = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
 DISABLE_FLAG = os.path.join(CONFIG_DIR, "f-team", "DISABLED_LIFECYCLE_HOOKS")
 
-EVENTS = ("session-start", "user-prompt", "post-tool", "stop")
+EVENTS = ("session-start", "user-prompt", "post-tool", "stop", "session-end")
 # Event name each Claude-format runner expects back in hookSpecificOutput.
 HOOK_EVENT_NAMES = {
     "session-start": "SessionStart",
@@ -151,6 +168,11 @@ def open_backlog(db_path: Path, project: str, limit: int = 3) -> tuple[int, list
     return len(rows), top
 
 
+def _note_hook_error(exc: BaseException) -> None:
+    if os.environ.get("FTEAM_HOOK_DEBUG") == "1":
+        sys.stderr.write(f"f-hook-lifecycle: {exc}\n")
+
+
 def build_session_reminder(cwd: str, cfg: dict[str, str]) -> str:
     project = detect_project(cwd)
     paired = shutil.which("tt-sync") is not None
@@ -184,6 +206,11 @@ def build_session_reminder(cwd: str, cfg: dict[str, str]) -> str:
     )
     if roots:
         lines.append(f"- Protected roots (no stray files, scratch dirs or manual worktrees): {roots}")
+    if session_start_distill_reminder is not None:
+        try:
+            lines.extend(session_start_distill_reminder(Path(HOME), cfg, cfg_root=Path(CONFIG_DIR) / "f-team"))
+        except Exception as exc:  # noqa: BLE001 - reminder read failure must not block session-start output
+            _note_hook_error(exc)
     return "\n".join(lines)
 
 
@@ -508,6 +535,17 @@ def main() -> int:
         message = build_session_reminder(cwd, cfg)
     elif args.event in ("user-prompt", "post-tool"):
         message = context_reminder(payload, args.event, cwd, cfg)
+    elif args.event in ("stop", "session-end") and not readonly_mode() and stage1_prefilter is not None:
+        try:
+            stage1_prefilter(
+                runtime=args.runtime,
+                trigger=args.event,
+                payload=payload,
+                project=detect_project(cwd),
+                cfg=cfg,
+            )
+        except Exception as exc:  # noqa: BLE001 - Stage 1 failure must never skip heartbeat or runtime stdout contract
+            _note_hook_error(exc)
 
     if not args.no_heartbeat_forward:
         forward_heartbeat(args.runtime, args.event, raw)
