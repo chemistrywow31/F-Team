@@ -14,7 +14,7 @@
 |---|---|---:|---|---|
 | **L1** | Pre-Tool 安全紅線 | **0** | `f-guard-safety.py` + Runner Rules | 防止 Agent 誤讀 `.env`/私鑰、直推 `main`、`--force`、執行 `worktree prune` 毀掉平行工作區，或在母目錄亂塞暫存檔 |
 | **L2** | 三段自動品質閘門 | **0** | `f-pre-commit` → `f-check` → GitHub CI | Commit 瞬間 <2 秒擋掉語法錯、未格式化、私鑰外洩；開 PR 前一鍵檢查；雲端 CI 乾淨環境終審 |
-| **L3** | 複雜度分級實測與審查 | **按 C0–C3 精準配置** | `AGENTS.md` + `skills/task-loop` + `/ship` | 測試聚焦主流程 + 高危異常 + Bug 最小回歸；審查只擋 `HIGH`（`SHIP \| NEEDS_WORK \| BLOCKED`），絕不降級模型 |
+| **L3** | 複雜度分級實測與審查 | **按 C0–C3 精準配置** | `AGENTS.md` + `skills/task-loop` + `skills/ship-review`（`f-ship-preflight`）／CC `/ship` | 測試聚焦主流程 + 高危異常 + Bug 最小回歸；審查只擋 `HIGH`（`SHIP \| NEEDS_WORK \| BLOCKED`），絕不降級模型 |
 | **L4** | 合併驗真與安全清理 | **0** | `f-verify-merge` + `f-gc` | 同 SHA 通過即直接 Squash 合併；用離線 `git` 第一父系證明已進 `main`；立刻安全清除分支與 Worktree |
 | **L5** | 任務看板、決策大腦與異常中樞 | **0 / 極低** | `f-task-sync` + `f-decide` + `f-notify` | SQLite 防掉球看板；0-Token Decision-Before-Ask 減少打擾業主；30 分鐘冷卻去重告警收件匣 |
 
@@ -90,7 +90,7 @@ flowchart TD
 |---|---|---|
 | **1. 7 階段流水線與職責分離** | `dispatch (triage, assign) -> spec -> dev -> test -> review -> deploy (sre, ship) -> done`；向後相容直接由 `spec`/`dev` 進場；`Dispatcher` 嚴禁寫碼或拆工程子任務 | `bin/f-task-sync`, `templates/pipelines/default-7stage.json`, `templates/orca-bots/`, `skills/pipeline-builder` |
 | **2. Decision-Before-Ask 決策大腦** | 發問前必跑 0-Token `f-decide match`（強制優先評 `security_redline`，命中主政策預設自動計次並附 30s 防灌水去重，乾跑加 `--no-record-hit`）；`AUTO_DECIDE` 1 行引用、`DECIDE_AND_NOTIFY` 簡短知會、`MUST_ASK`/衝突給 **4 行白話決策卡**；支援 `put`、`supersede`、`stale --days 90` | `bin/f-decide`, `skills/task-loop`, `skills/grill-me`, `docs/03-workflows.md` |
-| **3. C0–C3 分級審查 + 同 SHA 直接合併** | 客觀 C0–C3 矩陣；`SHIP \| NEEDS_WORK \| BLOCKED` 只擋 `HIGH`；絕不降級審查模型；標準 PR 用 CC `/ship`、保密倉強制本機唯讀 `/code-review`、額度上限切他牌高階唯讀；**同 `head SHA` 審查 + CI 全綠即 Squash 合併 → 驗真 → `f-gc` → 下一切片** | `bin/f-verify-merge`, `bin/f-gc`, `skills/task-loop`, `docs/03-workflows.md` |
+| **3. C0–C3 分級審查 + 同 SHA 直接合併** | 客觀 C0–C3 矩陣；`SHIP \| NEEDS_WORK \| BLOCKED` 只擋 `HIGH`；絕不降級審查模型；標準 PR 用跨執行器 `ship-review`（先跑 0-Token `f-ship-preflight`）或 CC `/ship`、保密倉強制 `--local-only` 或本機唯讀 `/code-review`、額度上限切他牌高階唯讀；**同 `head SHA` 審查 + CI 全綠即 Squash 合併 → 驗真 → `f-gc` → 下一切片** | `bin/f-ship-preflight`, `bin/f-verify-merge`, `bin/f-gc`, `skills/ship-review`, `skills/task-loop`, `docs/03-workflows.md` |
 | **4. 跨執行器護欄、工程基本功與 3 段 L2** | 0-Token 三段 L2（`f-pre-commit` → `f-check` → CI）；Codemap First、Reuse First + Rule of Three、I/O 與純邏輯分離、錯誤透明、Boy Scout 清死碼；專案母目錄衛生 + Pattern B 去個人化 | `bin/f-guard-safety.py`, `bin/f-pre-commit`, `bin/f-check`, `bin/f-codemap`, `hooks/`, `templates/pattern-b/` |
 | **5. 跨機事件驅動 SRE 部署與喚醒** | Control Host 唯讀（`?mode=ro`）讀 Mailbox → 去重合併窗 → `chmod 0600` HMAC HTTPS Webhook → **3 層機密／保密紅線** → 0-Token 休眠 SRE 喚醒（唯讀自動結案；高危必跑 Preflight → `block` 等業主核准 → 執行驗真與回寫） | `templates/sre-webhook/`, `templates/orca-bots/sre/SOUL.md`, `docs/05-sre-deployment-and-workstation.md` |
 | **6. 可重現工作站藍圖與 Anti-Rot 紀律** | 零機密 `WORKSTATION-SSOT.md`、零機密手動還原清單、白名單＋機密黑名單＋強制 `gitleaks` 私有備份、冪等 `f-bootstrap` + 100% 唯讀 `f-verify`；凡改排程／Hook／路由必同步更新並過 `0 FAIL` | `bin/f-bootstrap`, `bin/f-verify`, `templates/workstation/`, `docs/05-sre-deployment-and-workstation.md` |
@@ -107,9 +107,10 @@ flowchart TD
 | **L1 Safety** | [`bin/f-guard-safety.py`](../bin/f-guard-safety.py), [`hooks/`](../hooks/) | 跨四執行器（Claude / Codex / AGY / Grok）PreToolUse 安全閘門與宣告式權限範本 |
 | **L2 Auto-Lint** | [`bin/f-pre-commit`](../bin/f-pre-commit), [`bin/f-check`](../bin/f-check) | 0-Token 提交前（<2s）與開 PR 前完整堆疊 Lint／語法／機密檔攔截 |
 | **Craft & Flow B** | [`bin/f-codemap`](../bin/f-codemap), [`bin/f-new-project`](../bin/f-new-project) | 0-Token 產生 ≤160 行 `docs/CODEMAP.md`；一鍵開案（Pattern B `AGENTS.md` + CI + 契約） |
+| **L3 Review Preflight** | [`bin/f-ship-preflight`](../bin/f-ship-preflight), [`skills/ship-review/`](../skills/ship-review/SKILL.md) | 0-Token 審查前置檢查（釘住 `HEAD SHA`、差異統計、機密／個資掃描、L2、PR 與 CI；`--local-only` 零網路）與跨四執行器的審查＋安全合併 Skill |
 | **L4 Merge & GC** | [`bin/f-verify-merge`](../bin/f-verify-merge), [`bin/f-gc`](../bin/f-gc) | 離線 `git` 第一父系合併驗真；Squash-Merge 感知安全 Worktree／分支清理器 |
 | **L5 Backlog & Brain** | [`bin/f-task-sync`](../bin/f-task-sync), [`bin/f-decide`](../bin/f-decide), [`bin/f-memory-distill`](../bin/f-memory-distill), [`bin/f-memory-distill-bg`](../bin/f-memory-distill-bg), [`bin/f-notify`](../bin/f-notify) | 7 階段 SQLite 防掉球看板（`--after` 依賴串接自動接力、`update` 原地更新）、0-Token Decision Brain 政策庫、兩段式背景記憶萃取與安全合併、30 分鐘去重告警收件匣 |
-| **Skills** | [`skills/`](../skills/) | 跨執行器標準技能：`factory-setup-doctor`、`memory-distill`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` |
+| **Skills** | [`skills/`](../skills/) | 跨執行器標準技能：`factory-setup-doctor`、`memory-distill`、`task-loop`、`ship-review`、`grill-me`、`product-discovery`、`pipeline-builder` |
 | **Bot Roster** | [`templates/orca-bots/`](../templates/orca-bots/) | 6 份即貼即用 Orca Bot `SOUL.md`（Dispatcher / Architect / UI-Director / Project-Lead / Helpdesk / SRE）與路由清單 |
 | **Pattern B & Ops** | [`templates/pattern-b/`](../templates/pattern-b/), [`templates/pipelines/`](../templates/pipelines/), [`templates/sre-webhook/`](../templates/sre-webhook/), [`templates/workstation/`](../templates/workstation/) | Pattern B 雙層規則、7 階段 Pipeline Schema JSON、SRE Mailbox 寫入器與 Webhook 推送器、零機密重建與備份範本 |
 

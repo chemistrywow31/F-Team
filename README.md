@@ -1,6 +1,6 @@
 # F-Team — 個人 AI 軟體工廠（Open-Source Edition）
 
-**v0.3.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md)
+**v0.4.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md)
 
 更新原本的 repo 後，執行 `./bin/f-verify` 比對安裝版本，或請 `factory-setup-doctor` 進入 Upgrade Mode，檢查缺少的元件並重跑健檢。
 
@@ -66,6 +66,7 @@ flowchart LR
 | [`memory-distill`](skills/memory-distill/SKILL.md) | 對話結束自動背景萃取、結案、交接，或想整理長期決策時。 | 背景只安全合併無衝突項目（衝突與紅線暫存待審）；可用 `f-memory-distill --since 7d` 預覽，或 `f-memory-distill-bg conflicts` 審閱衝突。 |
 | [`factory-setup-doctor`](skills/factory-setup-doctor/SKILL.md) | 第一次安裝、升級之後、或環境怪怪的時候。安裝 → 全套健檢與安全修復 → 30 秒煙測，一次跑完。 | 貼上面那 3 行；Agent 給你最小 diff 時回覆確認。 |
 | [`task-loop`](skills/task-loop/SKILL.md) | 日常開發：做功能、修 Bug、出版。 | 說出需求；只有碰到紅線決策才會回來問你。 |
+| [`ship-review`](skills/ship-review/SKILL.md) | PR 或本機分支要審查、要合併時。四種執行器走同一套流程，不需要 Claude 訂閱；先跑 0-Token 的 `f-ship-preflight` 釘住版本。 | 開一個新對話說「用 `ship-review` 審 PR 12」；保密或不可推送的專案加 `--local-only`（零網路、零推送）。 |
 | [`product-discovery`](skills/product-discovery/SKILL.md) | 有新點子、要從零開一個產品。 | 給主題，審一頁機會簡報，決定做不做。 |
 | [`grill-me`](skills/grill-me/SKILL.md) | 規格還模糊，想先被問清楚。 | 逐題回答（每題都附建議答案）。 |
 | [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 想替某個專案客製流水線階段。 | 回答五個設計問題。 |

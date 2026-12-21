@@ -33,7 +33,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | `$HOME/repos/` | 受保護的正式 Repo 主檢出母目錄（寫入 `FTEAM_PROTECTED_ROOTS`） | **零散檔、零 `tmp-*` / `rv-*`、零手動 worktree**（由 `f-guard-safety.py` 強制攔截） |
 | `$HOME/workspaces/<repo>/` | Orca 與 Git 隔離子工作樹（child worktrees） | 合併後立即由 `f-gc` 清理 |
 | `$HOME/.local/bin/` | `F-Team` 全套零依賴 CLI（`f-*`）軟連結 | 由 `install.sh` / `f-bootstrap` 冪等管理 |
-| `$HOME/.agents/skills/` | 跨執行器共用技能（`factory-setup-doctor`、`memory-distill`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder`） | 單一正本軟連結 |
+| `$HOME/.agents/skills/` | 跨執行器共用技能（`factory-setup-doctor`、`memory-distill`、`task-loop`、`ship-review`、`grill-me`、`product-discovery`、`pipeline-builder`） | 單一正本軟連結 |
 | `$HOME/.cache/factory-tmp/` | 暫存檔、腳本實驗、編譯產物 | 排程自動清除 >7 天檔案 |
 
 ---
@@ -126,9 +126,9 @@ f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 | 你的本機組合 | 開發主力 | 獨立 PR Review 做法 | `f-verify` 行為 |
 |---|---|---|---|
 | **只有 Claude Code** | Claude Code（Orca worktree） | 公開／GitHub Repo 用內建 `/ship`（C1 `low/medium`、C2 `medium/high`、C3 `high`）；**保密／不推送 Repo** 改用本機唯讀 `/code-review` | 未安裝的 Codex/AGY/Grok 自動標記 `SKIP`（`0 FAIL`） |
-| **Claude Code + Codex（或 Antigravity）** | 雙主力輪換（40% Context 交接） | 例行優先 CC `/ship`；**觸發額度上限時無縫降級到另一個高階執行器開唯讀隔離工作階段審核**（絕不降級到比實作者更弱的模型） | 雙執行器 `PASS`，其餘 `SKIP` |
+| **Claude Code + Codex（或 Antigravity）** | 雙主力輪換（40% Context 交接） | 例行用 `ship-review` 或 CC `/ship`；**觸發額度上限時無縫降級到另一個高階執行器開唯讀隔離工作階段審核**（絕不降級到比實作者更弱的模型） | 雙執行器 `PASS`，其餘 `SKIP` |
 | **只有 Codex / Antigravity / Grok** | 該執行器主力開發 | 在獨立唯讀對話／隔離 worktree 跑獨立 Review（對照契約 + `git diff` + `VERDICT: SHIP \| NEEDS_WORK \| BLOCKED`，只擋 `HIGH`） | 已裝執行器 `PASS`，未裝 `SKIP` |
-| **本地保密／不可推送專案（任何組合）** | 任一高階執行器 | **硬紅線**：強制使用本機唯讀 `/code-review` 或獨立唯讀會話，**絕不 `git push` 或開遠端 PR** | 正常 `0 FAIL` |
+| **本地保密／不可推送專案（任何組合）** | 任一高階執行器 | **硬紅線**：強制使用 `ship-review --local-only`（零網路、零 `gh`）、本機唯讀 `/code-review` 或獨立唯讀會話，**絕不 `git push` 或開遠端 PR** | 正常 `0 FAIL` |
 
 ---
 
@@ -214,9 +214,9 @@ f-hooks status          # 各執行器最後一次真的觸發 Hook 的時間
 
 - [ ] **`f-verify` 回傳退出碼 `0` 且 `summary.fail == 0`**。
 - [ ] **`installed_version` = `PASS`**：安裝紀錄與 `VERSION` 相符。若不符，請讀 [UPGRADE.md](../UPGRADE.md)。
-- [ ] **`cli_tools` = `PASS`**：全部 16 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
+- [ ] **`cli_tools` = `PASS`**：全部 17 支 `f-*` 工具已連結至 `~/.local/bin/` 且具可執行權限。
 - [ ] **`config_env` = `PASS`**：`~/.config/f-team/config.env` 存在且已設定 `FTEAM_PROTECTED_ROOTS`。
-- [ ] **`portable_skills` = `PASS`**：`factory-setup-doctor`、`memory-distill`、`task-loop`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
+- [ ] **`portable_skills` = `PASS`**：`factory-setup-doctor`、`memory-distill`、`task-loop`、`ship-review`、`grill-me`、`product-discovery`、`pipeline-builder` 皆已連結至 `~/.agents/skills/`。
 - [ ] **`safety_guard_smoke` = `PASS`**：`f-guard-safety.py` 實測成功攔截 `git push --force` 且放行合法 feature branch push。
 - [ ] **已安裝執行器（`runner_*`）= `PASS`**，且其 `hooks_*`（Hook 已接線）、`hook_exec_*`（已安裝的指令實際執行正確）、`guardrails_*`（規則檔含護欄區塊）皆為 `PASS`（未安裝者顯示 `SKIP` 屬正常優雅降級；斷裂軟連結或壞掉的 JSON 會直接報 `FAIL`）。
 - [ ] **開一個工作階段後 `f-hooks status` 顯示該執行器已觸發過 Hook**（Codex／Grok 需先核准或信任）。

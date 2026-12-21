@@ -43,9 +43,12 @@ EXPECTED_CLIS = (
     "f-verify",
     "f-hooks",
     "f-hook-lifecycle",
+    "f-ship-preflight",
 )
 
-EXPECTED_SKILLS = ("factory-setup-doctor", "memory-distill", "task-loop", "grill-me", "product-discovery", "pipeline-builder")
+EXPECTED_SKILLS = (
+    "factory-setup-doctor", "memory-distill", "task-loop", "ship-review", "grill-me", "product-discovery", "pipeline-builder",
+)
 
 SCRATCH_PATTERNS = (
     re.compile(r".*-(bin|shots|logs|briefs|out|rerun|preview|handoff|drafts)$", re.IGNORECASE),

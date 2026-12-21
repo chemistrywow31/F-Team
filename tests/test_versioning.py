@@ -26,7 +26,7 @@ class VersionTests(unittest.TestCase):
 
     def test_version_and_receipts(self):
         self.assertRegex(VERSION, r"^\d+\.\d+\.\d+$")
-        for name in ("f-bootstrap", "f-verify", "f-memory-distill", "f-memory-distill-bg"):
+        for name in ("f-bootstrap", "f-verify", "f-memory-distill", "f-memory-distill-bg", "f-ship-preflight"):
             self.assertEqual(self.cli("bin/" + name, "--version").stdout.strip(), f"{name} {VERSION}")
         self.assertEqual(list(self.home.iterdir()), [])
         for installer in ("install.sh", "bin/f-bootstrap"):

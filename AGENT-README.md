@@ -57,7 +57,7 @@ cd "$HOME/workspaces/F-Team"
 
 That one command:
 
-- links all 16 `f-*` CLIs into `~/.local/bin/` and every skill under `skills/` (`factory-setup-doctor`, `memory-distill`, `task-loop`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`;
+- links all 17 `f-*` CLIs into `~/.local/bin/` and every skill under `skills/` (`factory-setup-doctor`, `memory-distill`, `task-loop`, `ship-review`, `grill-me`, `product-discovery`, `pipeline-builder`) into `~/.agents/skills/`;
 - creates `~/.config/f-team/config.env` (`0600`, `FTEAM_PROTECTED_ROOTS="$HOME/repos"`) and `~/.config/f-team/LOCAL-FACTORY-POINTER.md` when absent;
 - mounts the pointer into each installed runner's global rules file (§6);
 - runs `f-hooks install` (§4), seeds the Decision Brain (`f-decide init`, §5) and runs the read-only doctor `f-verify`.
@@ -244,7 +244,7 @@ Wider machine-checkable checks, when needed:
 
 | Check | Command | Pass criterion |
 |---|---|---|
-| CLIs resolve | `command -v f-guard-safety.py f-check f-verify` (paired: also `tt`, `tt-sync`, `tt-sense`, `tt-serve`) | Exit `0`, every name printed |
+| CLIs resolve | `command -v f-guard-safety.py f-check f-verify f-ship-preflight` (paired: also `tt`, `tt-sync`, `tt-sense`, `tt-serve`) | Exit `0`, every name printed |
 | Workstation doctor | `f-verify --json` | `"ok": true`, `summary.fail == 0`; installed runners have `hooks_<runner>`, `hook_exec_<runner>`, `guardrails_<runner>` = `PASS` |
 | Background sensing (paired) | `tt-sense --dry-run` | Exit `0` |
 | Live board (paired) | `curl -sf http://127.0.0.1:8764/api/tasks` | Exit `0` while `tt-serve` runs |
@@ -254,6 +254,7 @@ Wider machine-checkable checks, when needed:
 
 - **Backlog first, update in place**: run `f-task-sync board` (paired: `tt-sync board`) before starting anything. More requirements for an unstarted task (`waiting` / `ready` / `todo`) on the same topic go into that task with `f-task-sync update <id> --append-note "<requirement>"` (paired: `tt-sync update <id> --append-note "<requirement>"`), never into a duplicate `add`. Chain dependent slices with `--after <id>`.
 - **Decision before ask**: `f-decide match --project <project> --topic "<question>"` (paired: `tt-mem match`) before any question to the Owner.
+- **Independent review on any runner**: C1+ changes get the [`ship-review`](skills/ship-review/SKILL.md) skill in a non-author, read-only session at the author's model tier or above. It starts with the 0-token `f-ship-preflight` (`f-ship-preflight --local-only` for repositories that must not be pushed: no network, no `gh`) and ends with `VERDICT: SHIP | NEEDS_WORK | BLOCKED` pinned to the 40-char head SHA. Claude Code `/ship` remains an option where it is available.
 - **Pattern B**: the pointer, `~/.config/f-team/config.env`, `~/.config/tt/*` and `~/.orca/bots/*` never enter Git.
 - **Zero secrets in Git**: tokens and keys live in external `chmod 600` files; run `gitleaks detect --no-git --source . --redact` before pushing.
 - **Hard blocks without explicit human approval**: push to `main`, force-push, `git worktree prune`, `git gc --prune`, `git reflog expire`, piping `curl` into a shell, reading secret files.
@@ -279,4 +280,4 @@ Wider machine-checkable checks, when needed:
 | End-to-end walkthrough | [`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md) |
 | Repository rules for contributors and agents | [`AGENTS.md`](AGENTS.md) |
 | Module map | [`docs/CODEMAP.md`](docs/CODEMAP.md) |
-| Skills | [`skills/memory-distill/SKILL.md`](skills/memory-distill/SKILL.md), [`skills/factory-setup-doctor/SKILL.md`](skills/factory-setup-doctor/SKILL.md), [`skills/task-loop/SKILL.md`](skills/task-loop/SKILL.md), [`skills/product-discovery/SKILL.md`](skills/product-discovery/SKILL.md), [`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md), [`skills/pipeline-builder/SKILL.md`](skills/pipeline-builder/SKILL.md) |
+| Skills | [`skills/memory-distill/SKILL.md`](skills/memory-distill/SKILL.md), [`skills/factory-setup-doctor/SKILL.md`](skills/factory-setup-doctor/SKILL.md), [`skills/task-loop/SKILL.md`](skills/task-loop/SKILL.md), [`skills/ship-review/SKILL.md`](skills/ship-review/SKILL.md), [`skills/product-discovery/SKILL.md`](skills/product-discovery/SKILL.md), [`skills/grill-me/SKILL.md`](skills/grill-me/SKILL.md), [`skills/pipeline-builder/SKILL.md`](skills/pipeline-builder/SKILL.md) |

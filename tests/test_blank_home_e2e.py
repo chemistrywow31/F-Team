@@ -139,7 +139,8 @@ class BlankHomeE2E(unittest.TestCase):
         # Runner-specific skill directories receive it too
         self.bootstrap("--with-skills", "--with-claude", "--with-codex", "--with-grok")
         for runner_dir in (".claude", ".codex", ".grok"):
-            self.assertTrue((self.home / runner_dir / "skills" / "factory-setup-doctor" / "SKILL.md").is_file(), runner_dir)
+            for name in ("factory-setup-doctor", "ship-review"):
+                self.assertTrue((self.home / runner_dir / "skills" / name / "SKILL.md").is_file(), f"{runner_dir}: {name}")
 
     def run_documented(self, *markers: str, cwd: Path, env: dict[str, str] | None = None, drop: str = "") -> str:
         """Run the skill's blocks in one fresh shell, the checkout-locating block first, exactly as written."""

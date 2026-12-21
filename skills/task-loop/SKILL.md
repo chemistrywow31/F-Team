@@ -1,6 +1,6 @@
 ---
 name: task-loop
-description: F-Team Software Factory execution loop across Claude Code, Codex, Antigravity, Grok CLI, and Orca workers. Enforces 7-stage pipeline separation, Decision-Before-Ask (f-decide), anti-drop backlog (f-task-sync), frozen scope contracts, Codemap-First & Reuse-First craft, C0-C3 complexity-tiered testing and review, Same-SHA direct squash merge, post-merge cleanup, and event-driven SRE handoff.
+description: F-Team Software Factory execution loop across Claude Code, Codex, Antigravity, Grok CLI, and Orca workers. Enforces 7-stage pipeline separation, Decision-Before-Ask (f-decide), anti-drop backlog (f-task-sync), frozen scope contracts, Codemap-First & Reuse-First craft, C0-C3 complexity-tiered testing and review (cross-runner ship-review skill), Same-SHA direct squash merge, post-merge cleanup, and event-driven SRE handoff.
 ---
 
 # F-Team Software Factory Task Loop
@@ -46,32 +46,35 @@ f-decide match --project <project> --topic "<decision question>"
 | Tier | Objective Criteria (any match upgrades) | Testing (L2 + L3) | Review Gate (L5) | Reasoning Effort |
 |---|---|---|---|---|
 | **C0 Trivial** | Docs/comments/copy/tiny CSS, <=30 LOC & <=2 files, no logic/interface/config change | L2 CI green + author self-check | None required; CI green -> squash merge | `low/medium` |
-| **C1 Small** | Scoped bug fix or small UI/API tweak in existing module, <=200 LOC & <=5 files, no schema/auth/cross-service | L2 CI + affected happy-path smoke + 1 regression test for bug fix (single browser check if UI) | 1 lightweight independent review (`HIGH`-only block; CC `/ship` `low/medium`) | `low/medium` |
-| **C2 Medium** | Multi-file feature (>200 LOC or >5 files), new UI page/flow, new API endpoint, no underlying high-risk data | L2 CI + happy path + critical failure paths + real browser check for new UI (0 console errors) | Standard independent review (`HIGH`-only block; CC `/ship` `medium/high`); add `UI-Director` ONLY for major new page/redesign | `medium/high` |
-| **C3 High-Risk** | DB schema/migration, auth/PII/security/payments, cross-system contract, core refactor, CI/hooks/deploy/packaging | L2 CI + full core flows + security/idempotency tests + explicit `NOT_RUN` | Independent review (CC `/ship` `high`) + **`Architect` final gate** (+ Owner approval for prod/irreversible ops) | `high` (`xhigh` only if stuck) |
+| **C1 Small** | Scoped bug fix or small UI/API tweak in existing module, <=200 LOC & <=5 files, no schema/auth/cross-service | L2 CI + affected happy-path smoke + 1 regression test for bug fix (single browser check if UI) | 1 lightweight independent review (`HIGH`-only block; `ship-review` or CC `/ship`, `low/medium`) | `low/medium` |
+| **C2 Medium** | Multi-file feature (>200 LOC or >5 files), new UI page/flow, new API endpoint, no underlying high-risk data | L2 CI + happy path + critical failure paths + real browser check for new UI (0 console errors) | Standard independent review (`HIGH`-only block; `ship-review` or CC `/ship`, `medium/high`); add `UI-Director` ONLY for major new page/redesign | `medium/high` |
+| **C3 High-Risk** | DB schema/migration, auth/PII/security/payments, cross-system contract, core refactor, CI/hooks/deploy/packaging | L2 CI + full core flows + security/idempotency tests + explicit `NOT_RUN` | Independent review (`ship-review` or CC `/ship`, `high`) + **`Architect` final gate** (+ Owner approval for prod/irreversible ops) | `high` (`xhigh` only if stuck) |
 
 - **Verdict**: Strictly **`SHIP | NEEDS_WORK | BLOCKED`**. Block merge **ONLY on `HIGH` findings**, failed required checks, leak violations, or dishonest tests; report `MED`/`LOW` as non-blocking `ADVISORY`.
 - **Reviewer Tier Invariant**: **NEVER downgrade reviewer model below the builder tier.**
 - **Dynamic Model Selection**: Pick tier and effort from complexity × task type — intake/routing/bulk edits: fast tier `low`; C1 build: standard `medium`; C2 spec/build/review: high tier `medium/high`; C3: highest tier `high`; lint/merge-verify/sensing: 0-token CLIs. Quota fallback order: same tier on another runner (always for review and C3) -> same model at lower effort (C0/C1 build only) -> park with `f-task-sync update <id> waiting --wait-for "quota reset <time>"`. Never downgrade silently.
-- **Review Runner Routing**:
-  - Standard GitHub PRs: prefer Claude Code built-in `/ship` matched to complexity (`C1: low/medium`, `C2: medium/high`, `C3: high`).
-  - **No-push / local-only / confidential repos**: MUST use local read-only `/code-review` or an isolated read-only session — **NEVER remote push or open a GitHub PR**.
-  - Quota limits: fall back to another high-tier runner (Codex / Antigravity / Grok) in an isolated read-only session.
+- **Review Runner Routing** — the standard cross-runner entry is the [`ship-review`](../ship-review/SKILL.md) skill: 0-token `f-ship-preflight` first, one pinned 40-char `HEAD SHA`, the C1/C2/C3 checklist, then `VERDICT: SHIP | NEEDS_WORK | BLOCKED` and the exact merge commands. Always in an independent, non-author, read-only session.
+  - **With a Claude subscription**: Claude Code built-in `/ship` or `ship-review`, effort matched to complexity (`C1: low/medium`, `C2: medium/high`, `C3: high`).
+  - **Without a Claude subscription**: run `ship-review` directly on Codex / Antigravity / Grok at the builder's model tier or above — same procedure, zero downgrade.
+  - **No-push / local-only / confidential repos**: MUST use `ship-review --local-only` (`f-ship-preflight --local-only`: zero network, zero `gh`, zero push) or local read-only `/code-review` in an isolated read-only session — **NEVER remote push or open a GitHub PR**.
+  - Quota limits: fall back to another high-tier runner (Codex / Antigravity / Grok) running `ship-review` in an isolated read-only session.
 
 ## 5. 3-Stage 0-Token L2, Same-SHA Direct Squash Merge & Closure Loop
 - **3-Stage 0-Token L2**:
   1. `f-pre-commit` (<2s on commit: staged lint, syntax, secret guard)
   2. `f-check <dir>` (full stack lint + typecheck before opening PR)
   3. `.github/workflows/ci.yml` (clean-room remote CI gate)
+- **0-Token Review Preflight**: before any review reasoning, `f-ship-preflight --pr <N>` (or `f-ship-preflight --local-only`) pins the `HEAD SHA`, diff stat, dirty state, secret / personal-path scan, L2 result and, in remote PR mode, the PR head and CI checks.
 - **Auto-Relay Chains**: Queue later slices behind earlier ones with `f-task-sync add <project> "PR-2: <title>" --after <pr1_id>`; closing the parent relays the waiting child automatically.
 - **Default Sequential Slicing**: `C0 / C1 / overlapping-file C2` run sequentially; multi-module `C2/C3` with mutually exclusive files lock `File Ownership Matrix` -> 2–3 isolated worktrees -> read-only Verifier (max 2 fix loops on `HIGH` defects).
 - **Same-SHA Approval & Direct Squash Merge**: Once the **exact same `head SHA`** has Independent Review `SHIP` + applicable final gate (`Architect` / `UI-Director`) + CI green:
   ```bash
-  gh pr merge <N> --squash --delete-branch
+  gh pr merge <N> --squash --match-head-commit <head_sha> --delete-branch
   f-verify-merge <repo> <merge_sha> --require-clean
   f-gc <repo> --pr <N>
   f-task-sync update <id> done --sha <merge_sha>   # or `deploy` if handing off to SRE
   ```
+  Local-only repos merge without any remote: `git merge --ff-only <head_sha>` on the local base, then `f-verify-merge <repo> <head_sha> --ref main --no-fetch --require-clean` (full sequence in `ship-review` §5).
 - Update the active contract and **immediately advance to the next PR slice** unless blocked by a red-line decision.
 
 ## 6. SRE Handoff, Escalation & Anti-Rot

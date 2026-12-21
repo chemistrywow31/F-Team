@@ -32,14 +32,17 @@ STALE = {
     "~/.grok/hooks.json": "Grok global hooks are drop-in files under ~/.grok/hooks/",
     "GROK.md": "Grok reads ~/.grok/AGENTS.md",
     "config/mcp.json": "unverified Antigravity MCP path",
-    "12 支": "the CLI count is 16",
-    "12 `f-": "the CLI count is 16",
-    "4 份可攜式": "the skill count is 6",
-    "5 份可攜式": "the skill count is 6",
-    "14 支": "the CLI count is 16",
-    "14 `f-": "the CLI count is 16",
-    "15 支": "the CLI count is 16",
-    "15 `f-": "the CLI count is 16",
+    "12 支": "the CLI count is 17",
+    "12 `f-": "the CLI count is 17",
+    "4 份可攜式": "the skill count is 7",
+    "5 份可攜式": "the skill count is 7",
+    "6 份可攜式": "the skill count is 7",
+    "14 支": "the CLI count is 17",
+    "14 `f-": "the CLI count is 17",
+    "15 支": "the CLI count is 17",
+    "15 `f-": "the CLI count is 17",
+    "16 支": "the CLI count is 17",
+    "16 `f-": "the CLI count is 17",
 }
 IN_PLACE_MARKERS = ("--append-note", "原地更新", "in place")
 QUEUED_STATES = re.compile(r"`waiting`\s*/\s*`ready`\s*/\s*`todo`")
@@ -57,7 +60,7 @@ FENCE = re.compile(r"^```(\w*)\s*$")
 # they do not implement `--help` and would act on the argument instead.
 HELP_SAFE = (
     "f-bootstrap", "f-codemap", "f-decide", "f-gc", "f-hook-lifecycle", "f-hooks", "f-notify",
-    "f-task-sync", "f-verify", "f-memory-distill", "f-memory-distill-bg", "install.sh",
+    "f-task-sync", "f-verify", "f-memory-distill", "f-memory-distill-bg", "f-ship-preflight", "install.sh",
 )
 
 # `tracking-task` invocations the three entry files (README, AGENT-README, factory-setup-doctor) may use,

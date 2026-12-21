@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+"""f-ship-preflight — 0-token deterministic preflight for the `ship-review` skill.
+
+One read-only pass that pins what a reviewer is about to judge before any reasoning tokens
+are spent: the 40-char HEAD SHA, branch, base ref and merge-base, working tree state, diff
+stat, a secret / personal-path scan of the added lines, the repository's L2 checks and, in
+remote PR mode only, the pull request metadata and CI checks.
+
+Modes:
+  remote PR (default)  reads the pull request through `gh pr view` and `gh pr checks`.
+  --local-only         for confidential or local-main-only repositories: never runs `gh` and
+                       reports the pull request and CI sections as LOCAL_ONLY_SKIPPED.
+
+Network policy: no mode ever runs `git fetch`, `git push`, `git pull`, `git clone` or
+`git ls-remote`; the base ref is read as it is. The only network access is the read-only
+`gh` calls of remote PR mode. Under --local-only the delegated checks also get an offline
+environment (UV_OFFLINE, PIP_NO_INDEX, NPM_CONFIG_OFFLINE, GOPROXY=off).
+
+Findings name a rule id and `file:line` only; matched text is never printed.
+
+Exit codes:
+  0  preflight collected, no hard blocker (attention items may still be listed)
+  1  hard blocker: secret or personal-path hit, a scanner or L2 check that failed or timed
+     out, HEAD moved during the run; in remote PR mode also PR head != local HEAD, PR not
+     open, merge conflict, or a failed CI check
+  2  preflight incomplete: not a git repository, no commits, base ref not resolved, or
+     (remote PR mode) `gh` missing or the pull request / its checks could not be read
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+TOOL = "f-ship-preflight"
+VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="ascii").strip()
+
+LOCAL_ONLY_SKIPPED = "LOCAL_ONLY_SKIPPED"
+LOCAL_ONLY_RED_LINES = "no network, no `gh`, no `git fetch`, no `git push`, no `gh pr create`, no `gh pr merge`"
+NETWORK_GIT = frozenset({"fetch", "push", "pull", "clone", "ls-remote", "remote", "submodule"})
+BASE_ENV = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_OPTIONAL_LOCKS": "0",  # `git status` must not refresh the index of a tree under review
+    "GH_PROMPT_DISABLED": "1",
+    "GH_NO_UPDATE_NOTIFIER": "1",
+    "NO_COLOR": "1",
+}
+OFFLINE_ENV = {"UV_OFFLINE": "1", "PIP_NO_INDEX": "1", "NPM_CONFIG_OFFLINE": "true", "GOPROXY": "off"}
+PR_FIELDS = "number,url,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision"
+CHECK_FIELDS = "name,state,bucket,workflow,link"
+CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
+LIST_CAP = 200
+
+# Every literal below is assembled from fragments so this file never contains a string that a
+# publication audit (or this scan itself) would flag.
+_NAME = r"[A-Za-z0-9._-]+"
+_NOT_IN_URL = r"(?<![A-Za-z0-9._~-])"
+RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    ("private-key-header", "secret", re.compile("-----BEGIN " + r"[A-Z0-9 ]*" + "PRIVATE " + "KEY-----")),
+    ("github-token", "secret", re.compile(r"\b(?:" + "gh" + r"[pousr]_[A-Za-z0-9]{20,}|" + "github" + "_pat_" + r"[A-Za-z0-9_]{20,})\b")),
+    ("aws-access-key", "secret", re.compile(r"\b(?:" + "AK" + "IA|" + "AS" + r"IA)[0-9A-Z]{16}\b")),
+    ("google-api-key", "secret", re.compile(r"\b" + "AI" + "za" + r"[0-9A-Za-z_-]{35}\b")),
+    ("slack-token", "secret", re.compile(r"\b" + "xo" + r"x[abprs]-[A-Za-z0-9-]{10,}\b")),
+    ("api-sk-key", "secret", re.compile(r"\b" + "sk" + r"-(?:proj-|ant-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}\b")),
+    ("macos-home-path", "personal-path", re.compile(_NOT_IN_URL + "/" + "Users" + "/" + _NAME)),
+    ("linux-home-path", "personal-path", re.compile(_NOT_IN_URL + "/" + "home" + "/" + _NAME)),
+    ("windows-home-path", "personal-path", re.compile(r"\b[A-Za-z]:\\{1,2}" + "Users" + r"\\{1,2}" + _NAME)),
+)
+SECRET_FILE_NAMES = frozenset({".env", "webhook.env", "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa"})
+SECRET_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+EXAMPLE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+class PreflightError(Exception):
+    """The preflight cannot be collected at all (exit 2)."""
+
+
+class OfflineViolation(RuntimeError):
+    """A code path tried to reach the network against the declared policy."""
+
+
+class Shell:
+    """Single choke point for every subprocess, so the network policy is enforced in one place."""
+
+    def __init__(self, repo: str, local_only: bool) -> None:
+        self.repo = repo
+        self.local_only = local_only
+        self.gh_calls = 0
+        self.env = dict(os.environ, **BASE_ENV)
+        if local_only:
+            self.env.update(OFFLINE_ENV)
+
+    def run(self, argv: list[str], timeout: int = 60) -> tuple[int, str, str]:
+        tool = os.path.basename(argv[0])
+        if tool == "gh":
+            if self.local_only:
+                raise OfflineViolation("--local-only forbids every `gh` call")
+            self.gh_calls += 1
+        try:
+            proc = subprocess.run(
+                argv, cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+                capture_output=True, timeout=timeout, check=False,
+            )
+        except FileNotFoundError:
+            return 127, "", f"{tool}: command not found"
+        except subprocess.TimeoutExpired:
+            return 124, "", f"{tool}: timed out after {timeout}s"
+        return proc.returncode, proc.stdout.decode("utf-8", "replace"), proc.stderr.decode("utf-8", "replace")
+
+    def git(self, *args: str, timeout: int = 60) -> tuple[int, str, str]:
+        if args[0] in NETWORK_GIT:
+            raise OfflineViolation(f"`git {args[0]}` is never run by {TOOL}")
+        return self.run(["git", "-C", self.repo, "-c", "core.quotePath=false", *args], timeout=timeout)
+
+
+def first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")[:200]
+
+
+def redact(line: str) -> str:
+    """Tool output is quoted in the report, so a line that matches any rule is withheld."""
+    if any(pattern.search(line) for _, _, pattern in RULES):
+        return "[line withheld: matched a secret / personal-path rule]"
+    return line[:300]
+
+
+def is_secret_path(path: str) -> bool:
+    lower = path.lower()
+    base = lower.rsplit("/", 1)[-1]
+    if base.endswith(EXAMPLE_SUFFIXES):
+        return False
+    if base in SECRET_FILE_NAMES or base.startswith(".env.") or base.endswith(SECRET_FILE_SUFFIXES):
+        return True
+    return "/secrets/" in f"/{lower}"
+
+
+def scan_added_lines(diff_text: str) -> tuple[list[dict], int]:
+    """Apply RULES to the added lines of a `git diff -U0`; returns (findings, lines scanned)."""
+    findings: list[dict] = []
+    scanned = 0
+    path = ""
+    old_left = new_left = lineno = 0
+    for raw in diff_text.split("\n"):
+        if old_left or new_left:
+            if raw.startswith("+") and new_left:
+                scanned += 1
+                for rule, kind, pattern in RULES:
+                    if pattern.search(raw[1:20001]):
+                        findings.append({"rule": rule, "kind": kind, "file": path, "line": lineno})
+                lineno += 1
+                new_left -= 1
+                continue
+            if raw.startswith("-") and old_left:
+                old_left -= 1
+                continue
+            if raw.startswith("\\"):
+                continue
+            old_left = new_left = 0  # malformed hunk: fall back to header parsing
+        if raw.startswith("+++ "):
+            target = raw[4:].strip().strip('"')
+            path = target.removeprefix("b/")
+            continue
+        hunk = HUNK.match(raw)
+        if hunk:
+            old_left = int(hunk.group(1) or 1)
+            lineno = int(hunk.group(2))
+            new_left = int(hunk.group(3) or 1)
+    return findings, scanned
+
+
+def collect_worktree(sh: Shell) -> dict:
+    _, out, _ = sh.git("status", "--porcelain=v1", "-z")
+    staged: list[str] = []
+    unstaged: list[str] = []
+    untracked: list[str] = []
+    entries = out.split("\0")
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        x, y, path = entry[0], entry[1], entry[3:]
+        if x in "RC" or y in "RC":
+            index += 1  # the original path of a rename / copy follows as its own field
+        if x == "?":
+            untracked.append(path)
+        elif x != "!":
+            if x != " ":
+                staged.append(path)
+            if y != " ":
+                unstaged.append(path)
+    return {
+        "clean": not (staged or unstaged or untracked),
+        "staged": staged[:LIST_CAP], "unstaged": unstaged[:LIST_CAP], "untracked": untracked[:LIST_CAP],
+        "counts": {"staged": len(staged), "unstaged": len(unstaged), "untracked": len(untracked)},
+    }
+
+
+def resolve_base(sh: Shell, explicit: str | None, pr_base: str | None, head: str) -> dict:
+    if explicit:
+        candidates = [(explicit, "flag")]
+    else:
+        _, origin_head, _ = sh.git("symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
+        _, default_branch, _ = sh.git("config", "--get", "init.defaultBranch")
+        remote = [origin_head.strip(), "origin/main", "origin/master"]
+        local = ["main", "master", default_branch.strip()]
+        ordered = local + remote if sh.local_only else remote + local
+        candidates = [(f"origin/{pr_base}", "pr")] if pr_base else []
+        candidates += [(ref, "auto") for ref in dict.fromkeys(ordered) if ref]
+    for ref, source in candidates:
+        rc, sha, _ = sh.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if rc == 0:
+            break
+    else:
+        tried = ", ".join(ref for ref, _ in candidates)
+        raise PreflightError(f"base ref not resolved (tried: {tried}); pass --base <ref>")
+    base_sha = sha.strip()
+    rc, merge_base, _ = sh.git("merge-base", base_sha, head)
+    if rc != 0 or not merge_base.strip():
+        raise PreflightError(f"no common ancestor between {ref} and HEAD; pass --base <ref>")
+    _, counts, _ = sh.git("rev-list", "--left-right", "--count", f"{base_sha}...{head}")
+    behind, ahead = (int(n) for n in (counts.split() + ["0", "0"])[:2])
+    return {"ref": ref, "source": source, "sha": base_sha, "merge_base": merge_base.strip(), "ahead": ahead, "behind": behind}
+
+
+def collect_diff(sh: Shell, merge_base: str, head: str) -> dict:
+    _, numstat, _ = sh.git("diff", "--numstat", "--no-renames", "-z", merge_base, head, timeout=120)
+    _, names, _ = sh.git("diff", "--name-status", "--no-renames", "-z", merge_base, head, timeout=120)
+    fields = names.split("\0")
+    status = {fields[i + 1]: fields[i] for i in range(0, len(fields) - 1, 2)}
+    files: list[dict] = []
+    insertions = deletions = 0
+    for record in numstat.split("\0"):
+        parts = record.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        added, deleted, path = parts
+        binary = added == "-"
+        entry = {"path": path, "status": status.get(path, "M"), "added": 0 if binary else int(added),
+                 "deleted": 0 if binary else int(deleted), "binary": binary}
+        insertions += entry["added"]
+        deletions += entry["deleted"]
+        files.append(entry)
+    _, log, _ = sh.git("log", "--format=%h %s", f"{merge_base}..{head}")
+    commits = [line[:160] for line in log.splitlines() if line]
+    return {
+        "files_changed": len(files), "insertions": insertions, "deletions": deletions,
+        "files": files[:LIST_CAP], "commit_count": len(commits), "commits": commits[:50],
+    }
+
+
+def run_audit_public(sh: Shell) -> dict:
+    for rel in ("scripts/audit-public", "bin/audit-public"):
+        path = Path(sh.repo) / rel
+        if path.is_file() and os.access(path, os.X_OK):
+            rc, _, _ = sh.run([str(path)], timeout=300)
+            status = "PASS" if rc == 0 else "TIMEOUT" if rc == 124 else "FAIL"
+            return {"status": status, "command": rel, "exit_code": rc}
+    return {"status": "NOT_INSTALLED", "detail": "no repo-local audit-public script"}
+
+
+def run_gitleaks(sh: Shell, merge_base: str, head: str, ahead: int) -> dict:
+    if not shutil.which("gitleaks"):
+        return {"status": "NOT_INSTALLED", "detail": "gitleaks is not on PATH"}
+    if ahead == 0:
+        return {"status": "SKIPPED", "detail": "no commits ahead of the base"}
+    rc, _, _ = sh.run(
+        ["gitleaks", "detect", "--source", sh.repo, "--log-opts", f"{merge_base}..{head}",
+         "--redact", "--no-banner", "--exit-code", "1"],
+        timeout=300,
+    )
+    status = "PASS" if rc == 0 else "FAIL" if rc == 1 else "TIMEOUT" if rc == 124 else "ERROR"
+    return {"status": status, "command": "gitleaks detect --log-opts <merge-base>..HEAD --redact", "exit_code": rc}
+
+
+def collect_scan(sh: Shell, base: dict, diff: dict, head: str, blockers: list[dict], attention: list[dict]) -> dict:
+    _, patch, _ = sh.git(
+        "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", "-U0", base["merge_base"], head, timeout=180,
+    )
+    findings, scanned = scan_added_lines(patch)
+    findings += [
+        {"rule": "secret-file", "kind": "secret", "file": entry["path"], "line": 0}
+        for entry in diff["files"] if entry["status"] != "D" and is_secret_path(entry["path"])
+    ]
+    builtin = {"status": "FAIL" if findings else "PASS", "lines_scanned": scanned,
+               "finding_count": len(findings), "findings": findings[:LIST_CAP]}
+    if findings:
+        rules = ", ".join(sorted({f["rule"] for f in findings}))
+        blockers.append({"id": "secret_scan", "detail": f"{len(findings)} built-in finding(s) in added lines: {rules}"})
+    audit = run_audit_public(sh)
+    gitleaks = run_gitleaks(sh, base["merge_base"], head, base["ahead"])
+    for name, result in (("audit-public", audit), ("gitleaks", gitleaks)):
+        if result["status"] in ("FAIL", "TIMEOUT"):
+            blockers.append({"id": name.replace("-", "_"), "detail": f"{name} {result['status']} (exit {result['exit_code']}); re-run it for the findings"})
+        elif result["status"] == "ERROR":
+            attention.append({"id": name.replace("-", "_") + "_error", "detail": f"{name} could not run (exit {result['exit_code']})"})
+    statuses = {builtin["status"], audit["status"], gitleaks["status"]}
+    overall = "FAIL" if statuses & {"FAIL", "TIMEOUT"} else "PASS"
+    return {"status": overall, "builtin": builtin, "audit_public": audit, "gitleaks": gitleaks}
+
+
+def find_f_check(repo: str) -> tuple[str, str] | None:
+    """Repo-local `bin/f-check` first, then the one installed next to this tool, then PATH."""
+    for path, label in (
+        (Path(repo) / "bin" / "f-check", "bin/f-check (repo-local)"),
+        (Path(__file__).resolve().parent / "f-check", "f-check (installed with this tool)"),
+    ):
+        if path.is_file():
+            return str(path), label
+    found = shutil.which("f-check")
+    return (found, "f-check (PATH)") if found else None
+
+
+def collect_checks(sh: Shell, skip: bool, timeout: int, blockers: list[dict], attention: list[dict]) -> dict:
+    if skip:
+        attention.append({"id": "checks_not_run", "detail": "L2 checks skipped by --skip-checks: report them as NOT_RUN"})
+        return {"status": "NOT_RUN", "detail": "--skip-checks"}
+    found = find_f_check(sh.repo)
+    if not found:
+        attention.append({"id": "checks_not_installed", "detail": "f-check not found: run the repository's own lint / typecheck by hand"})
+        return {"status": "NOT_INSTALLED", "detail": "f-check not found"}
+    path, label = found
+    rc, out, err = sh.run(["bash", path, sh.repo], timeout=timeout)
+    status = "PASS" if rc == 0 else "TIMEOUT" if rc == 124 else "FAIL"
+    result = {"status": status, "command": label, "exit_code": rc}
+    if status != "PASS":
+        tail = [line for line in (out + "\n" + err).splitlines() if line.strip()][-20:]
+        result["output_tail"] = [redact(line) for line in tail]
+        blockers.append({"id": "l2_checks", "detail": f"{label} {status} (exit {rc})"})
+    return result
+
+
+def parse_json(text: str, kind: type):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, kind) else None
+
+
+def collect_ci(sh: Shell, number: int, blockers: list[dict], attention: list[dict]) -> tuple[dict, bool]:
+    """Returns (ci section, incomplete)."""
+    _, out, err = sh.run(["gh", "pr", "checks", str(number), "--json", CHECK_FIELDS])  # exits 8 while pending
+    checks = parse_json(out, list)
+    if checks is None and "no checks reported" not in err.lower():
+        return {"status": "UNAVAILABLE", "detail": first_line(err) or "gh pr checks returned no JSON"}, True
+    if not checks:
+        attention.append({"id": "ci_no_checks", "detail": "the pull request reports no CI checks"})
+        return {"status": "NO_CHECKS"}, False
+    counts = {bucket: 0 for bucket in CHECK_BUCKETS}
+    failing: list[str] = []
+    pending: list[str] = []
+    for check in checks:
+        bucket = str(check.get("bucket") or "pending")
+        counts[bucket] = counts.get(bucket, 0) + 1
+        name = str(check.get("name") or "?")[:120]
+        if bucket in ("fail", "cancel"):
+            failing.append(name)
+        elif bucket == "pending":
+            pending.append(name)
+    optional: list[str] = []
+    if failing:
+        _, required_out, _ = sh.run(["gh", "pr", "checks", str(number), "--required", "--json", "name"])
+        required = {str(c.get("name")) for c in (parse_json(required_out, list) or [])}
+        if required:  # branch protection names its required checks: the others do not gate the merge
+            optional = [name for name in failing if name not in required]
+            failing = [name for name in failing if name in required]
+    if failing:
+        blockers.append({"id": "ci_failed", "detail": "failed CI check(s): " + ", ".join(failing[:10])})
+    if optional:
+        attention.append({"id": "ci_optional_failed", "detail": "non-required CI check(s) failed: " + ", ".join(optional[:10])})
+    if pending:
+        attention.append({"id": "ci_pending", "detail": f"{len(pending)} CI check(s) still pending: no SHIP until they finish"})
+    status = "FAIL" if failing else "PENDING" if pending else "PASS"
+    return {"status": status, "total": len(checks), "counts": counts, "failing": failing[:50],
+            "optional_failing": optional[:50], "pending": pending[:50]}, False
+
+
+def collect_remote(sh: Shell, pr_number: int | None, head: str, blockers: list[dict], attention: list[dict]) -> tuple[dict, dict, bool]:
+    """Returns (pr section, ci section, incomplete). Never reaches `gh` under --local-only."""
+    if sh.local_only:
+        skipped = {"status": LOCAL_ONLY_SKIPPED, "detail": LOCAL_ONLY_RED_LINES}
+        return dict(skipped), dict(skipped), False
+
+    def unavailable(detail: str) -> tuple[dict, dict, bool]:
+        return {"status": "UNAVAILABLE", "detail": detail}, {"status": "UNAVAILABLE", "detail": "pull request not read"}, True
+
+    if not shutil.which("gh"):
+        return unavailable("`gh` is not installed: install it, or pass --local-only for a repository that must not be pushed")
+    rc, out, err = sh.run(["gh", "pr", "view", *([str(pr_number)] if pr_number else []), "--json", PR_FIELDS])
+    data = parse_json(out, dict)
+    if rc != 0 or not data or not data.get("number"):
+        return unavailable(first_line(err) or "gh pr view returned no pull request")
+    pr_head = str(data.get("headRefOid") or "")
+    pr = {
+        "status": "OK", "number": int(data["number"]), "url": str(data.get("url") or ""),
+        "state": str(data.get("state") or ""), "is_draft": bool(data.get("isDraft")),
+        "base_ref": str(data.get("baseRefName") or ""), "head_ref": str(data.get("headRefName") or ""),
+        "head_sha": pr_head, "head_matches_local": pr_head == head,
+        "mergeable": str(data.get("mergeable") or ""), "merge_state": str(data.get("mergeStateStatus") or ""),
+        "review_decision": str(data.get("reviewDecision") or ""),
+    }
+    if not pr["head_matches_local"]:
+        blockers.append({"id": "pr_head_mismatch", "detail": f"PR head {pr_head or '?'} != local HEAD {head}: check out the PR head (or the author pushes) and re-run"})
+    if pr["state"] != "OPEN":
+        blockers.append({"id": "pr_not_open", "detail": f"pull request state is {pr['state'] or 'unknown'}"})
+    if pr["mergeable"] == "CONFLICTING":
+        blockers.append({"id": "merge_conflict", "detail": "the pull request conflicts with its base branch"})
+    elif pr["mergeable"] not in ("MERGEABLE", ""):
+        attention.append({"id": "mergeable_unknown", "detail": f"mergeable is {pr['mergeable']}: re-run in a moment"})
+    if pr["is_draft"]:
+        attention.append({"id": "pr_draft", "detail": "the pull request is a draft"})
+    if pr["merge_state"] == "BEHIND":
+        attention.append({"id": "pr_behind_base", "detail": "the base branch moved: updating the branch changes the SHA and needs a new review"})
+    ci, incomplete = collect_ci(sh, pr["number"], blockers, attention)
+    return pr, ci, incomplete
+
+
+def ship_commands(report: dict) -> list[str]:
+    """Exact merge / verify / cleanup commands for this SHA; empty while anything blocks."""
+    if report["result"] != "PASS" or not report["base"]["ahead"]:
+        return []
+    head, branch, base_ref = report["head_sha"], report["branch"], report["base"]["ref"]
+    if report["mode"] == "local-only":
+        base_local = base_ref.removeprefix("origin/")
+        commands = [
+            f"git switch {base_local}   # in the checkout that holds {base_local}",
+            f"git merge --ff-only {head}",
+            f"f-verify-merge . {head} --ref {base_local} --no-fetch --require-clean",
+        ]
+        if branch:
+            commands.append(f"git branch -d {branch}")
+        return commands
+    number, pr_base = report["pr"]["number"], report["pr"]["base_ref"] or "main"
+    return [
+        f"gh pr merge {number} --squash --match-head-commit {head} --delete-branch",
+        f'MERGE_SHA="$(gh pr view {number} --json mergeCommit --jq .mergeCommit.oid)"',
+        f'f-verify-merge . "$MERGE_SHA" --ref origin/{pr_base} --require-clean',
+        f"f-gc . --pr {number}",
+    ]
+
+
+def build_report(sh: Shell, args: argparse.Namespace) -> dict:
+    blockers: list[dict] = []
+    attention: list[dict] = []
+    rc, head_out, _ = sh.git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    head = head_out.strip()
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", head):
+        raise PreflightError("the repository has no commit to review")
+    _, branch_out, _ = sh.git("symbolic-ref", "--short", "-q", "HEAD")
+    worktree = collect_worktree(sh)  # read before any check runs: a check may write into the tree
+    if not worktree["clean"]:
+        counts = worktree["counts"]
+        attention.append({"id": "dirty_worktree", "detail": "uncommitted work is not part of the reviewed SHA "
+                          f"(staged {counts['staged']}, unstaged {counts['unstaged']}, untracked {counts['untracked']})"})
+    pr, ci, incomplete = collect_remote(sh, args.pr, head, blockers, attention)
+    base = resolve_base(sh, args.base, pr.get("base_ref"), head)
+    diff = collect_diff(sh, base["merge_base"], head)
+    if not diff["files_changed"]:
+        attention.append({"id": "empty_diff", "detail": f"HEAD has no changes against {base['ref']}"})
+    scan = collect_scan(sh, base, diff, head, blockers, attention)
+    checks = collect_checks(sh, args.skip_checks, args.check_timeout, blockers, attention)
+    _, head_after, _ = sh.git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if head_after.strip() != head:
+        blockers.append({"id": "head_moved", "detail": "HEAD changed while the preflight ran: re-run it"})
+    result = "BLOCKED" if blockers else "INCOMPLETE" if incomplete else "PASS"
+    report = {
+        "tool": TOOL, "version": VERSION, "mode": "local-only" if sh.local_only else "remote-pr",
+        "result": result, "exit_code": {"PASS": 0, "BLOCKED": 1, "INCOMPLETE": 2}[result],
+        "repo": os.path.basename(sh.repo), "head_sha": head, "branch": branch_out.strip(),
+        "base": base, "worktree": worktree, "diff": diff, "secret_scan": scan, "checks": checks,
+        "pr": pr, "ci": ci,
+        "network": {"gh_calls": sh.gh_calls, "git_fetch": False, "git_push": False,
+                    "policy": LOCAL_ONLY_RED_LINES if sh.local_only else "read-only `gh pr view` / `gh pr checks` only"},
+        "blockers": blockers, "attention": attention,
+    }
+    report["ship_commands"] = ship_commands(report)
+    return report
+
+
+def render_markdown(report: dict) -> str:
+    base, diff, scan, checks, pr, ci = (report[k] for k in ("base", "diff", "secret_scan", "checks", "pr", "ci"))
+    counts = report["worktree"]["counts"]
+    tree = "CLEAN" if report["worktree"]["clean"] else (
+        f"DIRTY (staged {counts['staged']}, unstaged {counts['unstaged']}, untracked {counts['untracked']})")
+    mode = report["mode"] + (f" ({LOCAL_ONLY_RED_LINES})" if report["mode"] == "local-only" else "")
+    lines = [
+        f"# {TOOL} — {report['repo']}",
+        "",
+        f"- Result: **{report['result']}** (exit {report['exit_code']})",
+        f"- Mode: {mode}",
+        f"- HEAD SHA: `{report['head_sha']}`",
+        f"- Branch: `{report['branch'] or '(detached HEAD)'}`",
+        f"- Base: `{base['ref']}` @ `{base['sha']}` (source: {base['source']}, never fetched) · merge-base `{base['merge_base']}` · ahead {base['ahead']} / behind {base['behind']}",
+        f"- Working tree: {tree}",
+        "",
+        "## Diff (merge-base..HEAD)",
+        f"{diff['commit_count']} commit(s) · {diff['files_changed']} file(s) changed · +{diff['insertions']} -{diff['deletions']}",
+    ]
+    shown = diff["files"][:40]
+    lines += [f"- {f['status']} `{f['path']}` " + ("(binary)" if f["binary"] else f"+{f['added']} -{f['deleted']}") for f in shown]
+    if diff["files_changed"] > len(shown):
+        lines.append(f"- … {diff['files_changed'] - len(shown)} more file(s): use --json for the full list")
+    builtin = scan["builtin"]
+    lines += ["", f"## Secret & personal-info scan — {scan['status']}",
+              f"- built-in rules: {builtin['status']} ({builtin['lines_scanned']} added line(s) scanned, {builtin['finding_count']} finding(s))"]
+    lines += [f"  - `{f['rule']}` {f['file']}:{f['line']}" for f in builtin["findings"][:50]]
+    for name, key in (("audit-public", "audit_public"), ("gitleaks", "gitleaks")):
+        extra = scan[key].get("detail") or f"exit {scan[key].get('exit_code')}"
+        lines.append(f"- {name}: {scan[key]['status']} ({extra})")
+    lines += ["", f"## L2 checks — {checks['status']}",
+              f"- {checks.get('command') or checks.get('detail')}" + (f" (exit {checks['exit_code']})" if "exit_code" in checks else "")]
+    lines += [f"  > {line}" for line in checks.get("output_tail", [])]
+    lines += ["", f"## Pull request — {pr['status']}"]
+    if pr["status"] == "OK":
+        lines += [
+            f"- #{pr['number']} {pr['state']}{' (draft)' if pr['is_draft'] else ''} {pr['url']}",
+            f"- PR head == local HEAD: {'yes' if pr['head_matches_local'] else 'NO'} (`{pr['head_sha']}`)",
+            f"- mergeable: {pr['mergeable'] or '-'} · merge state: {pr['merge_state'] or '-'} · review decision: {pr['review_decision'] or '-'}",
+        ]
+    else:
+        lines.append(f"- {pr['detail']}")
+    lines += ["", f"## CI checks — {ci['status']}"]
+    if "counts" in ci:
+        lines.append("- " + " · ".join(f"{bucket} {ci['counts'].get(bucket, 0)}" for bucket in CHECK_BUCKETS))
+        lines += [f"- {label}: {', '.join(ci[key][:10])}" for label, key in
+                  (("failing", "failing"), ("failing (not required)", "optional_failing"), ("pending", "pending")) if ci[key]]
+    elif ci.get("detail"):
+        lines.append(f"- {ci['detail']}")
+    for title, key in (("Blockers", "blockers"), ("Attention", "attention")):
+        lines += ["", f"## {title}"]
+        lines += [f"- `{item['id']}` {item['detail']}" for item in report[key]] or ["- none"]
+    lines += ["", "## Ship commands (only after `VERDICT: SHIP` on this exact SHA)"]
+    if report["ship_commands"]:
+        lines += ["```sh", *report["ship_commands"], "```"]
+    elif report["result"] == "PASS":
+        lines.append("- none: HEAD has nothing to merge into the base")
+    else:
+        lines.append(f"- none while the preflight result is {report['result']}")
+    return "\n".join(lines)
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog=TOOL, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo", default=".", metavar="PATH", help="repository or worktree to inspect (default: .)")
+    parser.add_argument("--base", metavar="REF",
+                        help="base ref to diff against (default: the pull request's base, then origin/HEAD, "
+                             "origin/main, origin/master, main, master; local branches first under --local-only)")
+    parser.add_argument("--pr", type=int, metavar="NUMBER",
+                        help="pull request number in remote PR mode (default: the pull request of the current branch)")
+    parser.add_argument("--local-only", action="store_true",
+                        help="no network at all: never run `gh`; report the pull request and CI sections as " + LOCAL_ONLY_SKIPPED)
+    parser.add_argument("--skip-checks", action="store_true", help="do not run the L2 checks; they are recorded as NOT_RUN")
+    parser.add_argument("--check-timeout", type=int, default=900, metavar="SECONDS",
+                        help="time limit for the L2 checks (default: 900)")
+    parser.add_argument("--json", action="store_true", help="print the machine-readable JSON report instead of Markdown")
+    parser.add_argument("--version", action="version", version=f"{TOOL} {VERSION}")
+    args = parser.parse_args(argv)
+    if args.local_only and args.pr is not None:
+        parser.error("--pr cannot be combined with --local-only (a local-only review has no pull request)")
+    if args.pr is not None and args.pr <= 0:
+        parser.error("--pr must be a positive pull request number")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        if not os.path.isdir(args.repo):
+            raise PreflightError(f"not a directory: {args.repo}")
+        sh = Shell(os.path.abspath(args.repo), args.local_only)
+        rc, top, _ = sh.git("rev-parse", "--show-toplevel")
+        if rc != 0 or not top.strip():
+            raise PreflightError(f"not a git repository: {args.repo}")
+        sh.repo = top.strip()
+        report = build_report(sh, args)
+    except PreflightError as exc:
+        if args.json:
+            print(json.dumps({"tool": TOOL, "version": VERSION, "result": "INCOMPLETE", "exit_code": 2, "error": str(exc)}, indent=2))
+        print(f"{TOOL}: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, ensure_ascii=False) if args.json else render_markdown(report))
+    return report["exit_code"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

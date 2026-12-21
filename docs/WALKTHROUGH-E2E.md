@@ -158,8 +158,8 @@ f-task-sync update acme-shop-0501-a1b2c3 review --pr 48 --sha "$HEAD_SHA" \
 ```
 
 1. **獨立 PR Review**：
-   - 在標準 GitHub PR 上優先執行 Claude Code `/ship`（C3 對應推論深度 `high`）。
-   - *(若是保密／不推送專案，強制改跑本機唯讀 `/code-review`；若遇額度限制則切到 Codex / Antigravity / Grok 開獨立唯讀工作階段，絕不降級模型。)*
+   - 先跑 0-Token `f-ship-preflight --pr <N>` 釘住 `HEAD SHA` 與 CI 狀態，再以 [`ship-review`](../skills/ship-review/SKILL.md)（任何執行器）或 Claude Code `/ship` 審查（C3 對應推論深度 `high`）。
+   - *(若是保密／不推送專案，強制改跑 `ship-review --local-only` 或本機唯讀 `/code-review`；若遇額度限制則切到 Codex / Antigravity / Grok 開獨立唯讀工作階段，絕不降級模型。)*
    - 產出結果：`VERDICT: SHIP`（`head SHA: 8f3c21a9`，`0 HIGH`，1 條非阻擋 `ADVISORY`）。
 2. **C3 `bot:architect` 終審**：
    - `bot:architect` 核對同一顆 **`head SHA: 8f3c21a9`** 的 diff、遷移冪等性、測試證據與 `gitleaks` 輸出，給出 `VERDICT: SHIP`。
