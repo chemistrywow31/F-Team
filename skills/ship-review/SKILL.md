@@ -32,7 +32,7 @@ f-ship-preflight --pr <N>          # remote PR mode; omit --pr to use the pull r
 f-ship-preflight --local-only      # local-only mode: no gh, no fetch, no push
 ```
 
-One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-base; staged / unstaged / untracked files; the diff stat and changed files; a secret and personal-path scan of the added lines (private keys, common API key prefixes, hardcoded home-directory paths, secret file names, plus a repo-local `audit-public` script and `gitleaks` when present, otherwise `NOT_INSTALLED`); the L2 checks (`f-check`); and in remote PR mode the pull request state, URL, `headRefOid` against local HEAD, mergeability and the CI checks. Findings show a rule id and `file:line`, never the matched text.
+One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-base; staged / unstaged / untracked files; the diff stat and changed files; a secret and personal-path scan of the added lines and of everything the report itself prints: commit messages, changed paths and ref names (private keys, common API key prefixes, hardcoded home-directory paths, secret file names, plus a repo-local `audit-public` script and `gitleaks` when present, otherwise `NOT_INSTALLED`); the L2 checks (`f-check`); and in remote PR mode the pull request state, URL, `headRefOid` against local HEAD, mergeability and the CI checks. Findings show a rule id and a location, never the matched text; a path, ref or subject that matches a rule is printed as `[withheld: …]`.
 
 | Flag | Use |
 |---|---|
@@ -44,13 +44,13 @@ One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-bas
 
 | Exit | Meaning | What you do |
 |---|---|---|
-| `0` | Collected, no hard blocker | Review. Read the `Attention` list (dirty tree, pending CI, `NOT_RUN` checks). |
-| `1` | Hard blocker: secret or personal-path hit, failed scanner or L2 check, PR head != local HEAD, pull request not open, merge conflict, failed CI check | The verdict cannot be `SHIP`. Report the blocker; review the rest only if it helps the author. |
-| `2` | Incomplete: not a git repository, base not resolved, `gh` missing or the pull request unreadable | Fix the invocation (`--base`, `--pr`, `gh auth status`) or switch to `--local-only`; if it stays incomplete the verdict is `BLOCKED`. |
+| `0` | Collected, no hard blocker | Review. Read the `Attention` list (dirty tree, pending CI, `NOT_RUN` checks, binary or `-diff` files the scan could not read). |
+| `1` | Hard blocker: secret or personal-path hit (added line, commit message, changed path or ref name), failed or timed-out scanner or L2 check, HEAD moved during the run, PR head != local HEAD, pull request not open, merge conflict, failed CI check | The verdict cannot be `SHIP`. Report the blocker; review the rest only if it helps the author. |
+| `2` | Incomplete: not a git repository, no commit yet, base not resolved, a git command failed (for example a partial clone with missing objects), `gh` missing or the pull request unreadable | Fix the invocation (`--base`, `--pr`, `gh auth status`), fetch the missing objects yourself where the mode allows it, or switch to `--local-only`; if it stays incomplete the verdict is `BLOCKED`. |
 
 - A fresh report for the same SHA that the caller already supplied may be reused; otherwise run it yourself.
 - Not installed? Run `bin/f-ship-preflight` from an F-Team checkout. Without it, collect the same facts by hand with `git rev-parse HEAD`, `git status --porcelain` and `git diff --stat <merge-base>..HEAD`, and list every part you did not collect as `NOT_RUN`.
-- The tool never fetches or pushes in any mode, so the base ref is read as it is locally.
+- The tool never fetches or pushes in any mode, so the base ref is read as it is locally. Git's on-demand fetch of a partial clone is switched off as well: missing objects end in exit `2`, never in a silent download.
 
 ## 2. Mode Red Lines
 
@@ -117,14 +117,14 @@ Write `none` under an empty heading. The first line carries exactly one of the t
 
 ## 5. Ship Commands (only after `SHIP`, same SHA)
 
-Print them; the session that owns the task (or the Owner) runs them once the same SHA also has green CI and any required final gate. The preflight prints the same commands with the real values filled in.
+Print them; the session that owns the task (or the Owner) runs them once the same SHA also has green CI and any required final gate. The preflight prints the same commands with the real values filled in and shell-quoted. It withholds them, with the reason, while the result is not `PASS`, CI is still pending, the pull request is a draft, its merge state is `BLOCKED` or a reviewer requested changes.
 
 Remote PR mode:
 
 ```bash
 gh pr merge <N> --squash --match-head-commit <HEAD_SHA> --delete-branch
 MERGE_SHA="$(gh pr view <N> --json mergeCommit --jq .mergeCommit.oid)"
-f-verify-merge . "$MERGE_SHA" --require-clean     # paired tracker: tt-verify-merge, or the repository's own merge-verify helper
+f-verify-merge . "$MERGE_SHA" --ref origin/<base> --require-clean   # paired tracker: tt-verify-merge, or the repository's own merge-verify helper
 f-gc . --pr <N>                                   # paired tracker: tt-gc
 ```
 

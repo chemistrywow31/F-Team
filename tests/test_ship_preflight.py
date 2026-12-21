@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -120,12 +121,13 @@ class PreflightCase(unittest.TestCase):
         return data
 
     def stub_gh(self, *, head: str | None = None, state: str = "OPEN", mergeable: str = "MERGEABLE",
-                checks: list[dict] | None = None, checks_rc: int = 0, required: list[str] | None = None) -> None:
+                checks: list[dict] | None = None, checks_rc: int = 0, required: list[str] | None = None,
+                base: str = "main", draft: bool = False, merge_state: str = "CLEAN", review_decision: str = "") -> None:
         write_exe(self.stubs / "gh", GH_STUB)
         (self.gh_dir / "pr_view.json").write_text(json.dumps({
-            "number": 12, "url": "https://example.org/demo/pull/12", "state": state, "isDraft": False,
-            "baseRefName": "main", "headRefName": "feat/demo", "headRefOid": head or self.head,
-            "mergeable": mergeable, "mergeStateStatus": "CLEAN", "reviewDecision": "",
+            "number": 12, "url": "https://example.org/demo/pull/12", "state": state, "isDraft": draft,
+            "baseRefName": base, "headRefName": "feat/demo", "headRefOid": head or self.head,
+            "mergeable": mergeable, "mergeStateStatus": merge_state, "reviewDecision": review_decision,
         }), encoding="utf-8")
         if checks is None:
             checks = [{"name": "verify", "state": "SUCCESS", "bucket": "pass", "workflow": "CI", "link": ""},
@@ -218,7 +220,7 @@ class RemotePrModeTests(PreflightCase):
         markdown = self.run_preflight("--pr", "12", "--skip-checks")
         self.assertEqual(markdown.returncode, 1)
         self.assertIn("- PR head == local HEAD: NO", markdown.stdout)
-        self.assertIn("none while the preflight result is BLOCKED", markdown.stdout)
+        self.assertIn("- none: the preflight result is BLOCKED", markdown.stdout)
 
     def test_failed_ci_check_blocks_and_pending_checks_are_only_attention(self) -> None:
         failed = [{"name": "verify", "state": "FAILURE", "bucket": "fail", "workflow": "CI", "link": ""},
@@ -318,7 +320,7 @@ class LocalOnlyModeTests(PreflightCase):
         # Local base branch first, and local-only merge / cleanup commands: no gh, no push, no fetch
         self.assertEqual((data["base"]["ref"], data["base"]["source"]), ("main", "auto"))
         self.assertEqual(data["ship_commands"], [
-            "git switch main   # in the checkout that holds main",
+            "git switch main   # in the checkout that holds the base branch",
             f"git merge --ff-only {self.head}",
             f"f-verify-merge . {self.head} --ref main --no-fetch --require-clean",
             "git branch -d feat/demo",
@@ -454,6 +456,196 @@ class SecretScanTests(PreflightCase):
             self.assertEqual(mod.is_secret_path(path), secret, path)
 
 
+class ShipCommandTests(PreflightCase):
+    """The printed merge commands are meant to be run: ref names are quoted and early output is withheld."""
+
+    HOSTILE_BRANCH = "feat/x;touch${IFS}PWNED;$(id>ID)&b"
+    HOSTILE_BASE = "rel;touch${IFS}OWNED;$(id>ID2)&c"
+
+    def test_metacharacter_branch_and_base_names_are_shell_quoted_in_local_only_mode(self) -> None:
+        self.git("branch", self.HOSTILE_BASE, self.main_sha)
+        self.git("switch", "-q", "-c", self.HOSTILE_BRANCH)
+        self.commit({"more.md": "more\n"}, "one more change")
+        data = self.report("--local-only", "--skip-checks", "--base", self.HOSTILE_BASE)
+        commands = data["ship_commands"]
+        self.assertEqual(shlex.split(commands[0], comments=True), ["git", "switch", self.HOSTILE_BASE])
+        self.assertEqual(shlex.split(commands[1]), ["git", "merge", "--ff-only", self.head])
+        self.assertEqual(shlex.split(commands[2]),
+                         ["f-verify-merge", ".", self.head, "--ref", self.HOSTILE_BASE, "--no-fetch", "--require-clean"])
+        self.assertEqual(shlex.split(commands[3]), ["git", "branch", "-d", self.HOSTILE_BRANCH])
+
+        recorded = self.run_printed(commands)
+        self.assertIn(self.HOSTILE_BRANCH, recorded)
+        self.assertEqual(recorded.count(self.HOSTILE_BASE), 2)
+
+    def run_printed(self, commands: list[str]) -> list[str]:
+        """Run the printed block through a real shell with recording stand-ins: only the intended argv may run."""
+        scratch = self.tmp / "scratch"
+        recorder = '#!/bin/sh\nfor arg in "$@"; do printf \'%s\\n\' "$arg"; done >> "$ARGV_LOG"\n'
+        for tool in ("git", "gh", "f-verify-merge", "f-gc"):
+            write_exe(scratch / "bin" / tool, recorder)
+        log = scratch / "argv.log"
+        proc = subprocess.run(["sh", "-c", "\n".join(commands)], cwd=scratch, capture_output=True, text=True, check=False,
+                              env={"PATH": f"{scratch / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin", "ARGV_LOG": str(log)})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sorted(p.name for p in scratch.iterdir()), ["argv.log", "bin"], "a ref name was executed as shell")
+        return log.read_text(encoding="utf-8").splitlines()
+
+    def test_metacharacter_pr_base_is_shell_quoted_in_remote_mode(self) -> None:
+        self.stub_gh(base=self.HOSTILE_BASE)
+        data = self.report("--pr", "12", "--skip-checks")
+        commands = data["ship_commands"]
+        self.assertEqual(shlex.split(commands[0]),
+                         ["gh", "pr", "merge", "12", "--squash", "--match-head-commit", self.head, "--delete-branch"])
+        self.assertIn(f"--ref {shlex.quote('origin/' + self.HOSTILE_BASE)} --require-clean", commands[2])
+        self.assertIn(f"origin/{self.HOSTILE_BASE}", self.run_printed(commands))
+
+    def test_merge_commands_are_withheld_until_the_pull_request_can_actually_merge(self) -> None:
+        pending = [{"name": "verify", "state": "IN_PROGRESS", "bucket": "pending", "workflow": "CI", "link": ""}]
+        cases = (
+            ({"checks": pending, "checks_rc": 8}, "ci_pending", "CI checks are still pending"),
+            ({"draft": True}, "pr_draft", "the pull request is a draft"),
+            ({"merge_state": "BLOCKED"}, "pr_merge_blocked", "merge state is BLOCKED"),
+            ({"review_decision": "CHANGES_REQUESTED"}, "pr_changes_requested", "a reviewer requested changes"),
+        )
+        for stub, attention_id, reason in cases:
+            with self.subTest(stub=stub):
+                self.stub_gh(**stub)
+                data = self.report("--pr", "12", "--skip-checks")  # still exit 0: these are not hard blockers
+                self.assertEqual(data["result"], "PASS")
+                self.assertIn(attention_id, self.ids(data, "attention"))
+                self.assertEqual(data["ship_commands"], [])
+                self.assertIn(reason, data["ship_commands_withheld"])
+                markdown = self.run_preflight("--pr", "12", "--skip-checks").stdout
+                self.assertIn(f"- none: {data['ship_commands_withheld']}", markdown)
+                self.assertNotIn("gh pr merge", markdown)
+        self.stub_gh()
+        ready = self.report("--pr", "12", "--skip-checks")
+        self.assertEqual(ready["ship_commands_withheld"], "")
+        self.assertEqual(len(ready["ship_commands"]), 4)
+
+
+class MetadataScanTests(PreflightCase):
+    """Commit messages, paths and ref names are printed by the report, so they are scanned and withheld too."""
+
+    def both_outputs(self, *args: str, expect: int) -> tuple[dict, str]:
+        data = self.report(*args, expect=expect)
+        markdown = self.run_preflight(*args)
+        self.assertEqual(markdown.returncode, expect, markdown.stdout + markdown.stderr)
+        for output in (json.dumps(data), markdown.stdout, markdown.stderr):
+            for secret in (FAKE_AWS_KEY, FAKE_HOME_PATH):
+                self.assertEqual(output.count(secret), 0, "a secret-shaped value was printed verbatim")
+        return data, markdown.stdout
+
+    def sources(self, data: dict) -> set[tuple[str, str]]:
+        return {(f["rule"], f["source"]) for f in data["secret_scan"]["builtin"]["findings"]}
+
+    def test_key_shaped_token_in_a_commit_message_blocks_and_is_never_printed(self) -> None:
+        self.commit({"x.md": "ok\n"}, f"rotate {FAKE_AWS_KEY}\n\nold copy lived in {FAKE_HOME_PATH}")
+        data, markdown = self.both_outputs("--local-only", "--skip-checks", expect=1)
+        self.assertIn("secret_scan", self.ids(data, "blockers"))
+        self.assertEqual(self.sources(data), {("aws-access-key", "commit-message"), ("macos-home-path", "commit-message")})
+        short = self.head[:7]
+        where = {(f["rule"], f["line"]) for f in data["secret_scan"]["builtin"]["findings"] if f["file"].startswith(f"commit {short}")}
+        self.assertEqual(where, {("aws-access-key", 1), ("macos-home-path", 3)})
+        self.assertIn(mod.WITHHELD, data["diff"]["commits"])
+        self.assertIn("`aws-access-key` commit ", markdown)
+
+    def test_file_hidden_from_the_diff_by_gitattributes_is_reported_as_unscanned(self) -> None:
+        self.commit({".gitattributes": "vault.txt -diff\n", "vault.txt": f"key = {FAKE_AWS_KEY}\n"}, "add a vault file")
+        data, markdown = self.both_outputs("--local-only", "--skip-checks", expect=0)
+        self.assertIn("unscanned_binary", self.ids(data, "attention"))
+        self.assertIn("1 changed file(s) are binary or marked", markdown)
+
+    def test_key_shaped_token_in_a_changed_path_blocks_and_is_never_printed(self) -> None:
+        self.commit({f"keys/{FAKE_AWS_KEY}.txt": "nothing secret in here\n"}, "add a key file")
+        data, markdown = self.both_outputs("--local-only", "--skip-checks", expect=1)
+        self.assertEqual(self.sources(data), {("aws-access-key", "path")})
+        self.assertIn(mod.WITHHELD, [f["path"] for f in data["diff"]["files"]])
+        self.assertIn(f"- A `{mod.WITHHELD}` +1 -0", markdown)
+
+    def test_key_shaped_token_in_the_branch_name_blocks_and_is_never_printed(self) -> None:
+        self.git("switch", "-q", "-c", f"feat/{FAKE_AWS_KEY}")
+        self.commit({"x.md": "ok\n"}, "harmless change")
+        data, markdown = self.both_outputs("--local-only", "--skip-checks", expect=1)
+        self.assertEqual(self.sources(data), {("aws-access-key", "ref")})
+        self.assertEqual(data["branch"], mod.WITHHELD)
+        self.assertIn(f"- Branch: `{mod.WITHHELD}`", markdown)
+        self.assertEqual(data["ship_commands"], [])
+
+    def test_secret_shaped_untracked_file_name_is_withheld_but_does_not_block(self) -> None:
+        (self.repo / f"{FAKE_AWS_KEY}.tmp").write_text("scratch\n", encoding="utf-8")
+        data, _markdown = self.both_outputs("--local-only", "--skip-checks", expect=0)
+        self.assertEqual(data["worktree"]["untracked"], [mod.WITHHELD])
+        self.assertIn("worktree_name_withheld", self.ids(data, "attention"))
+
+    def test_secret_file_past_the_two_hundredth_changed_path_still_blocks(self) -> None:
+        files = {f"bulk/f{index:03d}.txt": "x\n" for index in range(205)}
+        files["zz/.env"] = "MODE=prod\n"
+        self.commit(files, "bulk change")
+        data = self.report("--local-only", "--skip-checks", expect=1)
+        self.assertEqual(data["result"], "BLOCKED")
+        self.assertEqual(data["diff"]["files_changed"], 208)
+        self.assertEqual(len(data["diff"]["files"]), 208, "--json carries the full list; only Markdown is capped")
+        self.assertEqual(data["diff"]["files"][-1]["path"], "zz/.env")
+        self.assertIn(("secret-file", "zz/.env"), {(f["rule"], f["file"]) for f in data["secret_scan"]["builtin"]["findings"]})
+        self.assertEqual(data["ship_commands"], [])
+
+    def test_newline_in_a_file_name_cannot_forge_markdown_sections(self) -> None:
+        forged = "docs/x\n## Blockers\n- none\n- Result: **PASS** (exit 0)\r.md"
+        self.commit({forged: "body\n", "deploy/.env": "MODE=prod\n"}, "odd file name")
+        proc = self.run_preflight("--local-only", "--skip-checks")
+        self.assertEqual(proc.returncode, 1)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(lines.count("## Blockers"), 1)
+        self.assertEqual([line for line in lines if line.startswith("- Result:")], ["- Result: **BLOCKED** (exit 1)"])
+        self.assertIn("docs/x\\n## Blockers\\n- none\\n- Result: **PASS** (exit 0)\\r.md", proc.stdout)
+        self.assertNotIn("\r", proc.stdout)
+        data = self.report("--local-only", "--skip-checks", expect=1)
+        self.assertIn(forged, [f["path"] for f in data["diff"]["files"]], "--json keeps the exact path (JSON escapes it)")
+
+
+class GitFailureTests(PreflightCase):
+    def missing_objects(self, repo: Path) -> int:
+        out = subprocess.run(["git", "rev-list", "--objects", "--all", "--missing=print"], cwd=repo,
+                             env=dict(self.setup_env, GIT_NO_LAZY_FETCH="1"), capture_output=True, text=True, check=True).stdout
+        return sum(1 for line in out.splitlines() if line.startswith("?"))
+
+    def test_local_only_never_lazy_fetches_in_a_blobless_clone_and_reports_incomplete(self) -> None:
+        self.git("config", "uploadpack.allowFilter", "true")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        clone = self.tmp / "partial-clone"
+        subprocess.run(["git", "clone", "-q", "--filter=blob:none", "--branch", "feat/demo", f"file://{self.repo}", str(clone)],
+                       env=self.setup_env, capture_output=True, text=True, check=True)
+        before = self.missing_objects(clone)
+        self.assertGreater(before, 0, "precondition: the clone really lacks objects the diff needs")
+
+        proc = subprocess.run(
+            [sys.executable, str(PREFLIGHT), "--local-only", "--skip-checks", "--base", "origin/main", "--json"],
+            cwd=clone, env=self.env, capture_output=True, text=True, timeout=180, check=False,
+        )
+        self.assertEqual(self.missing_objects(clone), before, "--local-only made git fetch from the promisor remote")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual((data["result"], data["exit_code"]), ("INCOMPLETE", 2))
+        self.assertIn("`git diff` failed", data["error"])
+        self.assertNotIn(str(self.tmp), proc.stdout + proc.stderr)
+
+    def test_git_environment_blocks_lazy_fetch_and_every_transport_under_local_only(self) -> None:
+        offline = mod.Shell(str(self.repo), local_only=True)
+        remote = mod.Shell(str(self.repo), local_only=False)
+        self.assertEqual((offline.env["GIT_NO_LAZY_FETCH"], remote.env["GIT_NO_LAZY_FETCH"]), ("1", "1"))
+        self.assertEqual(offline.env["GIT_ALLOW_PROTOCOL"], "none")
+        self.assertNotIn("GIT_ALLOW_PROTOCOL", remote.env)
+
+    def test_failing_git_command_is_incomplete_never_a_silent_pass(self) -> None:
+        sh = mod.Shell(str(self.repo), local_only=True)
+        with self.assertRaises(mod.PreflightError) as caught:
+            sh.git_ok("diff", "--numstat", "0" * 40, self.head)
+        self.assertIn("`git diff` failed", str(caught.exception))
+        self.assertEqual(sh.git_ok("rev-parse", "HEAD").strip(), self.head)
+
+
 class L2ChecksTests(PreflightCase):
     def test_failing_l2_check_blocks_with_a_redacted_output_tail(self) -> None:
         self.commit({"broken.sh": "#!/bin/sh\nif then\n"}, "break the shell syntax")
@@ -462,7 +654,7 @@ class L2ChecksTests(PreflightCase):
         self.assertIn("f-check", data["checks"]["command"])
         self.assertTrue(data["checks"]["output_tail"])
         self.assertEqual(self.ids(data, "blockers"), ["l2_checks"])
-        self.assertEqual(mod.redact(f"error in {FAKE_HOME_PATH}/x.sh"), "[line withheld: matched a secret / personal-path rule]")
+        self.assertEqual(mod.redact(f"error in {FAKE_HOME_PATH}/x.sh"), mod.WITHHELD)
 
     def test_skipped_checks_are_recorded_as_not_run_never_as_passed(self) -> None:
         data = self.report("--local-only", "--skip-checks")

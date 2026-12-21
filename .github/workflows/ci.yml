@@ -11,6 +11,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # full history and release tags: tests/test_upgrade_e2e.py installs earlier releases from them
+          fetch-tags: true
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
