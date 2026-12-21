@@ -12,7 +12,7 @@
 | 4 | Dynamic model selection | §4 routing table | `tt-track model` / `tt-track quota` | Guardrail rule 5 |
 | 5 | 40% context handoff | active contract + `f-task-sync update --next` | same contract + `tt-sync update --next` | UserPromptSubmit / PostToolUse hook + rule 4 |
 | 6 | Slicing and relay | `--after` chains in `f-task-sync` | `--after` chains + `tt-sense` auto-relay | Rule 1 |
-| 7 | Multi-agent dispatch and review | 6-role bot roster, `/ship`, gates | + `tt-mail`, `tt-sre` | Rule 6, bot `SOUL.md` |
+| 7 | Multi-agent dispatch and review | 6-role bot roster, `ship-review` (`f-ship-preflight`), gates | + `tt-mail`, `tt-sre` | Rule 6, bot `SOUL.md` |
 | 8 | Factory guardrails | `f-guard-safety.py`, `f-hooks`, `f-verify` | same | PreToolUse hook + rules 7–9 |
 
 Guardrail rules are the managed block in [`templates/pattern-b/RUNNER-GUARDRAILS.md`](../templates/pattern-b/RUNNER-GUARDRAILS.md) that `f-hooks install` places in every runner's global rules file. Hook wiring per runner: [`06-harness-hooks.md`](06-harness-hooks.md).
@@ -159,7 +159,7 @@ Claude-format transcripts do not record the window, so an unconfigured extended-
 |---|---|---|
 | Single entry and triage | `bot:dispatcher` | Registers every request, routes it, never writes code |
 | Delivery | `bot:<project>-lead` + workers | Orca workers or your runner's own subagent fan-out, each in an isolated worktree |
-| Independent review | a non-author session | Claude Code `/ship` for GitHub PRs; local read-only `/code-review` for no-push repos |
+| Independent review | a non-author, read-only session | The [`ship-review`](../skills/ship-review/SKILL.md) skill on any runner: `f-ship-preflight --pr <N>` first, then the tiered review and `VERDICT`. Claude Code `/ship` is optional for GitHub PRs; no-push repos use `f-ship-preflight --local-only` (no network, no `gh`) or local read-only `/code-review` |
 | C3 final gate | `bot:architect` | Same head SHA as the review and CI |
 | Major new UI | `bot:ui-director` | Real browser, zero console errors |
 | Cross-host deploy | `bot:sre` | `templates/sre-webhook/` (standalone) or `tt-sre dispatch` (paired): read-only preflight -> `block` -> Owner approval -> execute |

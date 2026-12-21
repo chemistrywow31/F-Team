@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # install.sh — Idempotent zero-to-one installer for F-Team.
-# Symlinks CLI tools into <prefix>/bin, optionally links portable skills,
+# Symlinks every CLI under bin/ (f-ship-preflight included) into <prefix>/bin, optionally links every
+# portable skill under skills/ (ship-review included) for Claude Code / Codex / Antigravity / Grok,
 # creates ~/.config/f-team/config.env if missing, and (with --with-hooks) merges the safety
 # guard + lifecycle hooks into each installed runner via `f-hooks install` — an idempotent,
 # backup-first, append-only merge that never clobbers existing user hooks or rules.
@@ -41,7 +42,7 @@ Options:
   --dry-run       Show planned actions without modifying any files
   --prefix DIR    Install binaries into DIR/bin (default: $HOME/.local)
   --force         Replace existing symlinks pointing to a different target (prints previous target)
-  --with-skills   Symlink portable skills into $HOME/.agents/skills/
+  --with-skills   Symlink portable skills into $HOME/.agents/skills/ (shared; read by Antigravity)
   --with-claude   Also link skills into $HOME/.claude/skills/ (and wire Claude Code with --with-hooks)
   --with-grok     Also link skills into $HOME/.grok/skills/ (and wire Grok CLI with --with-hooks)
   --with-codex    Also link skills into $HOME/.codex/skills/ (and wire Codex with --with-hooks)
@@ -225,4 +226,5 @@ echo "Done! Next quick checks:"
 echo "  f-verify          # full read-only workstation doctor"
 echo "  f-hooks verify    # hook wiring doctor only"
 echo "  f-check ."
+echo "  f-ship-preflight --local-only   # 0-token review preflight (ship-review skill)"
 echo "  f-task-sync board"

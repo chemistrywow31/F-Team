@@ -26,7 +26,7 @@ cd "$HOME/workspaces/F-Team"
 # 1. 先乾跑確認要建立的目錄與軟連結（不修改任何檔案）
 ./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 
-# 2. 實際安裝（連結全部 16 支 f-* CLI、6 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
+# 2. 實際安裝（連結全部 17 支 f-* CLI、7 份可攜式 Skills、建立 factory-tmp、初始化 config.env、Pattern B 指標檔、
 #    各已安裝執行器的 Hook 與護欄規則、Decision Brain），並跑 100% 唯讀驗證
 ./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
 ```

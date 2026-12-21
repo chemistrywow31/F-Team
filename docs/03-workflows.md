@@ -90,10 +90,10 @@ cat docs/CODEMAP.md
 ### Step 3 (`review`) — PR Code Review 路由政策與統一裁決
 - **統一裁決**：僅限 **`SHIP | NEEDS_WORK | BLOCKED`**。**只對 `HIGH` 嚴重缺陷、失敗檢查或外洩違規阻擋合併**；`MED`/`LOW` 列為非阻擋 `ADVISORY`。
 - **模型等級不降級紅線**：審查者模型絕不可低於實作者等級。
-- **審查執行器選擇**：
-  - **標準 GitHub PR**：優先使用 Claude Code 內建 `/ship`，推論深度對齊複雜度（`C1: low/medium`、`C2: medium/high`、`C3: high`）。
-  - **保密／本地限定／不可推送專案**：**強制使用本機唯讀 `/code-review` 或獨立唯讀工作階段，嚴禁 `git push` 或開遠端 PR**。
-  - **額度受限降級**：切換至另一個高階執行器（Codex / Antigravity / Grok）的獨立唯讀工作階段完成審查。
+- **審查執行器選擇**：跨執行器的標準入口是 [`skills/ship-review/SKILL.md`](../skills/ship-review/SKILL.md)——先跑 0-Token `f-ship-preflight` 釘住 40 碼 `HEAD SHA`、差異統計、機密／個資掃描、L2 與 PR／CI 狀態，再依 C1／C2／C3 審查並輸出 `VERDICT`；一律在非作者的獨立唯讀工作階段執行。
+  - **標準 GitHub PR**：有 Claude 訂閱時用 Claude Code 內建 `/ship` 或 `ship-review`；沒有時由 Codex / Antigravity / Grok 直接跑 `ship-review`，模型等級不降級。推論深度對齊複雜度（`C1: low/medium`、`C2: medium/high`、`C3: high`）。
+  - **保密／本地限定／不可推送專案**：**強制使用 `ship-review --local-only`（`f-ship-preflight --local-only`：零網路、零 `gh`、零推送）或本機唯讀 `/code-review`，嚴禁 `git push` 或開遠端 PR**。
+  - **額度受限降級**：切換至另一個高階執行器（Codex / Antigravity / Grok）的獨立唯讀工作階段跑 `ship-review` 完成審查。
 - **高階終審門檻**：`C3` 必過 **`Architect` 終審**；**僅重大新頁或視覺大改版**加過 **`UI-Director`**。
 
 ### 動態模型選擇（複雜度 × 任務類型 × 額度）
@@ -112,7 +112,7 @@ cat docs/CODEMAP.md
 ### Step 4 (`review` -> `deploy` / `done`) — Same-SHA 直接 Squash 合併與安全清理
 只要**同一顆 `head SHA`** 同時具備：獨立 Review `SHIP` + 適用終審（C3 `Architect`／重大 UI `UI-Director`）+ CI 綠燈 → **立即執行合併與清理四連閉環**：
 ```bash
-gh pr merge <N> --squash --delete-branch
+gh pr merge <N> --squash --match-head-commit <head_sha> --delete-branch   # 分支在審查後若有變動，合併會被拒絕
 f-verify-merge <repo> <merge_sha> --require-clean
 f-gc <repo> --pr <N>
 f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則先 update deploy --sha <merge_sha>

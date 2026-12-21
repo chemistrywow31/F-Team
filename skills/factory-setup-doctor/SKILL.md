@@ -70,7 +70,7 @@ export PATH="$HOME/.local/bin:$PATH"                # this shell only
 
 - The loop adds `--with-claude`, `--with-codex` and `--with-grok` for the runners that are installed. Without them the skills are linked only into `~/.agents/skills/`; with them they are also linked into `~/.claude/skills/`, `~/.codex/skills/` and `~/.grok/skills/`, where those runners look for skills.
 - Runner hooks and the guardrail rules block are wired **by default** (`f-hooks install` runs inside `f-bootstrap`; `--no-hooks` skips it). `f-bootstrap` has no `--with-hooks` flag: that flag belongs to the lower-level `./install.sh --with-skills --with-hooks`, which installs the CLIs, skills and hooks but not the pointer or the decisions.
-- `--with-skills` links every directory under `skills/` (this skill included) into `~/.agents/skills/`. `--init-pointer` creates and mounts the Pattern B pointer `~/.config/f-team/LOCAL-FACTORY-POINTER.md`. `--init-decisions` runs `f-decide init`, which creates the Decision Brain database, upgrades an older one in place and seeds the `security_redline` policies.
+- `--with-skills` links every directory under `skills/` (this skill and the cross-runner `ship-review` included) into `~/.agents/skills/`; the CLIs under `bin/`, `f-ship-preflight` among them, are always linked. `--init-pointer` creates and mounts the Pattern B pointer `~/.config/f-team/LOCAL-FACTORY-POINTER.md`. `--init-decisions` runs `f-decide init`, which creates the Decision Brain database, upgrades an older one in place and seeds the `security_redline` policies.
 - A runner that has never been launched has no config directory yet. Add its flag by hand (`--with-agy` for Antigravity / Gemini) only when the user wants it wired in advance.
 
 ### 1.3 Paired mode only: install `tracking-task` and migrate its database
@@ -122,7 +122,7 @@ f-verify --strict
 | Hooks or rules not wired — `hooks_<runner>` `WARN` "not wired", `guardrails_<runner>` `WARN` "run `f-hooks install`", `codex_rules` `WARN`, `hooks_<runner>` `FAIL` "hook command(s) broken" | AUTO | `f-hooks install` |
 | Rules file is a symlink to a file F-Team does not manage — `guardrails_<runner>` `WARN` "paste ... by hand" | CONFIRM | Show the block from `$FTEAM_ROOT/templates/pattern-b/RUNNER-GUARDRAILS.md`; the user pastes it, or approves `f-hooks install --pointer <file>`. |
 | `hooks_<runner>` `WARN` "config dir missing" | none | That runner is not installed. Re-run 2.1 without `--runners all`; do not wire it unless the user asks. |
-| `cli_tools` `FAIL`, `config_env` `FAIL`, `portable_skills` `WARN` / `FAIL`, `factory_dirs` `WARN` | AUTO | Re-run the 1.2 install command. A skill reported as `[skip]` because another tool owns the link is replaced only with `--force`: CONFIRM. |
+| `cli_tools` `FAIL` (a CLI such as `f-ship-preflight` is not linked), `config_env` `FAIL`, `portable_skills` `WARN` / `FAIL` (a skill such as `ship-review` is not linked), `factory_dirs` `WARN` | AUTO | Re-run the 1.2 install command. A skill reported as `[skip]` because another tool owns the link is replaced only with `--force`: CONFIRM. |
 | `grok_legacy_hooks_file` `WARN` | AUTO, then CONFIRM | `f-hooks install`; deleting the legacy file is the user's call. |
 | `webhook_env_perms` `FAIL` | AUTO | `chmod 600` on the file the message names. |
 | `tt doctor` `db:heartbeat` `WARN` / `FAIL` | AUTO | `tt onboard install` (or `tt-track migrate --ai-native`). |
@@ -180,6 +180,7 @@ Report in this shape: mode (standalone / paired), runners found, each doctor's s
 | Next need | Skill |
 |---|---|
 | Build, fix or ship a change (7-stage loop, C0–C3 gates) | [`task-loop`](../task-loop/SKILL.md) |
+| Review a pull request or a local-only branch on any runner, then merge the same SHA | [`ship-review`](../ship-review/SKILL.md) (starts with `f-ship-preflight`) |
 | A new product or zero-to-one idea | [`product-discovery`](../product-discovery/SKILL.md) |
 | A spec or requirement that is still vague | [`grill-me`](../grill-me/SKILL.md) |
 | A custom delivery pipeline | [`pipeline-builder`](../pipeline-builder/SKILL.md) |

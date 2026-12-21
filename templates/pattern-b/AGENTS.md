@@ -27,7 +27,7 @@ Classify every change before editing (any matching criterion upgrades tier):
 | **C3 High-Risk** | DB schema/migration, auth/PII/payments, security hooks, CI/deploy/packaging | L2 CI + full core + security/idempotency tests + honest `NOT_RUN` | Independent review (`/ship` `high`) + **`Architect` final gate** (+ Owner gate for prod/irreversible ops) |
 
 - **Verdict**: Strictly `SHIP | NEEDS_WORK | BLOCKED`. Block ONLY on `HIGH` defects, failed checks, or leak violations; report `MED`/`LOW` as `ADVISORY`.
-- **Reviewer Policy**: Never downgrade reviewer model below builder tier. Routine GitHub PRs prefer Claude Code `/ship`; **no-push / local-only / confidential repos MUST use local read-only `/code-review` or isolated read-only session (NEVER remote push/PR)**; on quota limits, fall back to another high-tier runner (Codex / Antigravity / Grok) in an isolated read-only session.
+- **Reviewer Policy**: Never downgrade reviewer model below builder tier. Routine GitHub PRs use the cross-runner `ship-review` skill (0-token `f-ship-preflight` first) or Claude Code `/ship`; **no-push / local-only / confidential repos MUST use `ship-review --local-only`, local read-only `/code-review` or an isolated read-only session (NEVER remote push/PR)**; on quota limits, fall back to another high-tier runner (Codex / Antigravity / Grok) in an isolated read-only session.
 - **Model Selection**: Match model tier and effort to complexity × task type; on quota limits switch runner at the same tier, lower effort only for C0/C1 implementation, otherwise park the task as `waiting`. Never downgrade silently.
 - **Honest Verification**: Never claim a check passed without running it in this session; mark skipped checks explicitly as `NOT_RUN`.
 

@@ -21,6 +21,7 @@ Classify every change before editing (any matching criterion upgrades tier):
 | **C3 High-Risk** | `f-guard-safety.py`, `f-hooks`, `f-hook-lifecycle`, `f-pre-commit`, `f-gc`, `install.sh`, `f-bootstrap`, `f-verify`, CI, or leak-guard rules | Full unittest + `ruff` + `bash -n` + `gitleaks` + `test_oss_sanitization.py` | Independent review (`/ship` `high`) + `Architect` final gate |
 
 - Verdict is strictly `SHIP | NEEDS_WORK | BLOCKED`. Block ONLY on `HIGH` findings, failing checks, or leak violations; report `MED`/`LOW` as `ADVISORY`. Never downgrade reviewer model below builder tier; on quota limits fall back to another high-tier runner in an isolated read-only session.
+- Review entry on every runner: the `ship-review` skill (0-token `f-ship-preflight` first; `f-ship-preflight --local-only` for no-push repos). Claude Code `/ship` is optional where available.
 - Never claim a check passed without executing it in this session; explicitly mark unexecuted checks as `NOT_RUN`.
 
 ## 3. Verification Commands
