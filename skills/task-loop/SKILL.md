@@ -7,11 +7,13 @@ description: F-Team Software Factory execution loop across Claude Code, Codex, A
 
 Use this loop for all feature development, maintenance, and release execution across **Orca**, **Claude Code**, **Codex**, **Antigravity**, and **Grok CLI**.
 
-## 1. 7-Stage Pipeline & Role Separation
-Canonical pipeline (backward-compatible with tasks starting directly at `spec` or `dev`):
+## 1. Pipeline Blueprint & Role Separation (Default 7-Stage Software Preset)
+**Default Software Blueprint (Default Preset — NOT a hardcoded limit)**:
 ```text
 dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (aliases: sre, ship) -> done
 ```
+> **Running a non-software or custom workflow (content/video, research analysis, marketing, ops, or a 3–8 stage software variant)?** The 7-stage software pipeline above is simply the out-of-the-box Default Preset. Run [`pipeline-builder`](../pipeline-builder/SKILL.md) (5-question interview) to generate your custom **3–8 stage** dynamic pipeline (`sensing.worktree_roles = false`, `sensing.pr_ci = false` for non-software workflows) while keeping the exact same anti-drop tracking, Decision Brain, model tiering, and tiered review discipline.
+
 - **Update in place, never duplicate**: When appending requirements to an unstarted/queued task (`waiting`/`ready`/`todo`) on the same topic, prefer `f-task-sync update <id> --append-note "<requirement>" [--title "<title>"]` in place (state omitted = current state kept, no spurious transition) rather than creating a duplicate task via `add`. Paired with `tt`: prefer `tt-sync update` in-place rather than `tt-sync add`.
 - **Chief Dispatcher (`dispatch`)**: Anti-drop intake (`f-task-sync add <project> "<title>" --stage dispatch --complexity <C0-C3>`), backlog check (`f-task-sync board`), anomaly triage (`f-notify unread`), and routing. **NEVER writes code or breaks down engineering subtasks.**
 - **Project Commander (`spec -> dev -> test -> review -> done`)**: Owns scoping, contracts, slicing, testing, review coordination, same-SHA squash merge, and cleanup.

@@ -2,6 +2,19 @@
 
 [Upgrade instructions](UPGRADE.md) give the command that applies the automatic column. Check [VERSION](VERSION) for the current release.
 
+## v0.4.0 → v0.4.1
+
+This patch release adds the zero-barrier post-install onboarding system (Mode A/B/C, Flow A/B playbook, vendor-neutral model-tier matrix, 4-runner parity fallbacks, Dr. Egg Four-Pillar Orca Bot SOUL template, and `factory-setup-doctor` Next-Step handoff) and upgrades `pipeline-builder` to a cross-domain 3–8 stage dynamic pipeline interviewer with bidirectional `tt` Schema v1 parity and non-software starter templates.
+
+| Upgrade checklist | Auto-applied idempotently | Manual / opt-in |
+|---|---|---|
+| New CLIs | None (17 CLIs unchanged). | Run `f-hooks install --repo <repo>` on each existing repository to attach `f-pre-commit`. |
+| New Skills | Refresh `factory-setup-doctor` (`Next Step: Ready to Build` mode-detection + onboarding handoff) and upgrade `pipeline-builder` (cross-domain 3–8 stage dynamic blueprints, bidirectional `tt` Schema v1 parity, non-software sensing defaults) (7 skills unchanged). | Re-run `./bin/f-bootstrap --with-skills --verify` (with prior `--with-claude` / `--with-codex` / `--with-grok` flags) to refresh links and version receipt. |
+| New Hooks | None | None |
+| New Rules | Clarify that the 7-stage software pipeline is only the Default Preset (not a hardcoded limit); add cross-runner skill parity, Dr. Egg Four-Pillar + minimal MCP bot surface guidance, and generic non-software blueprints (`templates/pipelines/content-studio-5stage.json`, `templates/pipelines/research-analysis-4stage.json`). | Read `docs/GETTING-STARTED.md` to pick Mode A / B / C, or run `pipeline-builder` for non-software / custom 3–8 stage workflows. |
+| New DB Migrations | None | None |
+| New Config Keys | Update `installed-version` (`0600`) to `0.4.1`. Existing `config.env` stays intact. | Register paired projects under `[projects.<slug>]` in `~/.config/tt/factory.toml` and custom blueprints in `~/.config/tt/pipelines.json` (or standalone `~/.config/f-team/pipelines/<id>.json`). |
+
 ## v0.3.0 → v0.4.0
 
 This minor release adds the cross-runner `ship-review` skill and its 0-token `f-ship-preflight` CLI: a pull request, or a branch of a repository that must never be pushed, gets the same pinned-SHA review, `HIGH`-only verdict and same-SHA merge commands on Claude Code, Codex, Antigravity and Grok CLI.

@@ -1,6 +1,6 @@
 # F-Team — 個人 AI 軟體工廠（Open-Source Edition）
 
-**v0.4.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md)
+**v0.4.1** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md) · [零門檻起步手冊](docs/GETTING-STARTED.md)
 
 更新原本的 repo 後，執行 `./bin/f-verify` 比對安裝版本，或請 `factory-setup-doctor` 進入 Upgrade Mode，檢查缺少的元件並重跑健檢。
 
@@ -22,6 +22,16 @@
 
 這段提示詞直接指向 repo 裡的檔案，所以**還沒安裝任何全域 Skill 也能啟動**；裝完之後，同一份 Skill 就能用名稱 `factory-setup-doctor` 呼叫。
 
+## 裝完之後怎麼起步：3 種模式一覽（不綁單一訂閱、不需先裝 Orca）
+
+| 模式 | 需要什麼 | 怎麼運作 |
+|---|---|---|
+| **Mode A｜單一 Agent** | 任 1 種執行器（Claude Code / Codex / Antigravity / Grok CLI） | 本機 Hook + Skills + `f-task-sync` 跑完整 7 階段；另開唯讀終端跑 `ship-review` 獨立審查。 |
+| **Mode B｜多執行器混搭** | 任 2 種以上執行器（免 Orca、免 Claude / Antigravity 訂閱） | 例如 Codex / Antigravity / Grok 開發，再由另一高階執行器跑 `f-ship-preflight` + `ship-review` 跨模型審查。 |
+| **Mode C｜Orca 多 Bot 工廠** | Orca（從 `dispatcher` + `<project>-lead` 2 個 Bot 起步） | 依 [Dr. Egg 四柱範本](templates/orca-bots/BOT-SOUL-TEMPLATE.md) 分離接單與開發，按需加 `architect` / `ui-director` / `sre`。 |
+
+沒有 Antigravity 內建 `/grill-me` 或 Claude Code 內建 `/ship` 也 **100% 功能對等**——完整專案導入、7 階段模型分級與四執行器一行啟動指令見 [**`docs/GETTING-STARTED.md`**](docs/GETTING-STARTED.md)。
+
 ---
 
 ## 為什麼要這樣用
@@ -41,7 +51,7 @@ flowchart LR
     You["你（Owner）"] --> Agent["Coding Agent<br/>Claude Code · Codex · Antigravity · Grok CLI"]
     Agent --> Hooks["Harness Hook（自動觸發）<br/>安全紅線 · 防掉球提醒 · 40% 交接"]
     Hooks --> Rules["Pattern B 規則<br/>repo 內 AGENTS.md ｜ 本機指標檔"]
-    Rules --> Flow["7 階段流水線<br/>dispatch → spec → dev → test → review → deploy → done"]
+    Rules --> Flow["可自訂 3–8 站流水線<br/>預設軟體 7 站：dispatch → spec → dev → test → review → deploy → done"]
     Flow --> Gates["0-Token 閘門<br/>提交前檢查 → CI → 合併驗真 → 清理"]
     Flow -. 選配 .-> TT["tracking-task（tt）<br/>實況看板 · 背景感知 · 跨機 Hub"]
 ```
@@ -69,7 +79,7 @@ flowchart LR
 | [`ship-review`](skills/ship-review/SKILL.md) | PR 或本機分支要審查、要合併時。四種執行器走同一套流程，不需要 Claude 訂閱；先跑 0-Token 的 `f-ship-preflight` 釘住版本。 | 開一個新對話說「用 `ship-review` 審 PR 12」；保密或不可推送的專案加 `--local-only`（零網路、零推送）。 |
 | [`product-discovery`](skills/product-discovery/SKILL.md) | 有新點子、要從零開一個產品。 | 給主題，審一頁機會簡報，決定做不做。 |
 | [`grill-me`](skills/grill-me/SKILL.md) | 規格還模糊，想先被問清楚。 | 逐題回答（每題都附建議答案）。 |
-| [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 想替某個專案客製流水線階段。 | 回答五個設計問題。 |
+| [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 做非軟體流程（內容影音、研究、營運）或想自訂 3–8 站流水線（預設 7 站僅為軟體開箱範本，非寫死上限）。 | 回答五題跨領域訪談，輸出與 `tt` Schema v1 雙向相容的藍圖 JSON。 |
 
 ---
 
@@ -86,6 +96,7 @@ flowchart LR
 
 | 想知道 | 看這裡 |
 |---|---|
+| 裝完之後怎麼開始（3 種模式、專案導入、7 階段矩陣、跨執行器對等） | [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) |
 | 交給 Agent 的完整建置與操作入口 | [`AGENT-README.md`](AGENT-README.md) |
 | 架構與設計理念 | [`docs/01-architecture.md`](docs/01-architecture.md) |
 | 工作流（7 階段、決策、C0–C3、合併） | [`docs/03-workflows.md`](docs/03-workflows.md) |

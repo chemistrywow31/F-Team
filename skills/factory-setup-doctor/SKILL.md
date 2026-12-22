@@ -187,6 +187,23 @@ Report in this shape: mode (standalone / paired), runners found, each doctor's s
 
 Daily operations reference: [`docs/LLM-OPERATIONS.md`](../../docs/LLM-OPERATIONS.md).
 
+### 3.3 Next Step: Ready to Build
+
+When Step 2 is all-green and Step 3.1 passes, close the report with a concise **Next Step: Ready to Build** block tailored to the tools detected in Step 1.1 (`~/.claude`, `~/.codex`, `~/.gemini`, `~/.grok`, and `orca` / `~/.orca`):
+
+| Detected Environment | Recommended Mode | What to Tell the User Next |
+|---|---|---|
+| **1 runner**, no Orca | **Mode A (Single Coding Agent)** | Run the 7-stage loop with that runner + `task-loop`; open a second fresh read-only session (same or higher model tier) to run `f-ship-preflight` + `ship-review`. |
+| **2+ runners**, no Orca | **Mode B (Multi-Runner Hybrid)** | Build in the primary runner and review in a second high-tier runner via `f-ship-preflight` + `ship-review` (full `/ship` parity with zero vendor lock-in). |
+| **Orca present** (`orca` or `~/.orca`) | **Mode C (Orca Multi-Bot Factory)** | Start minimal with 2 bots — `dispatcher` + `<project>-lead` — using [`templates/orca-bots/BOT-SOUL-TEMPLATE.md`](../../templates/orca-bots/BOT-SOUL-TEMPLATE.md) (add `architect` / `ui-director` / `sre` only when needed). |
+
+Give the user the exact copy-pasteable prompt/command to onboard their first project immediately:
+
+- **Existing repo (Flow A)**: copy `$FTEAM_ROOT/templates/pattern-b/AGENTS.md` and `CLAUDE.md` into `<repo>`, run `f-hooks install --repo <repo>` and `f-codemap <repo> --write`, register the repo in `~/.config/f-team/config.env` (and `[projects.<slug>]` in `~/.config/tt/factory.toml` when paired), then tell any runner: `"Follow task-loop (skills/task-loop/SKILL.md) to check the backlog and start the first slice in <repo>."`
+- **New 0->1 idea (Flow B)**: tell any runner: `"Follow product-discovery (skills/product-discovery/SKILL.md) on <idea>, then scaffold with f-new-project after I approve GO."`
+- **Non-software or custom 3–8 stage workflow**: remind the user that the 7-stage software pipeline is only the default preset (not a fixed limit) — for content/video, research, ops/marketing, or custom stage counts (3–8 stages), tell any runner: `"Follow pipeline-builder (skills/pipeline-builder/SKILL.md) to design a custom dynamic pipeline."`
+- **Full onboarding guide, 7-stage model-tier matrix & 4-runner launch commands**: [`docs/GETTING-STARTED.md`](../../docs/GETTING-STARTED.md).
+
 ## Red Lines
 
 - Never overwrite, reorder or delete a file or hook entry the user owns; never edit a file that does not parse.

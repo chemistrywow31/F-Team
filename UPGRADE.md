@@ -13,6 +13,19 @@ Preview the bootstrapper with `--dry-run`. Keep any custom prefix and runner cho
 Run `f-verify --strict` until green, following [the repair guide](AGENT-README.md). Confirm `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/installed-version` matches `VERSION` with mode `0600`.
 The marker records the last successful installer step. Check all components even if it matches. Keep existing user settings and databases. No schedule is activated.
 
+## v0.4.0 → v0.4.1
+
+This patch release adds the zero-barrier post-install onboarding system (`docs/GETTING-STARTED.md`, `templates/orca-bots/BOT-SOUL-TEMPLATE.md`, synced `README.md` / `AGENT-README.md`, and `factory-setup-doctor` Next-Step handoff) and upgrades `pipeline-builder` to cross-domain 3–8 stage dynamic pipelines with `tt` Schema v1 parity and non-software templates (`templates/pipelines/content-studio-5stage.json`, `templates/pipelines/research-analysis-4stage.json`).
+
+| Upgrade checklist | Auto-applied idempotently | Manual / opt-in |
+|---|---|---|
+| New CLIs | None (17 CLIs unchanged). | Run `f-hooks install --repo <repo>` on existing repos to attach `f-pre-commit`. |
+| New Skills | Refresh `factory-setup-doctor` (Mode A/B/C + onboarding handoff) and `pipeline-builder` (cross-domain 3–8 stage Schema v1 interviewer) (7 skills unchanged). | Keep prior `--with-claude` / `--with-codex` / `--with-grok` flags when running `./bin/f-bootstrap --with-skills --verify`. |
+| New Hooks | None | None |
+| New Rules | Clarify 7-stage software pipeline as Default Preset (not a fixed limit); add vendor-neutral model-tier matrix, 4-runner parity launch commands, Dr. Egg Four-Pillar Orca Bot template, and non-software dynamic pipeline templates. | Follow `docs/GETTING-STARTED.md` to onboard a project (Flow A/B), author minimal Orca bots (Mode C), or run `pipeline-builder` for custom 3–8 stage workflows. |
+| New DB Migrations | None | None |
+| New Config Keys | Update `installed-version` (`0600`) to `0.4.1`. Existing `config.env` stays intact. | Optionally register `[projects.<slug>]` in `~/.config/tt/factory.toml` and custom blueprints in `~/.config/tt/pipelines.json` (or `~/.config/f-team/pipelines/<id>.json`). |
+
 ## v0.3.0 → v0.4.0
 
 This minor release adds the cross-runner `ship-review` skill and its 0-token `f-ship-preflight` CLI: a pull request, or a branch of a repository that must never be pushed, gets the same pinned-SHA review, `HIGH`-only verdict and same-SHA merge commands on Claude Code, Codex, Antigravity and Grok CLI.

@@ -250,6 +250,14 @@ Wider machine-checkable checks, when needed:
 | Live board (paired) | `curl -sf http://127.0.0.1:8764/api/tasks` | Exit `0` while `tt-serve` runs |
 | Skill ownership (paired) | `readlink "$HOME/.agents/skills/pipeline-builder"` | Ends with `tracking-task/skills/pipeline-builder` |
 
+### Post-Smoke First-Project Onboarding Handoff
+
+Once the smoke test passes, guide the user straight into building (full matrices & cross-runner launch commands: [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md)):
+
+1. **Recommend a starter mode from Step 1 detection**: 1 runner + no Orca -> **Mode A** (single agent, separate read-only session for `ship-review`); 2+ runners + no Orca -> **Mode B** (cross-runner hybrid, no Claude/Antigravity subscription required); `orca` / `~/.orca` present -> **Mode C** (start minimal with `dispatcher` + `<project>-lead` using [`templates/orca-bots/BOT-SOUL-TEMPLATE.md`](templates/orca-bots/BOT-SOUL-TEMPLATE.md)).
+2. **Onboard the first project**: Flow A (existing repo) -> copy `templates/pattern-b/AGENTS.md` + `CLAUDE.md`, run `f-hooks install --repo <repo>` and `f-codemap . --write`; Flow B (0->1) -> `product-discovery` then `f-new-project <slug> --stack <python|node|go>`. Register local routing in `~/.config/f-team/config.env`, the Pattern B pointer, and (when paired) `[projects.<slug>]` in `~/.config/tt/factory.toml` (`0600`, outside Git).
+3. **Kick off the first vertical slice (or custom 3–8 stage pipeline)**: run `f-task-sync board <slug>` (paired: `tt-sync board`), register the task (edit queued `waiting`/`ready`/`todo` tasks in place with `--append-note`), chain slices with `--after <id>` (paired: `tt` slicing in [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) §2.3), and invoke universal skills (`grill-me`, `task-loop`, `ship-review` + `f-ship-preflight`). The 7-stage software pipeline is only the default preset: for non-software or custom 3–8 stage workflows (content/video, research, ops/marketing), run [`pipeline-builder`](skills/pipeline-builder/SKILL.md) (Schema v1 parity with `tt`, `sensing.worktree_roles=false`, `sensing.pr_ci=false`).
+
 ## 10. Mandatory Guardrails & Optional Components
 
 - **Backlog first, update in place**: run `f-task-sync board` (paired: `tt-sync board`) before starting anything. More requirements for an unstarted task (`waiting` / `ready` / `todo`) on the same topic go into that task with `f-task-sync update <id> --append-note "<requirement>"` (paired: `tt-sync update <id> --append-note "<requirement>"`), never into a duplicate `add`. Chain dependent slices with `--after <id>`.
@@ -272,6 +280,7 @@ Wider machine-checkable checks, when needed:
 
 | Need | Read |
 |---|---|
+| Post-install onboarding: Mode A/B/C, Flow A/B playbook, 7-stage matrix, cross-runner parity | [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md), [`templates/orca-bots/BOT-SOUL-TEMPLATE.md`](templates/orca-bots/BOT-SOUL-TEMPLATE.md) |
 | Daily operations: decisions, backlog, `tt-*` map, model choice, 40% handoff, slicing, review | [`docs/LLM-OPERATIONS.md`](docs/LLM-OPERATIONS.md) |
 | Hook inventory, merge guarantees, check ids | [`docs/06-harness-hooks.md`](docs/06-harness-hooks.md) |
 | Standalone vs paired, command ownership | [`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md) |

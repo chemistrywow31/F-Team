@@ -433,11 +433,42 @@ class HumanAgentSplitTests(unittest.TestCase):
         self.assertLessEqual(len(self.agent.splitlines()), 300, "AGENT-README.md is an entry file, not a second manual")
 
     def test_deep_docs_point_back_at_the_agent_entry(self) -> None:
-        for rel in ("docs/LLM-OPERATIONS.md", "docs/QUICKSTART-ORCA.md", "docs/PAIRING-WITH-TRACKING-TASK.md",
-                    "docs/02-setup-0-to-1.md", "docs/06-harness-hooks.md"):
+        for rel in ("docs/GETTING-STARTED.md", "docs/LLM-OPERATIONS.md", "docs/QUICKSTART-ORCA.md",
+                    "docs/PAIRING-WITH-TRACKING-TASK.md", "docs/02-setup-0-to-1.md", "docs/06-harness-hooks.md"):
             text = (REPO / rel).read_text(encoding="utf-8")
             self.assertIn("](../AGENT-README.md)", text, rel)
             self.assertIn("](../skills/factory-setup-doctor/SKILL.md)", text, rel)
+
+    def test_onboarding_system_and_dr_egg_template_stay_aligned(self) -> None:
+        guide = (REPO / "docs" / "GETTING-STARTED.md").read_text(encoding="utf-8")
+        soul = (REPO / "templates" / "orca-bots" / "BOT-SOUL-TEMPLATE.md").read_text(encoding="utf-8")
+        for needle in (
+            "Mode A", "Mode B", "Mode C", "Flow A", "Flow B",
+            "dispatch", "spec", "dev", "test", "review", "deploy", "done",
+            "0-Token CLI", "Fast / Low", "Standard / Medium", "High / Flagship",
+            "Claude Code", "Codex", "Antigravity", "Grok CLI",
+            "f-ship-preflight", "ship-review", "grill-me", "pipeline-builder",
+            "BOT-SOUL-TEMPLATE.md",
+        ):
+            self.assertIn(needle, guide, f"docs/GETTING-STARTED.md missing {needle!r}")
+        for pillar in ("One Job", "Trust Ladder (L1–L3)", "How I Work", "Anti-Jobs (Never)", "Minimal MCP Tool Surface"):
+            self.assertIn(pillar, soul, f"BOT-SOUL-TEMPLATE.md missing {pillar!r}")
+        for entry in (self.human, self.agent, self.skill):
+            self.assertIn("docs/GETTING-STARTED.md", entry)
+            self.assertIn("templates/orca-bots/BOT-SOUL-TEMPLATE.md", entry)
+            self.assertIn("3–8", entry)
+        self.assertIn("Next Step: Ready to Build", self.skill)
+        pb = (SKILLS / "pipeline-builder" / "SKILL.md").read_text(encoding="utf-8")
+        for needle in (
+            "3–8", "Default Preset", "Software Engineering", "Content / Video", "Research Analysis",
+            "Ops & Marketing", "Fully Custom", "worktree_roles", "pr_ci",
+            "content-studio-5stage.json", "research-analysis-4stage.json",
+            "~/.config/tt/pipelines.json", "~/.config/f-team/pipelines/",
+        ):
+            self.assertIn(needle, pb, f"skills/pipeline-builder/SKILL.md missing {needle!r}")
+        tl = (SKILLS / "task-loop" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Default Preset", tl)
+        self.assertIn("pipeline-builder", tl)
 
     def test_smoke_test_is_identical_in_the_skill_and_the_agent_readme(self) -> None:
         def smoke(text: str) -> list[str]:
