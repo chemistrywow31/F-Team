@@ -1,0 +1,68 @@
+{
+  "id": "content-media-studio",
+  "name": "Content & Media Studio",
+  "description": "Generic 5-stage content and video production blueprint (pitch -> script -> produce -> review -> publish) with software sensing disabled.",
+  "theme": "factory",
+  "sensing": {
+    "worktree_roles": false,
+    "pr_ci": false
+  },
+  "fast_tracks": [],
+  "stages": [
+    {
+      "key": "pitch",
+      "label": "Topic Pitch",
+      "short_label": "Pitch",
+      "room": "exec_suite",
+      "staffing": "singleton",
+      "state_hint": "running",
+      "shelf_label": "Pitch Queue",
+      "short_shelf_label": "Pitch",
+      "keywords": ["pitch", "topic", "outline", "brief", "選題", "企劃"]
+    },
+    {
+      "key": "script",
+      "label": "Script & Draft",
+      "short_label": "Script",
+      "room": "multi_desk",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Script Queue",
+      "short_shelf_label": "Script",
+      "keywords": ["script", "draft", "storyboard", "copy", "腳本", "文案"]
+    },
+    {
+      "key": "produce",
+      "label": "Edit & Produce",
+      "short_label": "Edit",
+      "room": "studio_lab",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Edit Queue",
+      "short_shelf_label": "Edit",
+      "keywords": ["edit", "produce", "record", "render", "caption", "剪輯", "後製"]
+    },
+    {
+      "key": "qa_review",
+      "label": "Editorial Review",
+      "short_label": "Review",
+      "room": "review_gallery",
+      "staffing": "singleton",
+      "state_hint": "review",
+      "shelf_label": "Review Queue",
+      "short_shelf_label": "Review",
+      "keywords": ["review", "proofread", "approve", "factcheck", "校稿", "終審"]
+    },
+    {
+      "key": "publish",
+      "label": "Publish",
+      "short_label": "Live",
+      "room": "publish_gate",
+      "staffing": "terminal",
+      "state_hint": "closed",
+      "shelf_label": "",
+      "short_shelf_label": "",
+      "keywords": []
+    }
+  ]
+}

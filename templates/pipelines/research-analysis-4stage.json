@@ -1,0 +1,57 @@
+{
+  "id": "research-case-review",
+  "name": "Research & Case Review",
+  "description": "Generic 4-stage research analysis and case review blueprint (collect -> analyze -> peer_review -> finalized) with software sensing disabled.",
+  "theme": "factory",
+  "sensing": {
+    "worktree_roles": false,
+    "pr_ci": false
+  },
+  "fast_tracks": ["C0"],
+  "stages": [
+    {
+      "key": "collect",
+      "label": "Data Collection",
+      "short_label": "Data",
+      "room": "exec_suite",
+      "staffing": "singleton",
+      "state_hint": "running",
+      "shelf_label": "Intake Queue",
+      "short_shelf_label": "Intake",
+      "keywords": ["collect", "survey", "source", "interview", "蒐集", "調研"]
+    },
+    {
+      "key": "analyze",
+      "label": "Deep Analysis",
+      "short_label": "Study",
+      "room": "studio_lab",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Analysis Queue",
+      "short_shelf_label": "Study",
+      "keywords": ["analyze", "model", "draft", "report", "synthesis", "分析", "初稿"]
+    },
+    {
+      "key": "peer_review",
+      "label": "Peer Review",
+      "short_label": "Verify",
+      "room": "review_gallery",
+      "staffing": "singleton",
+      "state_hint": "review",
+      "shelf_label": "Verify Queue",
+      "short_shelf_label": "Verify",
+      "keywords": ["verify", "peer", "audit", "check", "review", "覆核", "審閱"]
+    },
+    {
+      "key": "finalized",
+      "label": "Final Delivery",
+      "short_label": "Final",
+      "room": "publish_gate",
+      "staffing": "terminal",
+      "state_hint": "closed",
+      "shelf_label": "",
+      "short_shelf_label": "",
+      "keywords": []
+    }
+  ]
+}

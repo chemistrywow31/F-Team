@@ -161,6 +161,30 @@ class TestOssSanitization(unittest.TestCase):
         self.assertIn("ship", by_id["deploy"]["aliases"])
         self.assertIn("closed", by_id["done"]["aliases"])
 
+        # 3b. Generic non-software dynamic pipeline templates conform strictly to tt Schema v1 (3-8 stages, sensing off)
+        bp_keys = {"id", "name", "description", "theme", "stages", "sensing", "fast_tracks", "builtin"}
+        st_keys = {
+            "key", "label", "short_label", "room", "staffing", "state_hint",
+            "shelf_label", "short_shelf_label", "keywords", "weight",
+        }
+        rooms = {"exec_suite", "multi_desk", "studio_lab", "review_gallery", "publish_gate"}
+        for name in ("content-studio-5stage.json", "research-analysis-4stage.json"):
+            bp_path = REPO_ROOT / "templates" / "pipelines" / name
+            self.assertTrue(bp_path.is_file(), f"missing non-software pipeline template: {name}")
+            bp = json.loads(bp_path.read_text(encoding="utf-8"))
+            self.assertLessEqual(set(bp), bp_keys, f"{name}: unexpected top-level keys")
+            self.assertRegex(bp["id"], r"^[a-z0-9][a-z0-9_-]{0,39}$")
+            self.assertEqual(bp["sensing"], {"worktree_roles": False, "pr_ci": False})
+            stages = bp["stages"]
+            self.assertTrue(3 <= len(stages) <= 8, f"{name}: stage count must be 3..8")
+            keys = [s["key"] for s in stages]
+            self.assertEqual(len(keys), len(set(keys)), f"{name}: duplicate stage keys")
+            for idx, st in enumerate(stages):
+                self.assertLessEqual(set(st), st_keys, f"{name}: unexpected stage keys")
+                self.assertIn(st["room"], rooms)
+                self.assertIn(st["state_hint"], {"running", "review", "closed"})
+                self.assertEqual(st["staffing"] == "terminal", idx == len(stages) - 1)
+
         # 4. Line-count hygiene invariants
         self.assertLessEqual(len((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()), 120)
         self.assertLessEqual(
