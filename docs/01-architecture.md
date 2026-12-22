@@ -112,7 +112,7 @@ flowchart TD
 | **L5 Backlog & Brain** | [`bin/f-task-sync`](../bin/f-task-sync), [`bin/f-decide`](../bin/f-decide), [`bin/f-memory-distill`](../bin/f-memory-distill), [`bin/f-memory-distill-bg`](../bin/f-memory-distill-bg), [`bin/f-notify`](../bin/f-notify) | 7 階段 SQLite 防掉球看板（`--after` 依賴串接自動接力、`update` 原地更新）、0-Token Decision Brain 政策庫、兩段式背景記憶萃取與安全合併、30 分鐘去重告警收件匣 |
 | **Skills** | [`skills/`](../skills/) | 跨執行器標準技能：`factory-setup-doctor`、`memory-distill`、`task-loop`、`ship-review`、`grill-me`、`product-discovery`、`pipeline-builder` |
 | **Bot Roster** | [`templates/orca-bots/`](../templates/orca-bots/) | 6 份即貼即用 Orca Bot `SOUL.md`（Dispatcher / Architect / UI-Director / Project-Lead / Helpdesk / SRE）與路由清單 |
-| **Pattern B & Ops** | [`templates/pattern-b/`](../templates/pattern-b/), [`templates/pipelines/`](../templates/pipelines/), [`templates/sre-webhook/`](../templates/sre-webhook/), [`templates/workstation/`](../templates/workstation/) | Pattern B 雙層規則、7 階段 Pipeline Schema JSON、SRE Mailbox 寫入器與 Webhook 推送器、零機密重建與備份範本 |
+| **Pattern B & Ops** | [`templates/pattern-b/`](../templates/pattern-b/), [`templates/pipelines/`](../templates/pipelines/), [`templates/sre-webhook/`](../templates/sre-webhook/), [`templates/workstation/`](../templates/workstation/) | Pattern B 雙層規則、7 階段與非軟體 3–8 站 Pipeline Blueprint JSON（含 `content-studio-5stage`、`video-factory-8stage`、`research-analysis-4stage`）、SRE Mailbox 寫入器與 Webhook 推送器、零機密重建與備份範本 |
 
 ---
 

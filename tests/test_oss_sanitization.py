@@ -168,12 +168,20 @@ class TestOssSanitization(unittest.TestCase):
             "shelf_label", "short_shelf_label", "keywords", "weight",
         }
         rooms = {"exec_suite", "multi_desk", "studio_lab", "review_gallery", "publish_gate"}
-        for name in ("content-studio-5stage.json", "research-analysis-4stage.json"):
+        for name in (
+            "content-studio-5stage.json",
+            "research-analysis-4stage.json",
+            "video-factory-8stage.json",
+        ):
             bp_path = REPO_ROOT / "templates" / "pipelines" / name
             self.assertTrue(bp_path.is_file(), f"missing non-software pipeline template: {name}")
             bp = json.loads(bp_path.read_text(encoding="utf-8"))
             self.assertLessEqual(set(bp), bp_keys, f"{name}: unexpected top-level keys")
             self.assertRegex(bp["id"], r"^[a-z0-9][a-z0-9_-]{0,39}$")
+            self.assertTrue(1 <= len(bp["name"].strip()) <= 40, f"{name}: name must be 1..40 chars")
+            self.assertLessEqual(len(bp.get("description", "")), 160, f"{name}: description must be <=160 chars")
+            self.assertNotIn("/", bp["name"], f"{name}: ASCII slash not allowed in name")
+            self.assertNotIn("/", bp.get("description", ""), f"{name}: ASCII slash not allowed in description")
             self.assertEqual(bp["sensing"], {"worktree_roles": False, "pr_ci": False})
             stages = bp["stages"]
             self.assertTrue(3 <= len(stages) <= 8, f"{name}: stage count must be 3..8")
@@ -181,9 +189,30 @@ class TestOssSanitization(unittest.TestCase):
             self.assertEqual(len(keys), len(set(keys)), f"{name}: duplicate stage keys")
             for idx, st in enumerate(stages):
                 self.assertLessEqual(set(st), st_keys, f"{name}: unexpected stage keys")
+                self.assertRegex(st["key"], r"^[a-z0-9][a-z0-9_-]{0,24}$")
+                self.assertTrue(1 <= len(st["label"].strip()) <= 16, f"{name}: {st['key']} label must be 1..16 chars")
+                self.assertTrue(1 <= len(st["short_label"].strip()) <= 6, f"{name}: {st['key']} short_label must be 1..6 chars")
+                self.assertNotIn("/", st["label"], f"{name}: {st['key']} ASCII slash not allowed in label")
+                self.assertLessEqual(len(st.get("shelf_label", "")), 16)
+                self.assertLessEqual(len(st.get("short_shelf_label", "")), 6)
+                self.assertLessEqual(len(st.get("keywords", [])), 32)
                 self.assertIn(st["room"], rooms)
                 self.assertIn(st["state_hint"], {"running", "review", "closed"})
-                self.assertEqual(st["staffing"] == "terminal", idx == len(stages) - 1)
+                is_terminal = idx == len(stages) - 1
+                self.assertEqual(st["staffing"] == "terminal", is_terminal)
+                if is_terminal:
+                    self.assertEqual(st.get("shelf_label", ""), "")
+                    self.assertEqual(st.get("short_shelf_label", ""), "")
+                    self.assertEqual(st.get("keywords", []), [])
+
+        vf = json.loads((REPO_ROOT / "templates" / "pipelines" / "video-factory-8stage.json").read_text(encoding="utf-8"))
+        self.assertEqual(vf["id"], "video-factory-8stage")
+        self.assertEqual(vf["theme"], "factory")
+        self.assertEqual(vf["fast_tracks"], [])
+        self.assertEqual(
+            [s["key"] for s in vf["stages"]],
+            ["brief", "lookdev", "storyboard", "render", "gate", "audio", "finish", "publish"],
+        )
 
         # 4. Line-count hygiene invariants
         self.assertLessEqual(len((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()), 120)
