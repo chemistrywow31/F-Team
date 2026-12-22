@@ -25,7 +25,7 @@ description: Cross-domain 5-question dynamic pipeline interviewer (3-8 stages) f
 Identify the workflow domain first so Q2 can propose a tailored starter skeleton:
 
 - **A. Software Engineering Variant** (e.g., 3-stage quick-fix, 4-stage prototype `spec -> dev -> review -> done`, 7-stage full factory, or 8-stage release with compliance/staging)
-- **B. Content / Video Production** (e.g., 5–8 stages: `pitch -> script -> shoot/assets -> edit -> qa_review -> publish`) — starter template: [`templates/pipelines/content-studio-5stage.json`](../../templates/pipelines/content-studio-5stage.json)
+- **B. Content / Video Production** (e.g., 5–8 stages: `pitch -> script -> shoot/assets -> edit -> qa_review -> publish`, or full 8-stage AI video factory) — starter templates: [`templates/pipelines/content-studio-5stage.json`](../../templates/pipelines/content-studio-5stage.json), [`templates/pipelines/video-factory-8stage.json`](../../templates/pipelines/video-factory-8stage.json)
 - **C. Research Analysis / Case Review** (e.g., 4 stages: `collect -> analyze -> peer_review -> finalized`) — starter template: [`templates/pipelines/research-analysis-4stage.json`](../../templates/pipelines/research-analysis-4stage.json)
 - **D. Lightweight Ops & Marketing Workflows** (e.g., 3–5 stages: `intake -> execute -> archived`, or `brief -> produce -> approve -> launch`)
 - **E. Fully Custom Workflow** (user states start trigger, key checkpoints, and terminal deliverable in one sentence)
@@ -153,5 +153,6 @@ Track tasks in standalone mode using `f-task-sync` (`f-task-sync board <project>
 ## 4. Built-in Generic Non-Software Starter Templates
 
 - **5-stage Content & Media Studio**: [`templates/pipelines/content-studio-5stage.json`](../../templates/pipelines/content-studio-5stage.json) (`pitch -> script -> produce -> qa_review -> publish`, `sensing: {worktree_roles: false, pr_ci: false}`)
+- **8-stage AI Video Production Studio**: [`templates/pipelines/video-factory-8stage.json`](../../templates/pipelines/video-factory-8stage.json) (`brief -> lookdev -> storyboard -> render -> gate -> audio -> finish -> publish`, dual-mode `i2v`/`t2v` render, independent QC gate, 3-mode optional audio, `sensing: {worktree_roles: false, pr_ci: false}`)
 - **4-stage Research & Case Review**: [`templates/pipelines/research-analysis-4stage.json`](../../templates/pipelines/research-analysis-4stage.json) (`collect -> analyze -> peer_review -> finalized`, `sensing: {worktree_roles: false, pr_ci: false}`)
 - **7-stage Default Software Preset**: [`templates/pipelines/default-7stage.json`](../../templates/pipelines/default-7stage.json)

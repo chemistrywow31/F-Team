@@ -449,6 +449,7 @@ class HumanAgentSplitTests(unittest.TestCase):
             "Claude Code", "Codex", "Antigravity", "Grok CLI",
             "f-ship-preflight", "ship-review", "grill-me", "pipeline-builder",
             "BOT-SOUL-TEMPLATE.md",
+            "content-studio-5stage.json", "video-factory-8stage.json", "research-analysis-4stage.json",
         ):
             self.assertIn(needle, guide, f"docs/GETTING-STARTED.md missing {needle!r}")
         for pillar in ("One Job", "Trust Ladder (L1–L3)", "How I Work", "Anti-Jobs (Never)", "Minimal MCP Tool Surface"):
@@ -462,7 +463,7 @@ class HumanAgentSplitTests(unittest.TestCase):
         for needle in (
             "3–8", "Default Preset", "Software Engineering", "Content / Video", "Research Analysis",
             "Ops & Marketing", "Fully Custom", "worktree_roles", "pr_ci",
-            "content-studio-5stage.json", "research-analysis-4stage.json",
+            "content-studio-5stage.json", "video-factory-8stage.json", "research-analysis-4stage.json",
             "~/.config/tt/pipelines.json", "~/.config/f-team/pipelines/",
         ):
             self.assertIn(needle, pb, f"skills/pipeline-builder/SKILL.md missing {needle!r}")

@@ -205,7 +205,7 @@ f-task-sync update "$PR1" done --sha "$MERGE_SHA" --note "Merged and verified; P
 | **7. `done`** | Same-SHA Squash Merge、離線合併驗真、安全清理 Worktree／分支、萃取長期記憶、接力下一顆切片；產物：已驗真 `merge_sha` | `0-Token CLI`（合併驗真／清理／結案）＋ `Fast / Low`（記憶檢視） | [`memory-distill`](../skills/memory-distill/SKILL.md)、[`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) | `f-verify-merge`、`f-gc`、`f-task-sync`、`f-memory-distill`、`f-memory-distill-bg` |
 
 > **正在跑非軟體或客製流程（內容影音、研究分析、行銷、日常營運，或 3–8 站軟體變體）？**
-> 直接執行 [**`pipeline-builder`**](../skills/pipeline-builder/SKILL.md)（5 題跨領域訪談）即可產出專屬的 **3–8 站動態流水線**（非軟體場景自動關閉 `sensing.worktree_roles` 與 `sensing.pr_ci`，絕不強綁 Git／PR／Orca），同時 100% 沿用同一套反掉球追蹤、決策腦、模型分級與分級審查紀律。現成非軟體藍圖範例：[`templates/pipelines/content-studio-5stage.json`](../templates/pipelines/content-studio-5stage.json)、[`templates/pipelines/research-analysis-4stage.json`](../templates/pipelines/research-analysis-4stage.json)。
+> 直接執行 [**`pipeline-builder`**](../skills/pipeline-builder/SKILL.md)（5 題跨領域訪談）即可產出專屬的 **3–8 站動態流水線**（非軟體場景自動關閉 `sensing.worktree_roles` 與 `sensing.pr_ci`，絕不強綁 Git／PR／Orca），同時 100% 沿用同一套反掉球追蹤、決策腦、模型分級與分級審查紀律。現成非軟體藍圖範例：[`templates/pipelines/content-studio-5stage.json`](../templates/pipelines/content-studio-5stage.json)、[`templates/pipelines/video-factory-8stage.json`](../templates/pipelines/video-factory-8stage.json)、[`templates/pipelines/research-analysis-4stage.json`](../templates/pipelines/research-analysis-4stage.json)。
 
 ### 去廠商化分級與跨廠商切換規則
 

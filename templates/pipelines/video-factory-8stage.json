@@ -1,0 +1,101 @@
+{
+  "id": "video-factory-8stage",
+  "name": "AI Video Production Studio (8-Stage)",
+  "description": "AI video studio: dual-mode i2v or t2v render, independent QC gate, 3-mode optional audio (suno_original, sfx_mix_only, skip_audio), default public=no gate.",
+  "theme": "factory",
+  "sensing": {
+    "worktree_roles": false,
+    "pr_ci": false
+  },
+  "fast_tracks": [],
+  "stages": [
+    {
+      "key": "brief",
+      "label": "Creative Brief",
+      "short_label": "Brief",
+      "room": "exec_suite",
+      "staffing": "singleton",
+      "state_hint": "running",
+      "shelf_label": "Brief Queue",
+      "short_shelf_label": "Brief",
+      "keywords": ["brief", "concept", "treatment", "script", "pitch", "創意簡報", "企劃", "腳本"]
+    },
+    {
+      "key": "lookdev",
+      "label": "Lookdev & Lock",
+      "short_label": "Look",
+      "room": "multi_desk",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Lookdev Queue",
+      "short_shelf_label": "Look",
+      "keywords": ["lookdev", "style", "character", "palette", "reference", "美術定調", "角色鎖定", "畫風"]
+    },
+    {
+      "key": "storyboard",
+      "label": "Storyboard & Cam",
+      "short_label": "Board",
+      "room": "multi_desk",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Board Queue",
+      "short_shelf_label": "Board",
+      "keywords": ["storyboard", "shotlist", "camera", "blocking", "previz", "分鏡", "運鏡", "3D預演"]
+    },
+    {
+      "key": "render",
+      "label": "I2V & T2V Render",
+      "short_label": "Render",
+      "room": "studio_lab",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Render Queue",
+      "short_shelf_label": "Render",
+      "keywords": ["render", "keyframe", "i2v", "t2v", "generate", "upscale", "首幀", "生片", "算圖"]
+    },
+    {
+      "key": "gate",
+      "label": "Indep. QC Gate",
+      "short_label": "Gate",
+      "room": "review_gallery",
+      "staffing": "singleton",
+      "state_hint": "review",
+      "shelf_label": "QC Gate Queue",
+      "short_shelf_label": "Gate",
+      "keywords": ["gate", "qc", "audit", "continuity", "artifact", "審片", "質檢", "獨立品管"]
+    },
+    {
+      "key": "audio",
+      "label": "Music & SFX",
+      "short_label": "Audio",
+      "room": "studio_lab",
+      "staffing": "per_project",
+      "state_hint": "running",
+      "shelf_label": "Audio Queue",
+      "short_shelf_label": "Audio",
+      "keywords": ["audio", "music", "sfx", "suno_original", "sfx_mix_only", "skip_audio", "配樂", "音效", "對拍"]
+    },
+    {
+      "key": "finish",
+      "label": "Edit & Sign-Off",
+      "short_label": "Finish",
+      "room": "exec_suite",
+      "staffing": "singleton",
+      "state_hint": "review",
+      "shelf_label": "Sign-Off Queue",
+      "short_shelf_label": "Finish",
+      "keywords": ["finish", "edit", "grade", "master", "signoff", "approve", "精剪", "調色", "終審驗收"]
+    },
+    {
+      "key": "publish",
+      "label": "Publish Handoff",
+      "short_label": "Live",
+      "room": "publish_gate",
+      "staffing": "terminal",
+      "state_hint": "closed",
+      "shelf_label": "",
+      "short_shelf_label": "",
+      "keywords": []
+    }
+  ]
+}
