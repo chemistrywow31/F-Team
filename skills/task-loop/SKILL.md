@@ -26,13 +26,38 @@ f-decide match --project <project> --topic "<decision question>"
 ```
 - **`AUTO_DECIDE`**: Execute immediately and cite the standing policy in 1 line.
 - **`DECIDE_AND_NOTIFY`**: Execute and send the Owner a concise 1-line heads-up.
-- **`MUST_ASK` or `NO_MATCH_OR_CONFLICT`**: Pause and send **1 concise 4-line plain-language Decision Card** (zero internal IDs, commit SHAs, field codes, or jargon):
-  1. **Project & Context**: plain-language project and situation.
-  2. **Blocking Question & Risk**: exact choice needed and downside if wrong.
-  3. **Recommended vs. Alternative**: Option A (Recommended) vs. Option B.
-  4. **Save as Standing Policy?**: offer to distill via `f-decide put` (or `f-decide supersede <old_id>`).
+- **`MUST_ASK` or `NO_MATCH_OR_CONFLICT`**: Pause and send **1 conversational, full-context Decision Card** following the standard below.
 - Matching a clear primary policy automatically increments `hit_count` and `last_hit_at` (with a 30s identical-query dedupe guard); pass `--no-record-hit` for dry-run/test inspection (`--record-hit` is kept for backward compatibility).
 - Periodically audit standing policies for staleness (`f-decide stale --days 90`).
+
+### Human Decision Card Writing Standard (Conversational & Full-Context Decision Prompts)
+Whenever an agent pauses for human approval or a decision, write like a **real colleague giving a quick verbal briefing** (e.g., *"While working on X, we just ran into..."*) so a busy Owner can understand the full situation and decide confidently in **15 seconds** — without switching into engineering mode or scrolling back through hours of chat history.
+
+- **Hard Red Lines**:
+  - **No compressed engineering memo style**: never write terse bullet-jargon that assumes the reader remembers earlier turns.
+  - **No bare internal identifiers as sole references**: never rely on raw task IDs, event/item numbers (e.g., `e8017`), tier codes (`C3`), PR numbers (`PR #4`), gate codes (`R1–R5`), commit SHAs, or internal field codes without plain-language context.
+  - **No unexplained acronyms or bare file paths**: translate technical terms into user-facing effects, and explain what a component does instead of dropping a raw path.
+- **Mandatory 5 Self-Contained Context Blocks**:
+  1. **What this is (Project + Original Goal)**: one natural sentence jogging memory — which project this is and what we originally set out to achieve.
+  2. **Where we are, what happened, and real-world impact**: current progress, the concrete blocker or discovery, and tangible impact on real users, live data, speed, or cost (e.g., could it corrupt data, slow things down, or what happens if left unchanged).
+  3. **What needs your call right now (one plain question)**: frame the core choice so a non-developer can understand it immediately.
+  4. **Real consequences of each option (plain-language trade-offs + recommendation)**: do not just list option titles — spell out what each option does, its upside, its cost or risk, and clearly mark the **Recommended** option and why.
+  5. **Scope of this decision**: state whether this call applies only to this task, to this project, or should be saved as a standing policy via `f-decide put` (or `f-decide supersede <old_id>`) so future similar cases run automatically.
+
+#### Bad vs. Good Decision Card Example
+
+> **Bad (compressed engineering memo — DO NOT write this):**
+> `e8017` (`C3`, `PR #4`, `9a1b2c3`) hit `R1` in `src/orders/store.py`: full-table decrypt on `idx_order_no` breaks p95 SLA.
+> Choose: (A) partial col encrypt (Rec) / (B) full-row encrypt. Save policy?
+
+> **Good (conversational & self-contained — 15-second decision):**
+> While building the **Online Store** order search so support staff can look up orders in under a second, we hit a privacy trade-off. Basic search works, and we are now protecting customer phone numbers and addresses. Encrypting every full order record breaks database indexing, forcing a full scan that slows lookup from instant to several seconds as orders grow.
+>
+> **Your call**: Should we encrypt only sensitive customer fields, or encrypt entire order records?
+> - **Option A — Encrypt only sensitive fields (Recommended)**: Order lookup stays instant while phone numbers and addresses stay encrypted; order dates and totals remain readable internally.
+> - **Option B — Encrypt entire records**: Hides all order columns, but slows search dramatically and requires a separate search index later.
+>
+> **Scope**: Applies to **Online Store** — reply if you want this saved as a standing policy (`f-decide put`).
 
 ## 3. Scope Lock, Engineering Craft & Root Hygiene (`spec` -> `dev`)
 - **Codemap First**: Read `docs/CODEMAP.md` (<=160 lines; refresh via `f-codemap . --write` only when adding/moving modules) before grepping blindly.

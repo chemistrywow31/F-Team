@@ -36,7 +36,7 @@ f-decide touch <id>                                                         # co
 |---|---|
 | `AUTO_DECIDE` | Act, cite the policy in one line |
 | `DECIDE_AND_NOTIFY` | Act, send the Owner a one-line notice |
-| `MUST_ASK` / `NO_MATCH_OR_CONFLICT` | Stop and send one 4-line plain-language Decision Card; write the answer back with `put` or `supersede` |
+| `MUST_ASK` / `NO_MATCH_OR_CONFLICT` | Stop and send one conversational, full-context Decision Card (5 self-contained blocks, zero bare internal IDs/SHAs/jargon — full standard & Bad vs. Good example in [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)); write the answer back with `put` or `supersede` |
 
 - A clear primary match increments `hit_count` and `last_hit_at` automatically (30-second same-query dedupe).
 - Store reusable rules only. PR status, task IDs and commit SHAs belong in the task tracker.

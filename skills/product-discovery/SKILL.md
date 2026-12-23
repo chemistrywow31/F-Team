@@ -29,7 +29,7 @@ Token-budgeted zero-to-one discovery designed for solo builders and small teams 
    - `Explicitly Out-of-Scope (v2+)` (anti-over-engineering fence)
    - `Recommended Stack & Complexity` (pick the simplest maintainable stack; note external dependencies/costs)
    - `MVP Vertical PR Roadmap` (3–5 ordered slices: PR-1 walking skeleton + CI -> PR-2..N core flows -> ship)
-   - `Recommendation`: `GO | PIVOT | KILL` + top 2–3 open decisions formatted as plain-language 4-line Decision Cards.
+   - `Recommendation`: `GO | PIVOT | KILL` + top 2–3 open decisions formatted as conversational, full-context Decision Cards (5 self-contained blocks, zero bare internal IDs/SHAs/jargon — see [`skills/task-loop/SKILL.md`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)).
 
 4. **Single Decision Gate -> Bootstrap -> 7-Stage Flow A**
    - Present the 1-page brief for the Owner to approve scope once (`GO` / MVP boundary).

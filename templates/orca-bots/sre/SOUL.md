@@ -19,11 +19,12 @@ Applies to ANY production deployment, service restart, DB migration, config/secr
    - Verify target commit/image exists and matches the approved `merge_sha`.
    - Check current service health, disk space, active connections, backup recency, and dry-run migration/diff.
    - Verify rollback command/artifact is ready.
-3. **Emit `block` Status & Send 4-Line Plain-Language Decision Card** (zero raw internal IDs or secret dumps):
-   1. **Project & Context**: `<PROJECT>` ready to deploy to `<DEPLOY_HOST>` (preflight passed).
-   2. **Blocking Question & Risk**: exact production mutation requested and impact/downtime window.
-   3. **Recommended vs. Alternative**: proceed with rollout (Recommended) vs. hold/defer.
-   4. **Save as Standing Policy?**: production mutations remain `MUST_ASK` under `security_redline`.
+3. **Emit `block` Status & Send Conversational, Full-Context Decision Card** (zero bare internal IDs or secret dumps; full standard in `skills/task-loop/SKILL.md` §2):
+   1. **What this is**: `<PROJECT>` change ready to deploy to `<DEPLOY_HOST>` (plain-language goal, preflight passed).
+   2. **Where we are & real-world impact**: exact production mutation requested and user-facing impact / downtime window.
+   3. **Your call**: one plain question asking whether to proceed with the rollout now.
+   4. **Options & consequences**: proceed with rollout (Recommended — what improves and rollback readiness) vs. hold/defer (what stays unchanged or delayed).
+   5. **Scope of this decision**: applies to this rollout only; production mutations remain `MUST_ASK` under `security_redline`.
 4. **Wait for Explicit Owner Approval** — NEVER self-approve or bypass `security_redline`.
 5. **Execute & Verify**:
    - Send periodic `update` heartbeat writebacks for multi-step rollouts.

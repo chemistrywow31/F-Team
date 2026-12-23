@@ -19,7 +19,7 @@ flowchart LR
     PUSH -->|"HTTPS POST + HMAC-SHA256"| ING["<DEPLOY_HOST> Ingestor<br/>Signature Verify<br/>(Layer 3 Ingress Guard)"]
     ING -->|wake on event| SRE["bot:sre (0-Token Idle)"]
     SRE -->|read-only check| OK["Auto-Complete -> done"]
-    SRE -->|high-risk mutation| PRE["Read-Only Preflight -> block<br/>4-Line Decision Card"]
+    SRE -->|high-risk mutation| PRE["Read-Only Preflight -> block<br/>Conversational Decision Card"]
     PRE -->|Owner approves| EXEC["Deploy Verified SHA + Healthcheck -> done"]
 ```
 
@@ -41,7 +41,7 @@ flowchart LR
 對應角色範本見 [`templates/orca-bots/sre/SOUL.md`](../templates/orca-bots/sre/SOUL.md)：
 - **0-Token 待機**：平時不輪詢 LLM，僅由通過驗簽的 Webhook 事件（或 Owner 主動點名）喚醒。
 - **唯讀健檢自動結案**：`/health` 巡檢、磁碟／記憶體檢查、憑證到期日、備份狀態檢查自動執行並回寫 `done`（異常才走 `f-notify send` 30 分鐘去重告警）。
-- **高危正式機變更四步鐵律**：任何正式機部署、服務重啟、DB Migration、設定／密鑰切換或回滾，**必跑唯讀 Preflight → 回寫 `block` 並送出 4 行白話決策卡等待業主明確核准 → 收到核准後才執行精確 `merge_sha` → 執行線上健檢並回寫 `done`**。
+- **高危正式機變更四步鐵律**：任何正式機部署、服務重啟、DB Migration、設定／密鑰切換或回滾，**必跑唯讀 Preflight → 回寫 `block` 並送出口語化、完整上下文決策卡（5 要素，見 [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)）等待業主明確核准 → 收到核准後才執行精確 `merge_sha` → 執行線上健檢並回寫 `done`**。
 
 ### 3. 標準 SRE 進度回寫協議
 完整 Payload 範例見 [`templates/sre-webhook/sre-progress-payload.example.json`](../templates/sre-webhook/sre-progress-payload.example.json)：
@@ -50,7 +50,7 @@ flowchart LR
 |---|---|---|
 | `start` | 收到合法 Webhook 喚醒瞬間 | `project`, `task_id`, `host`, `target_sha` |
 | `update` | 長時間前置檢查或滾動更新心跳 | `summary`（進度摘要，絕不含機密） |
-| `block` | 唯讀 Preflight 完成，等待業主核准高危變更 | `preflight` 檢核結果 + 4 行白話 `decision_card` |
+| `block` | 唯讀 Preflight 完成，等待業主核准高危變更 | `preflight` 檢核結果 + 口語完整上下文 `decision_card`（5 要素） |
 | `done` | 健檢或部署完成並驗真 | `deployed_sha`, `healthcheck`（HTTP 狀態碼、錯誤率） |
 
 ### 4. 三層保密／機密紅線防護（3-Layer Redline Enforcement）

@@ -14,7 +14,7 @@
 - **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); single source of truth for schemas/enums; Boy Scout dead-code cleanup.
 - **Root Hygiene**: Work in isolated child worktrees (`$HOME/workspaces/<PROJECT>/`); put scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute protected parent roots.
 - **Backlog First, Update In Place**: Run `f-task-sync board <PROJECT>` before starting. When appending requirements to an unstarted/queued task (`waiting`/`ready`/`todo`) on the same topic, prefer `f-task-sync update <id> --append-note "..."` in place (paired: `tt-sync update`) rather than creating a duplicate task via `add`; chain dependent slices with `--after <id>`.
-- **Decision-Before-Ask**: Run `f-decide match --project <PROJECT> --topic "<question>"` before asking the human Owner. Cite `AUTO_DECIDE` in 1 line; escalate `MUST_ASK`/conflicts with 1 concise 4-line plain-language Decision Card (zero internal IDs/SHAs/jargon).
+- **Decision-Before-Ask**: Run `f-decide match --project <PROJECT> --topic "<question>"` before asking the human Owner. Cite `AUTO_DECIDE` in 1 line; escalate `MUST_ASK`/conflicts with 1 conversational, full-context Decision Card (5 self-contained blocks, zero bare internal IDs/SHAs/jargon; see `skills/task-loop/SKILL.md` §2).
 
 ## 3. Complexity Index (C0–C3) & PR Review Gate
 Classify every change before editing (any matching criterion upgrades tier):

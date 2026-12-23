@@ -37,7 +37,7 @@ flowchart TD
     Disp -. "Flow B 0-to-1" .-> Arch["bot:architect<br/>product-discovery -> f-new-project"]
     Arch -.-> PL
 
-    PL --> Dec["0-Token Decision Brain (f-decide)<br/>必查 security_redline｜4 行白話決策卡"]
+    PL --> Dec["0-Token Decision Brain (f-decide)<br/>必查 security_redline｜口語完整上下文決策卡"]
     PL --> L1["L1 安全紅線 (0-Token)<br/>f-guard-safety.py（Claude / Codex / AGY / Grok）"]
     L1 --> L2["L2 三段品質閘門 (0-Token)<br/>f-pre-commit -> f-check -> GitHub CI"]
     L2 --> L3["L3 分級實測與審查 (C0–C3)<br/>CC /ship 或本機唯讀 /code-review + C3 Architect / 重大 UI-Director"]
@@ -67,7 +67,7 @@ flowchart TD
 
 ## 4. Token 經濟學（$200/月單帳號紀律）
 
-- **0-Token Decision-Before-Ask**：發問前先跑 `f-decide match`（必查 `security_redline`），命中常駐政策直接執行並 1 行引用；真正需拍板才送 1 張 4 行白話決策卡。
+- **0-Token Decision-Before-Ask**：發問前先跑 `f-decide match`（必查 `security_redline`），命中常駐政策直接執行並 1 行引用；真正需拍板才送 1 張口語化、完整上下文的決策卡（5 要素，見 [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)）。
 - **預設循序垂直切片，拒絕 O(N²) 衝突風暴**：C0、C1 與檔案重疊的 C2 一律循序切片（合併清理後才開下一顆）；僅檔案邊界完全互斥的多模組 C2/C3 鎖定 `File Ownership Matrix` 後再開 2–3 條隔離 Worktree 平行。
 - **40% Context 主動換手**：對話接近 40% 上下文時將 `Handoff State` 寫回 ≤60 行契約檔並開新對話續跑，維持高專注度。
 - **0-Token 休眠 SRE**：維運不輪詢 LLM，完全由事件 Webhook 喚醒。
@@ -89,7 +89,7 @@ flowchart TD
 | 支柱 | 核心能力 | 對應工具／範本／文件 |
 |---|---|---|
 | **1. 7 階段流水線與職責分離** | `dispatch (triage, assign) -> spec -> dev -> test -> review -> deploy (sre, ship) -> done`；向後相容直接由 `spec`/`dev` 進場；`Dispatcher` 嚴禁寫碼或拆工程子任務 | `bin/f-task-sync`, `templates/pipelines/default-7stage.json`, `templates/orca-bots/`, `skills/pipeline-builder` |
-| **2. Decision-Before-Ask 決策大腦** | 發問前必跑 0-Token `f-decide match`（強制優先評 `security_redline`，命中主政策預設自動計次並附 30s 防灌水去重，乾跑加 `--no-record-hit`）；`AUTO_DECIDE` 1 行引用、`DECIDE_AND_NOTIFY` 簡短知會、`MUST_ASK`/衝突給 **4 行白話決策卡**；支援 `put`、`supersede`、`stale --days 90` | `bin/f-decide`, `skills/task-loop`, `skills/grill-me`, `docs/03-workflows.md` |
+| **2. Decision-Before-Ask 決策大腦** | 發問前必跑 0-Token `f-decide match`（強制優先評 `security_redline`，命中主政策預設自動計次並附 30s 防灌水去重，乾跑加 `--no-record-hit`）；`AUTO_DECIDE` 1 行引用、`DECIDE_AND_NOTIFY` 簡短知會、`MUST_ASK`/衝突給 **口語化完整上下文決策卡（5 要素）**；支援 `put`、`supersede`、`stale --days 90` | `bin/f-decide`, `skills/task-loop`, `skills/grill-me`, `docs/03-workflows.md` |
 | **3. C0–C3 分級審查 + 同 SHA 直接合併** | 客觀 C0–C3 矩陣；`SHIP \| NEEDS_WORK \| BLOCKED` 只擋 `HIGH`；絕不降級審查模型；標準 PR 用跨執行器 `ship-review`（先跑 0-Token `f-ship-preflight`）或 CC `/ship`、保密倉強制 `--local-only` 或本機唯讀 `/code-review`、額度上限切他牌高階唯讀；**同 `head SHA` 審查 + CI 全綠即 Squash 合併 → 驗真 → `f-gc` → 下一切片** | `bin/f-ship-preflight`, `bin/f-verify-merge`, `bin/f-gc`, `skills/ship-review`, `skills/task-loop`, `docs/03-workflows.md` |
 | **4. 跨執行器護欄、工程基本功與 3 段 L2** | 0-Token 三段 L2（`f-pre-commit` → `f-check` → CI）；Codemap First、Reuse First + Rule of Three、I/O 與純邏輯分離、錯誤透明、Boy Scout 清死碼；專案母目錄衛生 + Pattern B 去個人化 | `bin/f-guard-safety.py`, `bin/f-pre-commit`, `bin/f-check`, `bin/f-codemap`, `hooks/`, `templates/pattern-b/` |
 | **5. 跨機事件驅動 SRE 部署與喚醒** | Control Host 唯讀（`?mode=ro`）讀 Mailbox → 去重合併窗 → `chmod 0600` HMAC HTTPS Webhook → **3 層機密／保密紅線** → 0-Token 休眠 SRE 喚醒（唯讀自動結案；高危必跑 Preflight → `block` 等業主核准 → 執行驗真與回寫） | `templates/sre-webhook/`, `templates/orca-bots/sre/SOUL.md`, `docs/05-sre-deployment-and-workstation.md` |

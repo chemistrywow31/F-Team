@@ -99,4 +99,4 @@ Keep your real routing table in your machine-local Pattern B pointer file (`~/.c
 | Security hook, CI, workstation SSOT, or cross-repo contract | `bot:architect` | `spec` | C3 final gate + Anti-Rot verification (`f-verify`) |
 | One-off script, spike, or temp diagnostic | `bot:helpdesk` | `dev` (sandbox) | Owner approval required before merge/deploy/package |
 | Production deploy, restart, healthcheck, or alert triage | `bot:sre` | `deploy` | High-risk mutation: read-only Preflight -> `block` -> Owner approval |
-| Unclear priority, cross-project conflict, or `f-notify` alert | `bot:dispatcher` | `dispatch` | `f-decide match` -> 4-line Decision Card if `MUST_ASK`/conflict |
+| Unclear priority, cross-project conflict, or `f-notify` alert | `bot:dispatcher` | `dispatch` | `f-decide match` -> conversational, full-context Decision Card (`skills/task-loop/SKILL.md` §2) if `MUST_ASK`/conflict |
