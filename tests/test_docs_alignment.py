@@ -772,12 +772,41 @@ class DecisionCardStandardDocsTests(unittest.TestCase):
         good_block = sec2.split("> **Good (")[1]
         for anti_pattern in ("PR #4", "src/orders/store.py", "9a1b2c3"):
             self.assertIn(anti_pattern, bad_block, f"Bad example should illustrate anti-pattern {anti_pattern!r}")
-        for good_signal in ("Online Store", "Your call", "Option A", "Recommended", "Option B", "Scope", "f-decide put"):
-            self.assertIn(good_signal, good_block, f"Good example missing {good_signal!r}")
+        for good_signal in (
+            "Online Store",
+            "support staff",
+            "phone numbers and addresses",
+            "breaks database indexing",
+            "slows lookup from instant to several seconds",
+            "Your call",
+            "Option A",
+            "Recommended",
+            "stays instant",
+            "Option B",
+            "slows search dramatically",
+            "Scope",
+            "standing policy",
+            "f-decide put",
+        ):
+            self.assertIn(good_signal, good_block, f"Good example missing substantive prose {good_signal!r}")
         self.assertNotIn("src/orders/store.py", good_block, "Good example must not leak bare file paths")
         self.assertNotIn("PR #4", good_block, "Good example must not use bare PR numbers")
         good_words = len(re.findall(r"\b\w+\b", good_block))
         self.assertLessEqual(good_words, 160, f"Good example should stay concise for a 15s read (got {good_words} words)")
+
+    def test_sre_progress_payload_example_has_valid_five_block_decision_card(self) -> None:
+        import json
+
+        payload_path = REPO / "templates" / "sre-webhook" / "sre-progress-payload.example.json"
+        raw = payload_path.read_text(encoding="utf-8")
+        self.assertIsNone(self.STALE_CARD_RE.search(raw), "sre-progress-payload.example.json has stale 4-line wording")
+        data = json.loads(raw)
+        block_ev = next(ev for ev in data["examples"] if ev.get("status") == "block")
+        card = block_ev["decision_card"]
+        self.assertEqual(len(card), 5, "SRE block decision_card example must have 5 self-contained blocks")
+        joined = "\n".join(card)
+        for needle in ("1. What This Is:", "2. Where We Are & Real-World Impact:", "3. Your Call:", "4. Options & Consequences:", "Recommended", "5. Scope:"):
+            self.assertIn(needle, joined, f"SRE decision_card example missing {needle!r}")
 
     def test_zero_stale_four_line_decision_card_wording_across_repo(self) -> None:
         """Prevent regressions back to the old 4-line Decision Card across docs, skills, templates, and bin/f-decide."""

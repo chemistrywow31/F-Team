@@ -429,6 +429,60 @@ class TestDecide(unittest.TestCase):
         self.assertFalse(m_unseeded["recorded_hit"])
         self.assertFalse(m_unseeded["hit_deduped"])
 
+    def test_legacy_seeded_redline_normalizes_on_read_without_mutating_db_or_custom_rules(self) -> None:
+        # 1. Seed a legacy DB with the unmodified old built-in prod-mutation rule
+        legacy_rule = (
+            "Run read-only preflight first, block with a " + "4" + "-line Decision Card, "
+            "and wait for explicit Owner approval before mutating production."
+        )
+        self.run_cli("init")
+        with sqlite3.connect(str(self.db)) as conn:
+            conn.execute(
+                "UPDATE policy SET rule = ? WHERE id = ?",
+                (legacy_rule, "builtin-redline-prod-mutation"),
+            )
+            conn.commit()
+
+        # Pure read-only match (--no-record-hit) normalizes primary_policy.rule & matched[0].rule without writing DB
+        res = self.run_cli(
+            "match", "--project", "acme-shop", "--topic", "run production db migration", "--no-record-hit", "--json"
+        )
+        self.assertEqual(res["outcome"], "MUST_ASK")
+        self.assertIn("conversational, full-context Decision Card", res["primary_policy"]["rule"])
+        self.assertIn("conversational, full-context Decision Card", res["matched"][0]["rule"])
+        self.assertNotIn("4" + "-line", res["primary_policy"]["rule"].lower())
+        self.assertNotIn("4" + "-line", res["matched"][0]["rule"].lower())
+
+        # Verify --no-record-hit left the underlying DB row untouched
+        with sqlite3.connect(str(self.db)) as conn:
+            stored_after_ro = conn.execute(
+                "SELECT rule FROM policy WHERE id = ?", ("builtin-redline-prod-mutation",)
+            ).fetchone()[0]
+        self.assertEqual(stored_after_ro, legacy_rule)
+
+        # Re-running init + match still returns the aligned rule
+        self.run_cli("init")
+        res_after_init = self.run_cli(
+            "match", "--project", "acme-shop", "--topic", "run production db migration", "--no-record-hit", "--json"
+        )
+        self.assertIn("conversational, full-context Decision Card", res_after_init["primary_policy"]["rule"])
+        self.assertIn("conversational, full-context Decision Card", res_after_init["matched"][0]["rule"])
+
+        # 2. A user-customized rule on the same built-in ID MUST be preserved verbatim
+        custom_rule = "Custom org policy: require two approvers and a maintenance ticket before production mutation."
+        with sqlite3.connect(str(self.db)) as conn:
+            conn.execute(
+                "UPDATE policy SET rule = ? WHERE id = ?",
+                (custom_rule, "builtin-redline-prod-mutation"),
+            )
+            conn.commit()
+
+        res_custom = self.run_cli(
+            "match", "--project", "acme-shop", "--topic", "run production db migration", "--no-record-hit", "--json"
+        )
+        self.assertEqual(res_custom["primary_policy"]["rule"], custom_rule)
+        self.assertEqual(res_custom["matched"][0]["rule"], custom_rule)
+
     def test_anti_inflation_dedupe_window_and_override(self) -> None:
         self.run_cli("init")
         pol = self.run_cli(

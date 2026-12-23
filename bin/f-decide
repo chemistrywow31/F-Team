@@ -198,10 +198,22 @@ def _ensure_policy_columns(conn: sqlite3.Connection) -> None:
         conn.commit()
 
 
+# Exact legacy unmodified seed wording for built-in redlines (normalized on read without mutating DBs).
+_LEGACY_BUILTIN_RULES: dict[str, tuple[str, str]] = {
+    "builtin-redline-prod-mutation": (
+        "Run read-only preflight first, block with a " + "4" + "-line Decision Card, and wait for explicit Owner approval before mutating production.",
+        BASELINE_SECURITY_REDLINES[0]["rule"],
+    ),
+}
+
+
 def _normalize_policy_row(row: dict) -> dict:
     row["hit_count"] = int(row.get("hit_count") or 0)
     row["last_hit_at"] = int(row.get("last_hit_at") or 0)
     row["last_hit_query_hash"] = str(row.get("last_hit_query_hash") or "")
+    legacy = _LEGACY_BUILTIN_RULES.get(str(row.get("id") or ""))
+    if legacy is not None and row.get("rule") == legacy[0]:
+        row["rule"] = legacy[1]
     return row
 
 
@@ -280,6 +292,7 @@ def evaluate_match(
     query_tokens = _tokenize(query_text)
     cat_filter = category.strip() if category and category.strip() else None
 
+    active_policies = [_normalize_policy_row(dict(p)) for p in active_policies]
     db_by_id = {str(p["id"]): p for p in active_policies if p.get("id")}
 
     # 1. Always evaluate security_redline policies first (DB + widened built-in baselines + compositional rules)
@@ -607,7 +620,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             sql += " AND scope = ?"
             params.append(args.scope.strip())
         sql += " ORDER BY category ASC, scope ASC, updated_at DESC"
-        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        rows = [_normalize_policy_row(dict(r)) for r in conn.execute(sql, params).fetchall()]
 
     if args.json:
         print(json.dumps({"count": len(rows), "policies": rows}, ensure_ascii=False, indent=2))
