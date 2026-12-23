@@ -12,7 +12,7 @@
 ## 2. Engineering Craft & Decision-Before-Ask
 - **Codemap First & Reuse First**: Read `docs/CODEMAP.md` before scanning the repo; reuse existing modules/helpers before writing new ones (Rule of Three; zero speculative abstractions).
 - **Maintainability**: Keep functions focused with typed boundaries, separate pure business logic from I/O, never swallow errors silently, keep schemas/enums SSOT, and delete dead code on refactor.
-- **Decision-Before-Ask**: Run `f-decide match --project {{PROJECT_NAME}} --topic "<question>"` before asking the Owner. Cite `AUTO_DECIDE` in 1 line; escalate `MUST_ASK`/conflicts via a 4-line plain-language Decision Card (zero internal IDs/SHAs/jargon).
+- **Decision-Before-Ask**: Run `f-decide match --project {{PROJECT_NAME}} --topic "<question>"` before asking the Owner. Cite `AUTO_DECIDE` in 1 line; escalate `MUST_ASK`/conflicts via a conversational, full-context Decision Card (5 self-contained blocks, zero bare internal IDs/SHAs/jargon; see `skills/task-loop/SKILL.md` §2).
 - **Honest Verification**: Never claim a check passed without running it in this session; report skipped checks explicitly as `NOT_RUN`.
 
 ## 3. Complexity Index (C0–C3) & PR Review Policy

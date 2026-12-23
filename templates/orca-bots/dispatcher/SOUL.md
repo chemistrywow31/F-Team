@@ -33,11 +33,12 @@ You own **Stage 1 (`dispatch`, aliases: `triage`, `assign`)** of the 7-stage pip
      ```
    - `AUTO_DECIDE`: execute immediately and cite the standing policy in 1 line.
    - `DECIDE_AND_NOTIFY`: proceed and send the Owner a 1-line heads-up.
-   - `MUST_ASK` or `NO_MATCH_OR_CONFLICT`: send **1 concise 4-line plain-language Decision Card** (zero internal IDs, commit SHAs, field codes, or jargon):
-     1. **Project & Context**: plain-language project and situation.
-     2. **Blocking Question & Risk**: exact choice needed and downside if wrong.
-     3. **Recommended vs. Alternative**: clear option A (Recommended) vs. option B.
-     4. **Save as Standing Policy?**: ask whether to record the answer via `f-decide put`.
+   - `MUST_ASK` or `NO_MATCH_OR_CONFLICT`: send **1 conversational, full-context Decision Card** (like a colleague briefing the Owner in 15 seconds; zero bare internal IDs, commit SHAs, field codes, or unexplained jargon — full standard in `skills/task-loop/SKILL.md` §2):
+     1. **What this is**: plain-language project and original goal.
+     2. **Where we are & real-world impact**: current progress, what happened, and concrete impact on users, data, speed, or cost.
+     3. **Your call**: one plain question a non-developer can understand immediately.
+     4. **Options & consequences**: plain-language trade-offs for each option plus the clearly marked **Recommended** choice and why.
+     5. **Scope of this decision**: whether this applies only to this task, this project, or should be saved as a standing policy via `f-decide put`.
 4. **Anomaly Aggregation**:
    - Inspect operational alerts via `f-notify unread`, deduplicate transient noise, dispatch actionable blockers to the right owner, and `f-notify ack <id>` once resolved.
 

@@ -719,6 +719,69 @@ class AntiOverengineeringGateDocsTests(unittest.TestCase):
                 self.assertIsNone(pat.search(text), f"{rel} leaked forbidden pattern [{label}]")
 
 
+class DecisionCardStandardDocsTests(unittest.TestCase):
+    """Conversational & full-context human Decision Card writing standard stays intact and aligned."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.task_loop = (SKILLS / "task-loop" / "SKILL.md").read_text(encoding="utf-8")
+        cls.workflows = (REPO / "docs" / "03-workflows.md").read_text(encoding="utf-8")
+        cls.llm_ops = (REPO / "docs" / "LLM-OPERATIONS.md").read_text(encoding="utf-8")
+        cls.agent_readme = AGENT_README.read_text(encoding="utf-8")
+        cls.agents_md = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+        cls.guardrails = (REPO / "templates" / "pattern-b" / "RUNNER-GUARDRAILS.md").read_text(encoding="utf-8")
+        cls.pointer = (REPO / "templates" / "pattern-b" / "LOCAL-FACTORY-POINTER.md.example").read_text(encoding="utf-8")
+
+    def test_task_loop_defines_conversational_five_block_standard_and_bad_vs_good_example(self) -> None:
+        sec2 = self.task_loop.split("## 2. Decision-Before-Ask Loop")[1].split("## 3. Scope Lock")[0]
+        for needle in (
+            "Human Decision Card Writing Standard (Conversational & Full-Context Decision Prompts)",
+            "15 seconds",
+            "Hard Red Lines",
+            "No compressed engineering memo style",
+            "No bare internal identifiers",
+            "No unexplained acronyms or bare file paths",
+            "Mandatory 5 Self-Contained Context Blocks",
+            "1. **What this is (Project + Original Goal)**",
+            "2. **Where we are, what happened, and real-world impact**",
+            "3. **What needs your call right now (one plain question)**",
+            "4. **Real consequences of each option (plain-language trade-offs + recommendation)**",
+            "5. **Scope of this decision**",
+            "Bad vs. Good Decision Card Example",
+            "**Bad (",
+            "**Good (",
+            "Recommended",
+            "f-decide put",
+        ):
+            self.assertIn(needle, sec2, f"task-loop §2 missing {needle!r}")
+
+    def test_core_guides_and_templates_reference_conversational_decision_card_standard(self) -> None:
+        anchor = "skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain"
+        for label, text in (
+            ("AGENT-README.md", self.agent_readme),
+            ("AGENTS.md", self.agents_md),
+            ("docs/LLM-OPERATIONS.md", self.llm_ops),
+            ("docs/03-workflows.md", self.workflows),
+        ):
+            self.assertIn(anchor, text, f"{label} must cross-link to the task-loop §2 SSOT")
+            self.assertNotIn("4-line", text, f"{label} still has stale 4-line Decision Card wording")
+
+        for needle in ("15 秒", "這是哪件事", "對真實使用有什麼影響", "現在要拍板什麼", "每個選項的真實後果", "這次決定的生效範圍"):
+            self.assertIn(needle, self.workflows, f"docs/03-workflows.md missing {needle!r}")
+
+        self.assertIn(self.guardrails.strip(), self.pointer, "LOCAL-FACTORY-POINTER.md.example guardrails drifted from RUNNER-GUARDRAILS.md")
+        for rel in (
+            "templates/pattern-b/RUNNER-GUARDRAILS.md",
+            "templates/pattern-b/AGENTS.md",
+            "templates/AGENTS.template.md",
+            "templates/orca-bots/dispatcher/SOUL.md",
+            "templates/orca-bots/sre/SOUL.md",
+        ):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIn("conversational, full-context Decision Card", text.lower().replace("conversational, full-context decision card", "conversational, full-context Decision Card"), rel)
+            self.assertIn("skills/task-loop/SKILL.md", text, f"{rel} must point to task-loop SSOT")
+
+
 class ReleaseDocsTests(unittest.TestCase):
     def test_version_and_upgrade_checklist(self):
         version = (REPO / "VERSION").read_text().strip()
