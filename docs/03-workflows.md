@@ -6,6 +6,8 @@
 
 > 想看完整單一專案（`acme-shop`）的逐條指令與產物演練？請見 [`docs/WALKTHROUGH-E2E.md`](WALKTHROUGH-E2E.md)。
 
+> **客製流程提示**：下述 7 站軟體工廠僅為開箱 **Default Preset**，並非寫死限制；軟體變體或非軟體領域請改用 [`skills/pipeline-builder/SKILL.md`](../skills/pipeline-builder/SKILL.md)（5 題訪談產出 3–8 站自訂流水線，支援獨立 `~/.config/f-team/pipelines/<id>.json` 或配對 `~/.config/tt/pipelines.json`，範本見 [`templates/pipelines/`](../templates/pipelines/)）。
+
 ---
 
 ## 1. 7 階段流水線與職責邊界
