@@ -652,6 +652,73 @@ class SetupDoctorSkillTests(unittest.TestCase):
             self.assertIn(f"[`{skill}`](../{skill}/SKILL.md)", smoke)
 
 
+class AntiOverengineeringGateDocsTests(unittest.TestCase):
+    """Portable anti-overengineering, anti-paranoia, and query/ops efficiency gate invariants."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ship_review = (SKILLS / "ship-review" / "SKILL.md").read_text(encoding="utf-8")
+        cls.task_loop = (SKILLS / "task-loop" / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_ship_review_enforces_r1_to_r5_as_blocking_high_not_advisory(self) -> None:
+        sec3 = self.ship_review.split("## 3. Review by Tier")[1].split("## 4. Verdict")[0]
+        sec4 = self.ship_review.split("## 4. Verdict")[1].split("## 5. Ship Commands")[0]
+
+        self.assertIn("Anti-Overengineering / Anti-Paranoia / Query & Ops Efficiency Check", sec3)
+        for flag in ("**R1", "**R2", "**R3", "**R4", "**R5"):
+            self.assertIn(flag, sec3, f"ship-review §3 missing {flag}")
+        for needle in (
+            "SQLite",
+            "full-table scan",
+            "hot paths",
+            "replay ledgers",
+            "YAGNI",
+            "always-on daemons",
+            "fragile state machines",
+            "30%–50%",
+        ):
+            self.assertIn(needle, sec3, f"ship-review §3 missing {needle!r}")
+
+        for label, section in (("§3 Severity", sec3), ("§4 Verdict", sec4)):
+            self.assertIn("directly blocking `HIGH` (`NEEDS_WORK`)", section, f"{label} must classify R1–R5 as blocking HIGH")
+            self.assertIn("MUST NOT be downgraded to `ADVISORY`", section, f"{label} must forbid downgrading R1–R5 to ADVISORY")
+
+    def test_task_loop_enforces_pre_dev_pragmatism_gate_in_section_3(self) -> None:
+        sec3 = self.task_loop.split("## 3. Scope Lock, Engineering Craft & Root Hygiene")[1].split("## 4. Complexity Index")[0]
+        self.assertIn("Pre-Dev Pragmatism & Anti-Overengineering Gate", sec3)
+        for needle in (
+            "C2 or C3",
+            "BEFORE entering `dev`",
+            "**R1",
+            "**R2",
+            "**R3",
+            "**R4",
+            "**R5",
+            "SQLite",
+            "full-table scan",
+            "replay ledgers",
+            "YAGNI",
+            "always-on daemons",
+            "30%–50%",
+            "do not enter `dev`",
+            "frozen contract",
+        ):
+            self.assertIn(needle, sec3, f"task-loop §3 missing {needle!r}")
+
+    def test_gate_docs_stay_vendor_neutral_and_leak_free(self) -> None:
+        forbidden = (
+            ("personal-home-path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")),
+            ("hardcoded-model-id", re.compile(r"\b(?:gpt|gemini|claude|grok)-\d(?:\.\d+)?-[a-z0-9-]+\b", re.IGNORECASE)),
+            ("internal-decision-id", re.compile(r"\bdec_\d{8}_[a-z0-9]+\b", re.IGNORECASE)),
+        )
+        for rel, text in (
+            ("skills/ship-review/SKILL.md", self.ship_review),
+            ("skills/task-loop/SKILL.md", self.task_loop),
+        ):
+            for label, pat in forbidden:
+                self.assertIsNone(pat.search(text), f"{rel} leaked forbidden pattern [{label}]")
+
+
 class ReleaseDocsTests(unittest.TestCase):
     def test_version_and_upgrade_checklist(self):
         version = (REPO / "VERSION").read_text().strip()

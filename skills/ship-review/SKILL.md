@@ -75,16 +75,28 @@ Take the tier from the task or contract; if none is recorded, classify the diff 
 | Tier | You must check |
 |---|---|
 | **C1** | Correctness of the changed logic. Alignment with the frozen scope / contract (nothing missing, nothing extra). A bug fix has a regression test that fails without the fix. |
-| **C2** | + Cross-file invariants: callers, schemas, shared constants, documented commands and flags still agree. Error and edge paths are handled and tested. New or modified UI was exercised in a real browser with 0 console errors (evidence in the report, otherwise `NOT_RUN`). |
-| **C3** | + Authentication and permissions, security (injection, unsafe shell, secret handling), PII, schema migrations (ordering, backfill, rollback), idempotency of retries and re-runs, cross-system contracts. An honest `NOT_RUN` audit: every skipped or unrun check is named, never hidden. An explicit escalation note for the final gate. |
+| **C2** | + Cross-file invariants: callers, schemas, shared constants, documented commands and flags still agree. Error and edge paths are handled and tested. New or modified UI was exercised in a real browser with 0 console errors (evidence in the report, otherwise `NOT_RUN`). Run the **Anti-Overengineering / Anti-Paranoia / Query & Ops Efficiency Check (R1–R5)** below on architecture, data-access, or cross-module changes. |
+| **C3** | + Authentication and permissions, security (injection, unsafe shell, secret handling), PII, schema migrations (ordering, backfill, rollback), idempotency of retries and re-runs, cross-system contracts. Verify no **R1–R5** over-engineering, speculative defense, or query/storage/ops degradation was introduced in the name of hardening. An honest `NOT_RUN` audit: every skipped or unrun check is named, never hidden. An explicit escalation note for the final gate. |
+
+### Anti-Overengineering / Anti-Paranoia / Query & Ops Efficiency Check (R1–R5)
+
+Evaluate C2/C3 changes (and any architecture, storage, query, or operations change) against five concrete red flags:
+
+- **R1 Performance & Data-Access Suicide Anti-Patterns (Instant Veto)**: row-by-row encryption of an entire SQLite table that destroys indexed lookups and forces full-table scan decryption on every query; blocking synchronous calls on hot paths; or trading orders of magnitude of I/O and query latency for speculative edge cases.
+- **R2 Over-Defense / Paranoia**: stacking redundant locks, replay ledgers, staging transactions, or multi-layer rollback loops for near-zero-probability speculative threats that inflate complexity and risk deadlocks or new bugs.
+- **R3 YAGNI / Speculative Over-Abstraction**: building multi-layer plugin frameworks, abstract factories, or overly fragmented wrappers for a single concrete need.
+- **R4 Ops & Operator Friction**: adding unnecessary always-on daemons, complex state files, or fragile state machines that require manual intervention to recover or make deployment, debugging, and backup materially harder.
+- **R5 Simplicity Challenge**: actively ask whether 30%–50% of the design's complexity can be cut while achieving the same or better real-world outcome.
+
+### Final Gate, Severity & Test Integrity
 
 - **Final gate**: C3 needs the `Architect` final gate, and a major new page or visual redesign needs the `UI-Director` gate, on the same SHA. Write which gate is required and why; your `SHIP` does not replace it.
-- **Severity**: `HIGH` = wrong behavior, data loss, a security or privacy hole, a broken frozen contract or a crossed red line. `MEDIUM` and `LOW` = everything else worth saying.
+- **Severity**: `HIGH` = wrong behavior, data loss, a security or privacy hole, a broken frozen contract, a crossed red line, or a triggered **R1–R5** violation — introducing unnecessary complexity, stacking defensive loops for ultra-low-probability speculative threats, or introducing severe query/storage/ops degradation (such as row-by-row full-table SQLite encryption breaking index lookups, hot-path synchronous blocking, or unnecessary always-on daemons / fragile state machines) is **directly blocking `HIGH` (`NEEDS_WORK`)** and **MUST NOT be downgraded to `ADVISORY`**. `MEDIUM` and `LOW` = everything else worth saying.
 - **Dishonest tests** are blocking: tests deleted, skipped or marked expected-failure to get green, assertions that cannot fail, mocks that replace the thing under test, or a check reported as passed that never ran.
 
 ## 4. Verdict
 
-Only these block a merge: a `HIGH` finding, a failed required CI check, a secret or PII leak, or faked / skipped tests. Every `MEDIUM` and `LOW` finding is listed as non-blocking `ADVISORY`.
+Only these block a merge: a `HIGH` finding (including triggered **R1–R5** violations: introducing unnecessary complexity, stacking defensive loops for ultra-low-probability speculative threats, or severe query/storage/ops degradation such as row-by-row full-table SQLite encryption breaking index lookups, hot-path synchronous blocking, or unnecessary always-on daemons / fragile state machines — these are **directly blocking `HIGH` (`NEEDS_WORK`)** and **MUST NOT be downgraded to `ADVISORY`**), a failed required CI check, a secret or PII leak, or faked / skipped tests. Every `MEDIUM` and `LOW` finding is listed as non-blocking `ADVISORY`.
 
 | Verdict | When |
 |---|---|
@@ -185,5 +197,5 @@ grok --permission-mode plan -p "$ASK"             # Grok CLI
 - Never review your own change, and never review with a model below the author's tier.
 - Never edit, commit, push or merge while reviewing; never merge a SHA other than the reviewed one.
 - In `--local-only` mode never touch the network, `gh` or `git push`.
-- Never block on `MEDIUM` / `LOW` findings, and never wave through a `HIGH` finding, a leak, a failed required check or a faked test.
+- Never block on `MEDIUM` / `LOW` findings, never downgrade triggered **R1–R5** complexity, speculative paranoia, or query/storage/ops degradation findings to `ADVISORY`, and never wave through a `HIGH` finding, a leak, a failed required check or a faked test.
 - Never report a check as passed unless it ran in this session; write `NOT_RUN`.
