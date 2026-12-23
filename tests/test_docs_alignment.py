@@ -722,6 +722,8 @@ class AntiOverengineeringGateDocsTests(unittest.TestCase):
 class DecisionCardStandardDocsTests(unittest.TestCase):
     """Conversational & full-context human Decision Card writing standard stays intact and aligned."""
 
+    STALE_CARD_RE = re.compile(r"4-line|four-line|4\s*行(?:白話)?決策卡|四行(?:白話)?決策卡", re.IGNORECASE)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.task_loop = (SKILLS / "task-loop" / "SKILL.md").read_text(encoding="utf-8")
@@ -734,28 +736,65 @@ class DecisionCardStandardDocsTests(unittest.TestCase):
 
     def test_task_loop_defines_conversational_five_block_standard_and_bad_vs_good_example(self) -> None:
         sec2 = self.task_loop.split("## 2. Decision-Before-Ask Loop")[1].split("## 3. Scope Lock")[0]
+        # Verify headings AND substantive rule prose (not just headings)
         for needle in (
             "Human Decision Card Writing Standard (Conversational & Full-Context Decision Prompts)",
+            "real colleague",
             "15 seconds",
+            "scrolling back through hours of chat history",
             "Hard Red Lines",
             "No compressed engineering memo style",
-            "No bare internal identifiers",
+            "never write terse bullet-jargon",
+            "No bare internal identifiers as sole references",
+            "raw task IDs",
+            "commit SHAs",
+            "internal field codes",
             "No unexplained acronyms or bare file paths",
+            "translate technical terms into user-facing effects",
             "Mandatory 5 Self-Contained Context Blocks",
             "1. **What this is (Project + Original Goal)**",
+            "what we originally set out to achieve",
             "2. **Where we are, what happened, and real-world impact**",
+            "tangible impact on real users, live data, speed, or cost",
             "3. **What needs your call right now (one plain question)**",
+            "non-developer can understand it immediately",
             "4. **Real consequences of each option (plain-language trade-offs + recommendation)**",
+            "spell out what each option does, its upside, its cost or risk",
             "5. **Scope of this decision**",
-            "Bad vs. Good Decision Card Example",
-            "**Bad (",
-            "**Good (",
-            "Recommended",
+            "only to this task, to this project, or should be saved as a standing policy",
             "f-decide put",
+            "Bad vs. Good Decision Card Example",
         ):
-            self.assertIn(needle, sec2, f"task-loop §2 missing {needle!r}")
+            self.assertIn(needle, sec2, f"task-loop §2 missing substantive standard text {needle!r}")
 
-    def test_core_guides_and_templates_reference_conversational_decision_card_standard(self) -> None:
+        # Verify Bad vs. Good examples have real contrasting content and Good stays 15s-scannable (<=160 words)
+        bad_block = sec2.split("> **Bad (")[1].split("> **Good (")[0]
+        good_block = sec2.split("> **Good (")[1]
+        for anti_pattern in ("PR #4", "src/orders/store.py", "9a1b2c3"):
+            self.assertIn(anti_pattern, bad_block, f"Bad example should illustrate anti-pattern {anti_pattern!r}")
+        for good_signal in ("Online Store", "Your call", "Option A", "Recommended", "Option B", "Scope", "f-decide put"):
+            self.assertIn(good_signal, good_block, f"Good example missing {good_signal!r}")
+        self.assertNotIn("src/orders/store.py", good_block, "Good example must not leak bare file paths")
+        self.assertNotIn("PR #4", good_block, "Good example must not use bare PR numbers")
+        good_words = len(re.findall(r"\b\w+\b", good_block))
+        self.assertLessEqual(good_words, 160, f"Good example should stay concise for a 15s read (got {good_words} words)")
+
+    def test_zero_stale_four_line_decision_card_wording_across_repo(self) -> None:
+        """Prevent regressions back to the old 4-line Decision Card across docs, skills, templates, and bin/f-decide."""
+        targets = list(tracked_markdown()) + [
+            REPO / "bin" / "f-decide",
+            REPO / "templates" / "pattern-b" / "LOCAL-FACTORY-POINTER.md.example",
+            REPO / "templates" / "sre-webhook" / "sre-progress-payload.example.json",
+        ]
+        stale_hits = []
+        for path in targets:
+            text = path.read_text(encoding="utf-8")
+            m = self.STALE_CARD_RE.search(text)
+            if m:
+                stale_hits.append(f"{path.relative_to(REPO)}: {m.group(0)!r}")
+        self.assertEqual(stale_hits, [], f"Stale 4-line Decision Card wording found: {stale_hits}")
+
+    def test_core_guides_skills_and_templates_reference_conversational_decision_card_standard(self) -> None:
         anchor = "skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain"
         for label, text in (
             ("AGENT-README.md", self.agent_readme),
@@ -764,7 +803,10 @@ class DecisionCardStandardDocsTests(unittest.TestCase):
             ("docs/03-workflows.md", self.workflows),
         ):
             self.assertIn(anchor, text, f"{label} must cross-link to the task-loop §2 SSOT")
-            self.assertNotIn("4-line", text, f"{label} still has stale 4-line Decision Card wording")
+
+        for rel in ("skills/grill-me/SKILL.md", "skills/product-discovery/SKILL.md"):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIn("task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain", text, rel)
 
         for needle in ("15 秒", "這是哪件事", "對真實使用有什麼影響", "現在要拍板什麼", "每個選項的真實後果", "這次決定的生效範圍"):
             self.assertIn(needle, self.workflows, f"docs/03-workflows.md missing {needle!r}")
@@ -774,11 +816,17 @@ class DecisionCardStandardDocsTests(unittest.TestCase):
             "templates/pattern-b/RUNNER-GUARDRAILS.md",
             "templates/pattern-b/AGENTS.md",
             "templates/AGENTS.template.md",
+            "templates/orca-bots/BOT-SOUL-TEMPLATE.md",
+            "templates/orca-bots/ROSTER-MANIFEST.md",
             "templates/orca-bots/dispatcher/SOUL.md",
+            "templates/orca-bots/project-lead/SOUL.md",
+            "templates/orca-bots/architect/SOUL.md",
+            "templates/orca-bots/ui-director/SOUL.md",
+            "templates/orca-bots/helpdesk/SOUL.md",
             "templates/orca-bots/sre/SOUL.md",
         ):
             text = (REPO / rel).read_text(encoding="utf-8")
-            self.assertIn("conversational, full-context Decision Card", text.lower().replace("conversational, full-context decision card", "conversational, full-context Decision Card"), rel)
+            self.assertIn("conversational, full-context decision card", text.lower(), rel)
             self.assertIn("skills/task-loop/SKILL.md", text, f"{rel} must point to task-loop SSOT")
 
 

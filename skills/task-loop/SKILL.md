@@ -51,17 +51,13 @@ Whenever an agent pauses for human approval or a decision, write like a **real c
 > Choose: (A) partial col encrypt (Rec) / (B) full-row encrypt. Save policy?
 
 > **Good (conversational & self-contained — 15-second decision):**
-> **Project & Goal**: While building the **Online Store** order search feature so support staff can look up customer orders in under a second, we just ran into a design trade-off.
+> While building the **Online Store** order search so support staff can look up orders in under a second, we hit a privacy trade-off. Basic search works, and we are now protecting customer phone numbers and addresses. Encrypting every full order record breaks database indexing, forcing a full scan that slows lookup from instant to several seconds as orders grow.
 >
-> **Where We Are & Real-World Impact**: Basic search is working, and we are now adding privacy protection for customer phone numbers and addresses. If we encrypt every entire order record in the database, search can no longer use its index — every lookup would scan and decrypt the whole table, slowing order search from instant to several seconds as orders grow.
+> **Your call**: Should we encrypt only sensitive customer fields, or encrypt entire order records?
+> - **Option A — Encrypt only sensitive fields (Recommended)**: Order lookup stays instant while phone numbers and addresses stay encrypted; order dates and totals remain readable internally.
+> - **Option B — Encrypt entire records**: Hides all order columns, but slows search dramatically and requires a separate search index later.
 >
-> **Your Call**: Should we encrypt only the sensitive customer fields (keeping order lookup instant), or encrypt entire order rows and accept much slower search?
->
-> **Options & Consequences**:
-> - **Option A — Encrypt only sensitive customer fields (Recommended)**: Order numbers and status stay searchable at full speed, while phone numbers and addresses remain encrypted at rest. *Trade-off*: order dates and totals remain readable in the database metadata.
-> - **Option B — Encrypt every full order row**: Maximum obscurity at rest, even for non-sensitive fields. *Trade-off*: order search slows down dramatically as order volume grows and will require a separate search index later.
->
-> **Scope of This Decision**: Applies to this **Online Store** project — reply if you also want me to save this as a standing policy for all future database privacy work (`f-decide put`).
+> **Scope**: Applies to **Online Store** — reply if you want this saved as a standing policy (`f-decide put`).
 
 ## 3. Scope Lock, Engineering Craft & Root Hygiene (`spec` -> `dev`)
 - **Codemap First**: Read `docs/CODEMAP.md` (<=160 lines; refresh via `f-codemap . --write` only when adding/moving modules) before grepping blindly.

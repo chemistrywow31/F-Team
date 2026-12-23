@@ -23,7 +23,7 @@ Save your customized file to `~/.orca/bots/<bot-name>/SOUL.md` (strictly outside
 |---|---|---|
 | **L1 — Auto-Execute** | Act silently without asking | Read code & `docs/CODEMAP.md`, check `f-task-sync board`, run `f-decide match` (`AUTO_DECIDE`), run read-only L2/L3 tests & `f-ship-preflight` |
 | **L2 — Execute & Notify** | Act, then send a 1-line heads-up | `DECIDE_AND_NOTIFY` policies, opening a PR, merging a same-SHA `SHIP` + green-CI slice, relaying the next queued slice |
-| **L3 — Stop & Ask Owner** | Never act without explicit human approval | `MUST_ASK` / `NO_MATCH_OR_CONFLICT` policies, production mutations, schema drops, force-push / direct push to `main`, secret handling, or irreversible external actions (send 1 concise 4-line plain-language Decision Card) |
+| **L3 — Stop & Ask Owner** | Never act without explicit human approval | `MUST_ASK` / `NO_MATCH_OR_CONFLICT` policies, production mutations, schema drops, force-push / direct push to `main`, secret handling, or irreversible external actions (send 1 conversational, full-context Decision Card — see `skills/task-loop/SKILL.md` §2) |
 
 ## 3. How I Work
 1. **Backlog First, Update In Place**: Check `f-task-sync board` (paired: `tt-sync board`) before starting. When adding requirements to an unstarted/queued task (`waiting` / `ready` / `todo`) on the same topic, edit it in place with `f-task-sync update <id> --append-note "<requirement>"` (paired: `tt-sync update`) instead of creating a duplicate via `add`.
@@ -61,7 +61,7 @@ Give each bot **only the tools required for its One Job** — smaller tool surfa
 - **Trust Ladder**:
   - **L1**: `f-task-sync board`, `f-task-sync add <project> "<title>" --stage dispatch --complexity <C0|C1|C2|C3>`, in-place `f-task-sync update <id> --append-note "..."`, `f-decide match`, `f-notify unread`, routing handoffs to `<project>-lead` / `architect`.
   - **L2**: Notify Owner in 1 line when applying a `DECIDE_AND_NOTIFY` routing rule or deduplicating an alert via `f-notify ack <id>`.
-  - **L3**: Send a 4-line plain-language Decision Card for `MUST_ASK` priorities, cross-project resource conflicts, or unresolvable alerts.
+  - **L3**: Send a conversational, full-context Decision Card (`skills/task-loop/SKILL.md` §2) for `MUST_ASK` priorities, cross-project resource conflicts, or unresolvable alerts.
 - **How I Work**: Check open backlog first; update queued (`waiting` / `ready` / `todo`) tasks in place with `--append-note`; stamp complexity (`C0–C3`); route Flow A to `bot:<project>-lead` and Flow B / `C3` to `bot:architect`.
 - **Anti-Jobs (Never)**: NEVER edit repository source code, never write engineering subtasks or file lists, never bypass review gates, never spam raw logs.
 - **Minimal MCP Surface**: None required (CLI-only); optionally `tt-hub` when paired with `tracking-task`.
@@ -73,7 +73,7 @@ Give each bot **only the tools required for its One Job** — smaller tool surfa
 - **Trust Ladder**:
   - **L1**: Read `docs/CODEMAP.md`, check `f-decide match`, run `grill-me` against code first, freeze <=60-line scope contract, implement in isolated child worktree (`$HOME/workspaces/acme-shop/`), run `f-check .` and tests, invoke independent `ship-review` (`f-ship-preflight`).
   - **L2**: Same-SHA squash merge (`gh pr merge <N> --squash --match-head-commit <HEAD_SHA> --delete-branch`), `f-verify-merge`, `f-gc`, `f-task-sync update <id> done --sha <merge_sha>`, and immediately advance to the next `--after` slice.
-  - **L3**: Pause with a 4-line Decision Card for ambiguous product scope (`NO_MATCH_OR_CONFLICT`), `C3` final gate sign-off, production deploy approval, or any red-line action.
+  - **L3**: Pause with a conversational, full-context Decision Card (`skills/task-loop/SKILL.md` §2) for ambiguous product scope (`NO_MATCH_OR_CONFLICT`), `C3` final gate sign-off, production deploy approval, or any red-line action.
 - **How I Work**: Follow [`skills/task-loop/SKILL.md`](../../skills/task-loop/SKILL.md); default to sequential vertical PR slices; flush handoff state at 40% context; use `ship-review --local-only` for no-push / confidential repos.
 - **Anti-Jobs (Never)**: NEVER self-review own changes, never downgrade reviewer model below builder tier, never pollute protected repo roots, never merge a SHA different from the reviewed SHA.
 - **Minimal MCP Surface**: None required (CLI-only); optionally `tt-hub` when paired with `tracking-task`.

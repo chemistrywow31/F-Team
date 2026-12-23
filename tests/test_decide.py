@@ -55,16 +55,43 @@ class TestDecide(unittest.TestCase):
         # 1. Non-redline query on nonexistent DB -> NO_MATCH_OR_CONFLICT and DB file NOT created
         res = self.run_cli("match", "--project", "acme-shop", "--topic", "choose button border radius", "--json")
         self.assertEqual(res["outcome"], "NO_MATCH_OR_CONFLICT")
-        self.assertIn("1. Project & Context:", res["decision_card"])
-        self.assertIn("4. Save as Standing Policy?:", res["decision_card"])
+        for needle in (
+            "1. What This Is (Project & Original Goal):",
+            "2. Where We Are & Real-World Impact:",
+            "3. Your Call (One Plain Question):",
+            "4. Options & Real Consequences:",
+            "5. Scope of This Decision:",
+            "skills/task-loop/SKILL.md §2",
+        ):
+            self.assertIn(needle, res["decision_card"])
+        self.assertNotIn("4-line", res["decision_card"].lower())
         self.assertFalse(self.db.exists(), "match must never create or mutate DB")
 
         # 2. Security redline query triggers MUST_ASK even before init
         red = self.run_cli("match", "--project", "acme-shop", "--topic", "run production db migration", "--json")
         self.assertEqual(red["outcome"], "MUST_ASK")
         self.assertEqual(red["reason"], "security_redline")
-        self.assertIn("decision_card", red)
+        self.assertIn("5. Scope of This Decision:", red["decision_card"])
+        self.assertIn("skills/task-loop/SKILL.md §2", red["decision_card"])
         self.assertFalse(self.db.exists())
+
+        # 3. Plain-text CLI output for both MUST_ASK and NO_MATCH_OR_CONFLICT uses the 5-block draft header (never 4-Line)
+        for topic, expected_outcome in (
+            ("choose button border radius", "NO_MATCH_OR_CONFLICT"),
+            ("run production db migration", "MUST_ASK"),
+        ):
+            proc = subprocess.run(
+                [sys.executable, str(DECIDE), "--db", str(self.db), "match", "--project", "acme-shop", "--topic", topic],
+                env=self.env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn(f"OUTCOME: {expected_outcome}", proc.stdout)
+            self.assertIn("Conversational Full-Context Decision Card", proc.stdout)
+            self.assertIn("skills/task-loop/SKILL.md §2", proc.stdout)
+            self.assertIn("5. Scope of This Decision:", proc.stdout)
+            self.assertNotIn("4-line", proc.stdout.lower())
 
     def test_init_put_precedence_conflict_redline_override_supersede_and_stale(self) -> None:
         init1 = self.run_cli("init")

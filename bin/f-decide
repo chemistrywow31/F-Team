@@ -7,8 +7,8 @@ Implements the Decision-Before-Ask loop with zero third-party dependencies:
 3. Emits deterministic outcomes:
    - AUTO_DECIDE         (execute and cite 1 line)
    - DECIDE_AND_NOTIFY   (execute and send a brief heads-up)
-   - MUST_ASK            (pause and send a 4-line plain-language Decision Card)
-   - NO_MATCH_OR_CONFLICT(pause and send a 4-line plain-language Decision Card)
+   - MUST_ASK            (pause and send a conversational, full-context Decision Card; see skills/task-loop/SKILL.md §2)
+   - NO_MATCH_OR_CONFLICT(pause and send a conversational, full-context Decision Card; see skills/task-loop/SKILL.md §2)
 4. Supports policy distillation (`put`), atomic replacement (`supersede`),
    periodic staleness audit (`stale --days 90`), and review confirmation (`touch`).
 5. Automatically tracks `hit_count` and `last_hit_at` on primary policy matches
@@ -73,7 +73,7 @@ BASELINE_SECURITY_REDLINES: list[dict[str, str]] = [
         "category": "security_redline",
         "action": "MUST_ASK",
         "title": "Production mutation or irreversible deploy requires Owner approval",
-        "rule": "Run read-only preflight first, block with a 4-line Decision Card, and wait for explicit Owner approval before mutating production.",
+        "rule": "Run read-only preflight first, block with a conversational, full-context Decision Card, and wait for explicit Owner approval before mutating production.",
         "keywords": (
             "production,prod,prod deploy,db migration,drop table,truncate,rollback,restart prod,"
             "live cutover,正式機,正式環境,生產環境,不可逆,線上重啟,線上部署"
@@ -254,13 +254,15 @@ def _policy_matches_query(policy: dict, query_text: str, query_tokens: set[str])
 
 
 def format_decision_card(project: str, topic: str, recommended: str = "<Option A>", alternative: str = "<Option B>") -> str:
-    """Format the 4-line plain-language Decision Card (zero internal IDs, SHAs, or jargon)."""
+    """Format a 5-block conversational Decision Card draft scaffold (expand per skills/task-loop/SKILL.md §2)."""
     return "\n".join(
         [
-            f"1. Project & Context: {project} — {topic}",
-            "2. Blocking Question & Risk: <state the exact choice needed and the main downside if wrong>",
-            f"3. Recommended vs. Alternative: {recommended} (Recommended) vs. {alternative}",
-            "4. Save as Standing Policy?: Reply yes to remember this choice for future tasks (optional)",
+            f"1. What This Is (Project & Original Goal): While working on {project}, we ran into a decision about: {topic}.",
+            "2. Where We Are & Real-World Impact: <explain current progress, what happened, and tangible impact on users, live data, speed, or cost>",
+            "3. Your Call (One Plain Question): <state the core choice in plain language a non-developer can decide in 15 seconds>",
+            f"4. Options & Real Consequences: {recommended} (Recommended — <what it does, upside, trade-off>) vs. {alternative} (<what it does, upside, trade-off>)",
+            "5. Scope of This Decision: <this task only / this project / reply to save as a standing policy via f-decide put>",
+            "Note: Draft scaffold only — expand into natural colleague-style prose (zero bare internal IDs/SHAs/jargon/paths) per skills/task-loop/SKILL.md §2 before sending to a human.",
         ]
     )
 
@@ -590,7 +592,7 @@ def cmd_match(args: argparse.Namespace) -> int:
     if result.get("citation"):
         print(f"CITATION: {result['citation']}")
     if result.get("decision_card"):
-        print("\n--- 4-Line Plain-Language Decision Card ---")
+        print("\n--- Conversational Full-Context Decision Card (Draft — expand per skills/task-loop/SKILL.md §2) ---")
         print(result["decision_card"])
     return 0
 

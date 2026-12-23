@@ -34,10 +34,11 @@
         "rollback_ready": true
       },
       "decision_card": [
-        "1. Project & Context: acme-shop refund webhook update passed read-only preflight and is ready to deploy.",
-        "2. Blocking Question & Risk: Approve live rollout and service reload (~3s reconnect window; rollback artifact verified)?",
-        "3. Recommended vs. Alternative: Approve rollout now (Recommended) vs. defer until off-peak window.",
-        "4. Save as Standing Policy?: Production mutations always remain MUST_ASK under security redline."
+        "1. What This Is: While deploying the acme-shop automatic refund update so customers receive refunds without manual intervention, read-only preflight just passed.",
+        "2. Where We Are & Real-World Impact: Backup and rollback are verified; rolling out now reloads the live service with a ~3-second reconnect window for active checkouts.",
+        "3. Your Call: Should we deploy this refund update to production now, or wait for an off-peak window?",
+        "4. Options & Consequences: Option A — Deploy now (Recommended: fixes refund handling immediately with verified rollback; brief ~3s reconnect) vs. Option B — Defer to off-peak (avoids the 3s reconnect now, but refund automation stays delayed).",
+        "5. Scope: Applies to this rollout only; production mutations always remain MUST_ASK under security redline."
       ]
     },
     {

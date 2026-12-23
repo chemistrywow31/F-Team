@@ -201,7 +201,7 @@ f-task-sync update "$PR1" done --sha "$MERGE_SHA" --note "Merged and verified; P
 | **3. `dev`** | 在隔離 Worktree 實作單一切片、寫測試、維持 40% Context 交接；產物：乾淨 feature branch commit | C0：`Fast / Low`；C1：`Standard / Medium`；C2：`High / Medium-High`；C3：`High / Flagship`（`high`） | [`task-loop`](../skills/task-loop/SKILL.md) | `f-guard-safety.py`、`f-pre-commit`、`f-hook-lifecycle`、`f-codemap` |
 | **4. `test`** | 本地全倉 L2 靜態檢查、分級實測（主流程 + 異常 + 回歸 + 真瀏覽器）、誠實標註 `NOT_RUN`；產物：實測證據與 PR | `0-Token CLI`（L2 / 單測）＋ 與實作同級之模型（補測／修錯） | [`task-loop`](../skills/task-loop/SKILL.md) | `f-check`、`f-ship-preflight` |
 | **5. `review`** | 釘住 40 碼 `HEAD SHA` 做獨立唯讀審查，輸出 `VERDICT: SHIP \| NEEDS_WORK \| BLOCKED`（只擋 `HIGH`）；C3 加過 `Architect` 終審 | **絕不低於實作者等級**：C1 至少與作者同級（`low/medium`）；C2 `High`（`medium/high`）；C3 `High / Flagship`（`high`） | [`ship-review`](../skills/ship-review/SKILL.md) | `f-ship-preflight`（支援 `--local-only`）、`f-check` |
-| **6. `deploy`** (`sre`, `ship`) | 唯讀部署前檢（Preflight）→ 高危正式異動必 `block` 等 Owner 拍板 → 執行與健康驗真；產物：部署 SHA 與 `/health` 證據 | `0-Token CLI`（事件休眠／預檢）＋ `Standard / Medium`（異常判讀與 4 行決策卡） | [`task-loop`](../skills/task-loop/SKILL.md) | `f-notify`、`f-verify`（配對：`tt-sre`、`tt-sense`） |
+| **6. `deploy`** (`sre`, `ship`) | 唯讀部署前檢（Preflight）→ 高危正式異動必 `block` 等 Owner 拍板 → 執行與健康驗真；產物：部署 SHA 與 `/health` 證據 | `0-Token CLI`（事件休眠／預檢）＋ `Standard / Medium`（異常判讀與口語完整上下文決策卡） | [`task-loop`](../skills/task-loop/SKILL.md) | `f-notify`、`f-verify`（配對：`tt-sre`、`tt-sense`） |
 | **7. `done`** | Same-SHA Squash Merge、離線合併驗真、安全清理 Worktree／分支、萃取長期記憶、接力下一顆切片；產物：已驗真 `merge_sha` | `0-Token CLI`（合併驗真／清理／結案）＋ `Fast / Low`（記憶檢視） | [`memory-distill`](../skills/memory-distill/SKILL.md)、[`factory-setup-doctor`](../skills/factory-setup-doctor/SKILL.md) | `f-verify-merge`、`f-gc`、`f-task-sync`、`f-memory-distill`、`f-memory-distill-bg` |
 
 > **正在跑非軟體或客製流程（內容影音、研究分析、行銷、日常營運，或 3–8 站軟體變體）？**
@@ -232,7 +232,7 @@ f-task-sync update "$PR1" done --sha "$MERGE_SHA" --note "Merged and verified; P
 
 | 工作流能力 | 廠商內建捷徑（選配） | `F-Team` 跨執行器標準方案（4 家完全通用） | 適用範圍與說明 |
 |---|---|---|---|
-| **規格逐題拷問** | Antigravity 內建 `/grill-me` | [`skills/grill-me/SKILL.md`](../skills/grill-me/SKILL.md) | 沒裝 Antigravity 一樣跑完整決策樹、先查碼 + `f-decide match` + 4 行決策卡 |
+| **規格逐題拷問** | Antigravity 內建 `/grill-me` | [`skills/grill-me/SKILL.md`](../skills/grill-me/SKILL.md) | 沒裝 Antigravity 一樣跑完整決策樹、先查碼 + `f-decide match` + 口語完整上下文決策卡 |
 | **PR 審查與安全合併** | Claude Code 內建 `/ship` | [`skills/ship-review/SKILL.md`](../skills/ship-review/SKILL.md) + `f-ship-preflight` | 零 Claude 訂閱也具備釘住 40 碼 SHA、C1–C3 分級、`HIGH`-only 阻擋與 `--local-only` 零網路模式 |
 | **日常 7 階段執行迴圈** | — | [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md) | 四家共用同一套契約、切片、L2/L3、Same-SHA 合併與 40% 交接規範 |
 | **0→1 產品探索（Flow B）** | — | [`skills/product-discovery/SKILL.md`](../skills/product-discovery/SKILL.md) | 競品掃描 → 一頁式 `opportunity-brief.md` → `f-new-project` |
