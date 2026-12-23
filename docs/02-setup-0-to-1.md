@@ -7,13 +7,39 @@
 
 ## 1. 系統需求
 
-- **作業系統**：macOS 或 Linux（支援 POSIX/Bash）
+- **作業系統**：macOS、Linux（支援 POSIX/Bash），或 **Windows 上的 WSL2（Ubuntu / Linux）**（官方推薦且唯一支援完整工廠體驗的 Windows 環境）
 - **必備工具**：`git`、`python3`（3.10+，僅用標準函式庫，**不需要 `pip install` 任何執行期套件**）、`bash`
 - **推薦工具（L2 自動偵測與安全閘門使用）**：
   - Python：`ruff`（未裝時 `f-pre-commit` 自動降級至 `uvx ruff` 或 `python3 -m py_compile`）
   - Go：`go`、`gofmt`｜Node / TS：`node`、`npm`
   - GitHub 整合：`gh`（用於 `f-task-sync reconcile`、`f-gc --pr`、`f-new-project --gh-repo`）
   - 機密掃描：`gitleaks`（推薦於公開專案與零機密備份前執行）
+
+### 1.1 Windows 使用者：WSL2（Ubuntu / Linux）指南
+
+Windows 環境下，**WSL2（建議 Ubuntu / Linux）** 是官方推薦且唯一支援完整 F-Team 工廠體驗的執行環境。啟用 WSL2 後，後續安裝、驗證與日常開發流程與原生 Linux 完全一致。
+
+- **檔案系統位置（必放 WSL2 原生 ext4，嚴禁 `/mnt/c/...`）**：
+  - 所有 Git repo（例如 `~/workspaces/F-Team`）與本機設定／狀態目錄（`~/.config/f-team`、`~/.local/bin`、`~/.local/share/f-team`、`~/.cache/factory-tmp`）**必須位於 WSL2 原生 Linux ext4 檔案系統**（`$HOME` 下）。
+  - **嚴禁放在 `/mnt/c/...`（Windows DrvFs 掛載路徑）**：DrvFs 預設以 `0777` 呈現檔案權限，會破壞 `0600` 敏感檔案權限檢查並造成 `f-verify` 誤報，同時大幅降低 Git、SQLite 與大量小檔 I/O 效能。
+- **Coding CLI Runners、工具鏈與換行設定（全數安裝於 WSL2 內）**：
+  - Coding Agent CLI（Claude Code、Codex、Antigravity / Gemini CLI、Grok CLI）與必備／推薦工具（`git`、`python3`、`bash`、`gh`、`ruff`、`gitleaks`）應**直接安裝並執行於 WSL2 內**，使用 WSL2 內獨立的家目錄與認證狀態（例如於 WSL2 內完成 `gh auth login`），避免混用 Windows 端執行檔與 WSL2 端 Hook。
+  - **換行符保護**：本 repo 已透過 `.gitattributes` 將 `bin/*`、`*.sh` 與 `*.sh.example` 鎖定為 `text eol=lf`，防止 Windows 編輯器存成 CRLF 破壞 shebang；建議於 WSL2 內額外設定 `git config --global core.autocrlf input`。
+
+```bash
+# 於 WSL2 終端確認：工作目錄位於 Linux ext4（不可為 /mnt/c/...）
+pwd
+# 建議設定 LF 提交換行，並確認工具鏈皆指向 WSL2 原生路徑
+git config --global core.autocrlf input
+command -v git python3 bash gh ruff gitleaks
+```
+
+- **為何原生 Windows（PowerShell / CMD）與 Git Bash 暫不支援完整工廠流程**：
+  - **POSIX 檔案鎖**：背景記憶萃取與狀態寫入（例如 `f-memory-distill-bg`）依賴 POSIX `fcntl` 鎖定機制，原生 Windows 未提供相容 API。
+  - **POSIX 權限檢查**：設定檔、webhook 憑證與狀態檔依賴 `0600` 權限與 `os.fchmod` 鎖定，與 NTFS / DrvFs 權限語意不相容。
+  - **Bash 腳本與無副檔名執行檔**：`bin/f-*` 與 `install.sh` 依賴 POSIX shebang 與無副檔名可執行檔，無法直接在 PowerShell / CMD 作為原生指令運作。
+  - **Symlink 限制**：`f-bootstrap`、`install.sh` 與 Pattern B 規則掛載大量使用符號連結，原生 Windows 預設受限於系統管理員或開發人員模式權限。
+  - **安全守門語法邊界**：`f-guard-safety.py` 的命令剖析與攔截規則係針對 POSIX shell 語法設計，未涵蓋 PowerShell / CMD 專屬語法與繞過變體。
 
 ---
 

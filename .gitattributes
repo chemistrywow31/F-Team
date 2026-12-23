@@ -1,0 +1,5 @@
+# Enforce LF line endings for POSIX scripts and executables so Windows editors
+# never introduce CRLF that breaks shebangs (macOS / Linux / Windows WSL2).
+bin/* text eol=lf
+*.sh text eol=lf
+*.sh.example text eol=lf

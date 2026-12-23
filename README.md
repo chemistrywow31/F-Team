@@ -34,6 +34,14 @@
 
 ---
 
+## 支援平台（macOS · Linux · Windows WSL2）
+
+- **macOS / Linux**：原生支援。
+- **Windows**：官方推薦且唯一支援完整工廠體驗的環境為 **WSL2（Ubuntu / Linux）**。請將 repo 與所有設定／狀態目錄（`~/.config/f-team`、`~/.local/...`）放在 **WSL2 原生 Linux 檔案系統（ext4，例如 `~/workspaces/...`）**，**嚴禁放在 `/mnt/c/...`**（避免 DrvFs `0777` 權限破壞 `0600` 檢查、`f-verify` 誤報與效能低落）；Coding Agent CLI 與開發工具（`git`、`python3`、`gh`、`ruff`、`gitleaks`）亦請直接安裝於 WSL2 內（repo 已透過 `.gitattributes` 鎖定 LF 換行）。
+- **原生 Windows（PowerShell / CMD）與 Git Bash**：暫不支援完整工廠流程（因工具鏈依賴 POSIX `fcntl` 檔案鎖、`0600`/`os.fchmod` 權限檢查、Bash 與無副檔名執行檔、symlink 及 POSIX shell 安全守門）。完整說明見 [`docs/02-setup-0-to-1.md`](docs/02-setup-0-to-1.md)。
+
+---
+
 ## 為什麼要這樣用
 
 - **確定的事不花 Token**：語法、機密、合併驗真、清理這類有標準答案的檢查，全部交給本機工具，模型額度留給真正需要思考的地方。
@@ -97,6 +105,7 @@ flowchart LR
 | 想知道 | 看這裡 |
 |---|---|
 | 裝完之後怎麼開始（3 種模式、專案導入、7 階段矩陣、跨執行器對等） | [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) |
+| 系統需求、從零安裝與 Windows（WSL2）指南 | [`docs/02-setup-0-to-1.md`](docs/02-setup-0-to-1.md) |
 | 交給 Agent 的完整建置與操作入口 | [`AGENT-README.md`](AGENT-README.md) |
 | 架構與設計理念 | [`docs/01-architecture.md`](docs/01-architecture.md) |
 | 工作流（7 階段、決策、C0–C3、合併） | [`docs/03-workflows.md`](docs/03-workflows.md) |
