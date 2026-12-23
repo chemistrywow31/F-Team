@@ -64,6 +64,11 @@ flowchart LR
     Flow -. 選配 .-> TT["tracking-task（tt）<br/>實況看板 · 背景感知 · 跨機 Hub"]
 ```
 
+> **自訂 3–8 站動態流水線（[`pipeline-builder`](skills/pipeline-builder/SKILL.md)）**：預設 7 站僅為軟體 **Default Preset**，軟體變體與非軟體領域（內容影音、研究、營運）皆可透過 5 題訪談客製流程。
+> - **啟動句範例**：對 Agent 說「`請照 pipeline-builder skill 替 <project> 設計自訂流水線`」即可開始 5 題訪談。
+> - **寫入路徑**：獨立使用寫入 `~/.config/f-team/pipelines/<id>.json`；配對 `tt` 寫入 `~/.config/tt/pipelines.json`（Schema v1 熱更新）。
+> - **範本入口（4 套）**：[`templates/pipelines/`](templates/pipelines/)（預設軟體 7 站＋內容創作 5 站、研究分析 4 站、AI 影音 8 站等非軟體範本）。
+
 | 核心機制 | 它是什麼 | 你得到什麼 |
 |---|---|---|
 | **Harness** | 把規則、Hook、Skills 與 `f-*` 指令掛進各家 Coding Agent 的那一層。一條指令冪等安裝，一條指令唯讀健檢。 | 同一套紀律跨四種執行器；沒裝的執行器自動略過。 |
@@ -87,7 +92,7 @@ flowchart LR
 | [`ship-review`](skills/ship-review/SKILL.md) | PR 或本機分支要審查、要合併時。四種執行器走同一套流程，不需要 Claude 訂閱；先跑 0-Token 的 `f-ship-preflight` 釘住版本。 | 開一個新對話說「用 `ship-review` 審 PR 12」；保密或不可推送的專案加 `--local-only`（零網路、零推送）。 |
 | [`product-discovery`](skills/product-discovery/SKILL.md) | 有新點子、要從零開一個產品。 | 給主題，審一頁機會簡報，決定做不做。 |
 | [`grill-me`](skills/grill-me/SKILL.md) | 規格還模糊，想先被問清楚。 | 逐題回答（每題都附建議答案）。 |
-| [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 做非軟體流程（內容影音、研究、營運）或想自訂 3–8 站流水線（預設 7 站僅為軟體開箱範本，非寫死上限）。 | 回答五題跨領域訪談，輸出與 `tt` Schema v1 雙向相容的藍圖 JSON。 |
+| [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 軟體變體或非軟體流程（內容影音、研究、營運）自訂 3–8 站動態流水線（7 站僅為 Default Preset，4 套範本見 [`templates/pipelines/`](templates/pipelines/)）。 | 說「請照 `pipeline-builder` skill 替 `<project>` 設計自訂流水線」完成 5 題訪談，寫入 `~/.config/f-team/pipelines/<id>.json` 或配對 `~/.config/tt/pipelines.json`。 |
 
 ---
 
