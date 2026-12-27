@@ -30,6 +30,18 @@ f-decide match --project <project> --topic "<decision question>"
 - Matching a clear primary policy automatically increments `hit_count` and `last_hit_at` (with a 30s identical-query dedupe guard); pass `--no-record-hit` for dry-run/test inspection (`--record-hit` is kept for backward compatibility).
 - Periodically audit standing policies for staleness (`f-decide stale --days 90`).
 
+### Paired Tracker State Sync (When Paired with `tt`)
+In any session (including plain chat without a bot wrapper), never leave a task stuck in `running` once you pause and hand the ball to the Owner. Keep the tracker state aligned with who is acting right now:
+
+| Situation | Target State | Paired Command (`tt-sync`) | Why It Matters |
+|---|---|---|---|
+| Needs Owner decision to proceed (`MUST_ASK` / Decision Card) | `decision` | `tt-sync update <id> decision --question "<plain question>" --option "Option A::<trade-offs>" --option "Option B::<trade-offs>"` (optional: `--reason`, `--recommend`, `--fallback`) | Surfaces the task in Needs Approval instead of leaving it stuck in `running`. |
+| Work finished; waiting on Owner trial/review, external reply, or schedule | `waiting` | `tt-sync update <id> waiting --wait-for "<reason>" --note "<summary>"` | Releases the project's active slot so ready tasks are not blocked by `project_busy`. |
+| An agent or worker is genuinely actively executing | `running` | `tt-sync update <id> running` (or an active stage such as `dev`) | Reserves the project slot only for real active work. |
+
+- **Leaving `decision` after the Owner replies in chat**: transition the task out of `decision` via `tt-sync update <id> <running|waiting|done>` (and save any standing policy with `tt-mem put` / `f-decide put`). Moving a task out of `decision` in `tt` automatically retires any unanswered `open` decision card, so stale cards never linger in Needs Approval.
+- **Standalone (`F-Team` without `tt`)**: use `f-task-sync update <id> decision --note "<summary>"`, `f-task-sync update <id> waiting --wait-for "<reason>" --note "<summary>"`, or `f-task-sync update <id> running` (`--question` and `--option` are `tt-sync` flags).
+
 ### Human Decision Card Writing Standard (Conversational & Full-Context Decision Prompts)
 Whenever an agent pauses for human approval or a decision, write like a **real colleague giving a quick verbal briefing** (e.g., *"While working on X, we just ran into..."*) so a busy Owner can understand the full situation and decide confidently in **15 seconds** — without switching into engineering mode or scrolling back through hours of chat history.
 

@@ -859,6 +859,80 @@ class DecisionCardStandardDocsTests(unittest.TestCase):
             self.assertIn("skills/task-loop/SKILL.md", text, f"{rel} must point to task-loop SSOT")
 
 
+class PairedTrackerStateSyncDocsTests(unittest.TestCase):
+    """Paired `tt` three-state sync (`decision` / `waiting` / `running`) stays aligned across rules, skills, and docs."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.guardrails = (REPO / "templates" / "pattern-b" / "RUNNER-GUARDRAILS.md").read_text(encoding="utf-8")
+        cls.pointer = (REPO / "templates" / "pattern-b" / "LOCAL-FACTORY-POINTER.md.example").read_text(encoding="utf-8")
+        cls.task_loop = (SKILLS / "task-loop" / "SKILL.md").read_text(encoding="utf-8")
+        cls.pairing = (REPO / "docs" / "PAIRING-WITH-TRACKING-TASK.md").read_text(encoding="utf-8")
+        cls.llm_ops = (REPO / "docs" / "LLM-OPERATIONS.md").read_text(encoding="utf-8")
+        cls.workflows = (REPO / "docs" / "03-workflows.md").read_text(encoding="utf-8")
+
+    def test_runner_guardrails_and_pointer_enforce_three_state_paired_sync(self) -> None:
+        self.assertIn(self.guardrails.strip(), self.pointer)
+        rule3 = next(line for line in self.guardrails.splitlines() if line.startswith("3. "))
+        for needle in (
+            "Decision-Before-Ask",
+            "tt-sync update <id> decision --question",
+            "--option",
+            "tt-sync update <id> waiting",
+            "project_busy",
+            "`running`",
+            "automatically retires any unanswered `open` decision card",
+        ):
+            self.assertIn(needle, rule3, f"RUNNER-GUARDRAILS.md rule 3 missing {needle!r}")
+
+    def test_task_loop_section_2_defines_paired_three_state_sync_and_decision_retire(self) -> None:
+        sec2 = self.task_loop.split("## 2. Decision-Before-Ask Loop")[1].split("## 3. Scope Lock")[0]
+        for needle in (
+            "Paired Tracker State Sync",
+            "tt-sync update <id> decision --question",
+            "--option",
+            "tt-sync update <id> waiting --wait-for",
+            "project_busy",
+            "tt-sync update <id> running",
+            "Leaving `decision`",
+            "automatically retires any unanswered `open` decision card",
+            "f-task-sync update <id> decision --note",
+        ):
+            self.assertIn(needle, sec2, f"task-loop §2 missing {needle!r}")
+
+    def test_pairing_llm_ops_and_workflows_stay_aligned_on_three_states(self) -> None:
+        for rel, text, extra in (
+            ("docs/PAIRING-WITH-TRACKING-TASK.md", self.pairing, ("待批准", "自動收斂未回答的 `open` 決策卡")),
+            ("docs/LLM-OPERATIONS.md", self.llm_ops, ("--recommend", "automatically retires any unanswered `open` decision card")),
+            ("docs/03-workflows.md", self.workflows, ("待批准", "自動收斂未回答的 `open` 決策卡")),
+        ):
+            for needle in (
+                "tt-sync update <id> decision --question",
+                "--option",
+                "tt-sync update <id> waiting --wait-for",
+                "project_busy",
+                "`running`",
+                *extra,
+            ):
+                self.assertIn(needle, text, f"{rel} missing {needle!r}")
+
+    def test_state_sync_docs_stay_leak_free(self) -> None:
+        forbidden = (
+            ("personal-home-path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")),
+            ("internal-decision-id", re.compile(r"\bdec_\d{8}_[a-z0-9]+\b", re.IGNORECASE)),
+        )
+        for rel, text in (
+            ("templates/pattern-b/RUNNER-GUARDRAILS.md", self.guardrails),
+            ("templates/pattern-b/LOCAL-FACTORY-POINTER.md.example", self.pointer),
+            ("skills/task-loop/SKILL.md", self.task_loop),
+            ("docs/PAIRING-WITH-TRACKING-TASK.md", self.pairing),
+            ("docs/LLM-OPERATIONS.md", self.llm_ops),
+            ("docs/03-workflows.md", self.workflows),
+        ):
+            for label, pat in forbidden:
+                self.assertIsNone(pat.search(text), f"{rel} leaked forbidden pattern [{label}]")
+
+
 class ReleaseDocsTests(unittest.TestCase):
     def test_version_and_upgrade_checklist(self):
         version = (REPO / "VERSION").read_text().strip()
