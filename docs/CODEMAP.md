@@ -37,4 +37,4 @@
 | `(root)` | 1 (.sh) | `install.sh` (record_version, usage, run_step, link_item) |
 | `lib` | 1 (.py) | `distill_core.py` (repo_root, read_version, home_dir, config_root) |
 
-<!-- CODEMAP_META schema=2 source_count=19 parsed_count=19 fallback_count=0 excluded_count=96 uncovered_count=0 tree_sha256=c38b09e4ad5612a4 langs=py,sh -->
+<!-- CODEMAP_META schema=2 source_count=19 parsed_count=19 fallback_count=0 excluded_count=96 uncovered_count=0 tree_sha256=c38b09e4ad5612a4 auto_sha256=d15b68c9b5258494 langs=py,sh -->

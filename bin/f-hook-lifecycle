@@ -81,7 +81,7 @@ TAIL_BYTES = 512 * 1024
 POST_TOOL_THROTTLE_SEC = 20
 OPEN_STATES = ("running", "review", "decision", "ready", "waiting", "blocked", "draft")
 CODEMAP_META_RE = re.compile(
-    r"^<!-- CODEMAP_META schema=(\d+) source_count=(\d+)\b.*?\blangs=([^\s]+) -->$"
+    r"^<!-- CODEMAP_META schema=(\d+) source_count=(\d+)\b.*?\bauto_sha256=[0-9a-f]{16}\b.*?\blangs=([^\s]+) -->$"
 )
 
 

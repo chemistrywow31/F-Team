@@ -184,38 +184,19 @@ SHADER_UNIFORM_RE = re.compile(r"^\s*uniform\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)")
 SHADER_FUNC_RE = re.compile(r"^(?:void|float|int|uint|bool|vec[234]|ivec[234]|mat[234])\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 EXPORT_PRESET_NAME_RE = re.compile(r'^name="([^"]+)"')
 
-# Strict v1/v2 outside-marker grammar patterns (H1 + H8)
-_EXC_CAT = (
-    r"(?:godot_sidecars|config_excluded|ignored_dirs|tests|dotfiles|metadata|"
-    r"lock_and_config|docs_and_config|media_and_binary|config_ignored_ext)"
-)
-_LANG_TOK = r"(?:\.[A-Za-z0-9_.%+~-]+|make|docker|just|godot|\(noext\))"
-_FILES_COL = (
-    rf"(?:\d+(?: \((?:{_LANG_TOK}|\d+ {_LANG_TOK}(?:, \d+ {_LANG_TOK})?(?:, \.\.\.)?)\))?)"
-)
-_PLAIN_SYM = r"[\w.:?!/@+-]+(?:\([\w.:+-]+\))?"
-_PREFIXED_SPACED_SYM = (
-    r"(?:(?:main|preset|script):[\w.:/?!@+-]+(?: [\w.:/?!@+-]+)*"
-    r"|root:[\w.:@+-]+(?: [\w.:@+-]+)*\([\w.:+-]+\))"
-)
-_SYM = rf"(?:{_PREFIXED_SPACED_SYM}|{_PLAIN_SYM})"
-_FILE_ITEM = rf"`[^`|]+`(?: \({ _SYM }(?:, { _SYM })*\))?"
-
-KNOWN_TITLE_RE = re.compile(r"^# .+ — Architecture & Helper Map \(CODEMAP\)$")
-KNOWN_PURPOSE_LINE = "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass."
-KNOWN_REFRESH_RE = re.compile(
-    r"^> \*\*Refresh\*\*: `f-codemap \. --write` "
-    r"\((?:run only when adding/moving modules or helpers|verify with `f-codemap \. --check`); strict <=\d+ lines\)\.$"
-)
-KNOWN_COVERAGE_RE = re.compile(
-    rf"^> \*\*Coverage\*\*: \d+ source\(s\) \(\d+ parsed, \d+ fallback, "
-    rf"(?:0 excluded|[1-9]\d* excluded \[{_EXC_CAT}=\d+(?:, {_EXC_CAT}=\d+)*(?:, \.\.\.)?\]), "
-    rf"\d+ uncovered\) · langs: [^\s]+$"
-)
+# v2 footer fingerprint (auto_sha256 verifies all generator-owned bytes outside MANUAL_NOTES)
 META_RE = re.compile(
     r"^<!-- CODEMAP_META schema=(\d+) source_count=(\d+) parsed_count=(\d+) "
     r"fallback_count=(\d+) excluded_count=(\d+) uncovered_count=(\d+) "
-    r"tree_sha256=([0-9a-f]{16}) langs=([^\s]+) -->$"
+    r"tree_sha256=([0-9a-f]{16}) auto_sha256=([0-9a-f]{16}) langs=([^\s]+) -->$"
+)
+
+# Legacy v1 (no CODEMAP_META) structural patterns — exact match for pre-v2 F-Team output
+KNOWN_TITLE_RE = re.compile(r"^# .+ — Architecture & Helper Map \(CODEMAP\)$")
+KNOWN_PURPOSE_LINE = "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass."
+V1_REFRESH_RE = re.compile(
+    r"^> \*\*Refresh\*\*: `f-codemap \. --write` "
+    r"\(run only when adding/moving modules or helpers; strict <=\d+ lines\)\.$"
 )
 SEC_MANUAL = "## 1. Manual Architecture Notes"
 SEC_ENTRYPOINTS = "## 2. Entrypoints"
@@ -223,23 +204,12 @@ SEC_SHARED = "## 3. Shared Modules & Reusable Helpers (Check Before Writing New 
 SEC_INDEX = "## 4. Module Index (Directory -> Representative Files & Symbols)"
 SEC_FALLBACK = "## 5. Unknown-Language Files (Filename Fallback)"
 
-ENTRYPOINT_ROW_RE = re.compile(r"^- `[^`]+`$")
-SHARED_DATA_ROW_RE = re.compile(rf"^\| `[^`|]+` \| `(?:{_SYM}(?:, {_SYM})*)?` \|$")
-INDEX_DATA_ROW_RE = re.compile(
-    rf"^\| `[^`|]+` \| {_FILES_COL} \| {_FILE_ITEM}(?:; {_FILE_ITEM})* \|$"
-)
-INDEX_OVERFLOW_ROW_RE = re.compile(
-    r"^\| \*\(remaining \d+ smaller dirs\)\* \| (?:—|\d+) \| Inspect with `ls` / `rg` as needed \|$"
-)
-INDEX_EMPTY_ROW_RE = re.compile(
-    r"^\| \*\(no source files yet\)\* \| 0 \| Add source files and re-run `f-codemap \. --write` \|$"
-)
-FALLBACK_DATA_ROW_RE = re.compile(
-    rf"^\| `[^`|]+` \| {_FILES_COL} \| `[^`|]+`(?:; `[^`|]+`)* \|$"
-)
-FALLBACK_OVERFLOW_ROW_RE = re.compile(
-    r"^\| \*\(remaining \d+ fallback files\)\* \| \d+ \| "
-    r"(?:Raise `max_lines` in `\.codemap\.json` to list all|Inspect with `f-codemap \. --doctor --json`) \|$"
+V1_ENTRYPOINT_ROW_RE = re.compile(r"^- `[^`|]+`$")
+V1_SHARED_ROW_RE = re.compile(r"^\| `[^`|]+` \| `([^`|]*)` \|$")
+V1_INDEX_ROW_RE = re.compile(r"^\| `[^`|]+` \| \d+ \| (.+) \|$")
+V1_INDEX_ITEM_RE = re.compile(r"^`[^`|]+`(?: \(([^()]+)\))?$")
+V1_INDEX_OVERFLOW_RE = re.compile(
+    r"^\| \*\(remaining \d+ smaller dirs\)\* \| — \| Inspect with `ls` / `rg` as needed \|$"
 )
 
 ENTRYPOINT_NAMES = frozenset({
@@ -717,7 +687,7 @@ def extract_gd_symbols(text: str) -> list[str]:
         if m := GD_CLASS_RE.match(line):
             cls.append(m.group(1))
         elif m := GD_EXTENDS_RE.match(line):
-            extends = _norm_sym_token(m.group(1).strip('"'))
+            extends = m.group(1).strip().strip('"')
         elif m := GD_SIGNAL_RE.match(line):
             sigs.append(f"sig:{m.group(1)}")
         elif m := GD_FUNC_RE.match(line):
@@ -728,19 +698,15 @@ def extract_gd_symbols(text: str) -> list[str]:
     return _dedupe(cls + ext_list + funcs + sigs)
 
 
-def _norm_sym_token(raw: str) -> str:
-    return re.sub(r"\s+", "_", raw.strip())
-
-
 def extract_tscn_symbols(text: str) -> list[str]:
     syms: list[str] = []
     for line in text.splitlines():
         if m := TSCN_ROOT_RE.match(line):
-            root_name = _norm_sym_token(m.group(1))
-            root_type = _norm_sym_token(m.group(2) or "Node")
+            root_name = m.group(1).strip()
+            root_type = (m.group(2) or "Node").strip()
             syms.append(f"root:{root_name}({root_type})")
         elif m := TSCN_EXT_GD_RE.match(line):
-            syms.append(f"script:{_norm_sym_token(Path(m.group(1)).name)}")
+            syms.append(f"script:{Path(m.group(1)).name}")
     return _dedupe(syms)
 
 
@@ -750,9 +716,9 @@ def extract_tres_symbols(text: str) -> list[str]:
         if m := TRES_HEAD_RE.match(line):
             attrs = dict(ATTR_RE.findall(m.group(1)))
             if attrs.get("script_class"):
-                syms.append(_norm_sym_token(attrs["script_class"]))
+                syms.append(attrs["script_class"].strip())
             if attrs.get("type"):
-                syms.append(_norm_sym_token(attrs["type"]))
+                syms.append(attrs["type"].strip())
             break
     return _dedupe(syms)
 
@@ -793,8 +759,8 @@ def parse_project_godot(text: str) -> tuple[list[str], str, list[tuple[str, str]
                 autoloads.append((k, clean))
     syms: list[str] = []
     if main_scene:
-        syms.append(f"main:{_norm_sym_token(Path(main_scene).name)}")
-    syms.extend(f"autoload:{_norm_sym_token(name)}" for name, _ in autoloads)
+        syms.append(f"main:{Path(main_scene).name}")
+    syms.extend(f"autoload:{name}" for name, _ in autoloads)
     return _dedupe(syms), main_scene, autoloads
 
 
@@ -802,7 +768,7 @@ def parse_export_presets(text: str) -> list[str]:
     syms: list[str] = []
     for line in text.splitlines():
         if m := EXPORT_PRESET_NAME_RE.match(line.strip()):
-            syms.append(f"preset:{_norm_sym_token(m.group(1))}")
+            syms.append(f"preset:{m.group(1).strip()}")
     return _dedupe(syms) or ["export-presets"]
 
 
@@ -1074,7 +1040,7 @@ def scan_repo(
         existing_syms = shared_map.get(auto_rel, [])
         item = indexed_by_rel.get(auto_rel)
         base_syms = list(item.symbols[:5]) if item else []
-        merged = _dedupe([f"autoload:{_norm_sym_token(auto_name)}", *existing_syms, *base_syms])
+        merged = _dedupe([f"autoload:{auto_name}", *existing_syms, *base_syms])
         shared_map[auto_rel] = merged[:6]
 
     entrypoints = _dedupe(entrypoints)
@@ -1118,6 +1084,11 @@ def scan_repo(
 # ---------------------------------------------------------------------------
 
 
+def compute_auto_sha256(before_bytes: bytes, after_body_bytes: bytes) -> str:
+    """Cryptographic fingerprint of all generator-owned raw bytes outside MANUAL_NOTES."""
+    return hashlib.sha256(before_bytes + b"\x00" + after_body_bytes).hexdigest()[:16]
+
+
 def parse_meta_line(line: str) -> dict[str, object] | None:
     m = META_RE.match(line.strip())
     if not m:
@@ -1130,125 +1101,94 @@ def parse_meta_line(line: str) -> dict[str, object] | None:
         "excluded_count": int(m.group(5)),
         "uncovered_count": int(m.group(6)),
         "tree_sha256": m.group(7),
-        "langs": m.group(8),
+        "auto_sha256": m.group(8),
+        "langs": m.group(9),
     }
 
 
-def _validate_outside_before(before_lines: list[tuple[int, str]]) -> str | None:
-    """Strictly validate lines before MANUAL_NOTES_START against v1/v2 header grammar."""
-    non_blank = [(ln_no, txt.strip()) for ln_no, txt in before_lines if txt.strip()]
-    if len(non_blank) < 4:
-        return "missing mandatory f-codemap header lines before MANUAL_NOTES_START"
-    ln0, title = non_blank[0]
-    if not KNOWN_TITLE_RE.match(title):
-        return f"line {ln0}: unrecognized title format ({title[:80]!r})"
-    ln1, purpose = non_blank[1]
-    if purpose != KNOWN_PURPOSE_LINE:
-        return f"line {ln1}: customized or unrecognized Purpose line ({purpose[:80]!r})"
-    ln2, refresh = non_blank[2]
-    if not KNOWN_REFRESH_RE.match(refresh):
-        return f"line {ln2}: customized or unrecognized Refresh line ({refresh[:80]!r})"
-    idx = 3
-    if idx < len(non_blank) and non_blank[idx][1].startswith("> **Coverage**:"):
-        ln_cov, cov = non_blank[idx]
-        if not KNOWN_COVERAGE_RE.match(cov):
-            return f"line {ln_cov}: unrecognized Coverage line ({cov[:80]!r})"
-        idx += 1
-    if idx >= len(non_blank) or non_blank[idx][1] != SEC_MANUAL:
-        bad_ln, bad_txt = non_blank[idx] if idx < len(non_blank) else (ln2, "<EOF>")
-        return f"line {bad_ln}: expected '{SEC_MANUAL}', found {bad_txt[:80]!r}"
-    if idx + 1 < len(non_blank):
-        bad_ln, bad_txt = non_blank[idx + 1]
-        return f"line {bad_ln}: unexpected content before MANUAL_NOTES_START ({bad_txt[:80]!r})"
-    return None
+def _is_v1_shared_row(txt: str) -> bool:
+    m = V1_SHARED_ROW_RE.match(txt)
+    if not m:
+        return False
+    syms_raw = m.group(1)
+    return not syms_raw or all(tok.isidentifier() for tok in syms_raw.split(", "))
 
 
-def _validate_outside_after(after_lines: list[tuple[int, str]]) -> tuple[str | None, dict[str, object] | None]:
-    """Strictly validate lines after MANUAL_NOTES_END against v1/v2 section & row grammar."""
-    non_blank = [(ln_no, txt.strip()) for ln_no, txt in after_lines if txt.strip()]
-    meta: dict[str, object] | None = None
+def _is_v1_index_row(txt: str) -> bool:
+    if V1_INDEX_OVERFLOW_RE.match(txt):
+        return True
+    m = V1_INDEX_ROW_RE.match(txt)
+    if not m:
+        return False
+    for item in m.group(1).split("; "):
+        im = V1_INDEX_ITEM_RE.match(item)
+        if not im:
+            return False
+        if im.group(1) is not None and not all(tok.isidentifier() for tok in im.group(1).split(", ")):
+            return False
+    return True
 
-    # Only the UNIQUE last non-blank line outside MANUAL_NOTES may be CODEMAP_META
-    meta_positions = [(ln_no, txt) for ln_no, txt in non_blank if txt.startswith("<!-- CODEMAP_META")]
-    if len(meta_positions) > 1:
-        return f"line {meta_positions[1][0]}: duplicate CODEMAP_META comment outside MANUAL_NOTES", None
-    if len(meta_positions) == 1:
-        m_ln, m_txt = meta_positions[0]
-        if m_ln != non_blank[-1][0]:
-            return f"line {m_ln}: CODEMAP_META must be the last non-blank line of the file", None
-        parsed_meta = parse_meta_line(m_txt)
-        if parsed_meta is None:
-            return f"line {m_ln}: malformed CODEMAP_META footer ({m_txt[:80]!r})", None
-        meta = parsed_meta
-        non_blank = non_blank[:-1]
 
-    sec_order = {SEC_ENTRYPOINTS: 2, SEC_SHARED: 3, SEC_INDEX: 4, SEC_FALLBACK: 5}
+def _validate_legacy_v1(before_lines: list[tuple[int, str]], after_lines: list[tuple[int, str]]) -> str | None:
+    """Strictly verify a pre-v2 (no CODEMAP_META) file matches genuine historical F-Team v1 output."""
+    pre = [(ln_no, txt.strip()) for ln_no, txt in before_lines if txt.strip()]
+    if len(pre) != 4:
+        return "outside-marker header does not match legacy F-Team v1 format"
+    if not KNOWN_TITLE_RE.match(pre[0][1]):
+        return f"line {pre[0][0]}: unrecognized title format ({pre[0][1][:80]!r})"
+    if pre[1][1] != KNOWN_PURPOSE_LINE:
+        return f"line {pre[1][0]}: customized or unrecognized Purpose line ({pre[1][1][:80]!r})"
+    if not V1_REFRESH_RE.match(pre[2][1]):
+        return f"line {pre[2][0]}: customized or unrecognized Refresh line ({pre[2][1][:80]!r})"
+    if pre[3][1] != SEC_MANUAL:
+        return f"line {pre[3][0]}: expected '{SEC_MANUAL}', found {pre[3][1][:80]!r}"
+
+    post = [(ln_no, txt.strip()) for ln_no, txt in after_lines if txt.strip()]
+    sec_order = {SEC_ENTRYPOINTS: 2, SEC_SHARED: 3, SEC_INDEX: 4}
     current_sec = ""
     last_order = 1
-    table_step = 0  # 0=expect header, 1=expect sep, 2=expect data rows
-
-    for ln_no, txt in non_blank:
+    table_step = 0
+    for ln_no, txt in post:
         if txt in sec_order:
             order = sec_order[txt]
             if order <= last_order:
-                return f"line {ln_no}: duplicate or out-of-order section {txt!r}", None
-            if current_sec in (SEC_SHARED, SEC_INDEX, SEC_FALLBACK) and table_step < 2:
-                return f"line {ln_no}: incomplete table in section {current_sec!r}", None
+                return f"line {ln_no}: duplicate or out-of-order section {txt!r}"
+            if current_sec in (SEC_SHARED, SEC_INDEX) and table_step < 2:
+                return f"line {ln_no}: incomplete table in section {current_sec!r}"
             current_sec = txt
             last_order = order
             table_step = 0
             continue
-
         if not current_sec:
-            return f"line {ln_no}: custom content outside MANUAL_NOTES ({txt[:80]!r})", None
-
+            return f"line {ln_no}: custom content outside MANUAL_NOTES ({txt[:80]!r})"
         if current_sec == SEC_ENTRYPOINTS:
-            if not ENTRYPOINT_ROW_RE.match(txt):
-                return f"line {ln_no}: unrecognized Entrypoints line ({txt[:80]!r})", None
+            if not V1_ENTRYPOINT_ROW_RE.match(txt):
+                return f"line {ln_no}: unrecognized Entrypoints line ({txt[:80]!r})"
         elif current_sec == SEC_SHARED:
             if table_step == 0:
                 if txt != "| Module | Exported Symbols |":
-                    return f"line {ln_no}: unexpected Shared Modules table header ({txt[:80]!r})", None
+                    return f"line {ln_no}: unexpected Shared Modules table header ({txt[:80]!r})"
                 table_step = 1
             elif table_step == 1:
                 if txt != "|---|---|":
-                    return f"line {ln_no}: unexpected Shared Modules table separator ({txt[:80]!r})", None
+                    return f"line {ln_no}: unexpected Shared Modules table separator ({txt[:80]!r})"
                 table_step = 2
-            else:
-                if not SHARED_DATA_ROW_RE.match(txt):
-                    return f"line {ln_no}: unrecognized Shared Modules row ({txt[:80]!r})", None
+            elif not _is_v1_shared_row(txt):
+                return f"line {ln_no}: unrecognized Shared Modules row ({txt[:80]!r})"
         elif current_sec == SEC_INDEX:
             if table_step == 0:
                 if txt != "| Area | Files | Key Files & Symbols |":
-                    return f"line {ln_no}: unexpected Module Index table header ({txt[:80]!r})", None
+                    return f"line {ln_no}: unexpected Module Index table header ({txt[:80]!r})"
                 table_step = 1
             elif table_step == 1:
                 if txt != "|---|---:|---|":
-                    return f"line {ln_no}: unexpected Module Index table separator ({txt[:80]!r})", None
+                    return f"line {ln_no}: unexpected Module Index table separator ({txt[:80]!r})"
                 table_step = 2
-            else:
-                if not (
-                    INDEX_DATA_ROW_RE.match(txt)
-                    or INDEX_OVERFLOW_ROW_RE.match(txt)
-                    or INDEX_EMPTY_ROW_RE.match(txt)
-                ):
-                    return f"line {ln_no}: unrecognized Module Index row ({txt[:80]!r})", None
-        elif current_sec == SEC_FALLBACK:
-            if table_step == 0:
-                if txt != "| Area | Files | Paths |":
-                    return f"line {ln_no}: unexpected Unknown-Language Files table header ({txt[:80]!r})", None
-                table_step = 1
-            elif table_step == 1:
-                if txt != "|---|---:|---|":
-                    return f"line {ln_no}: unexpected Unknown-Language Files table separator ({txt[:80]!r})", None
-                table_step = 2
-            else:
-                if not (FALLBACK_DATA_ROW_RE.match(txt) or FALLBACK_OVERFLOW_ROW_RE.match(txt)):
-                    return f"line {ln_no}: unrecognized Unknown-Language Files row ({txt[:80]!r})", None
-
-    if current_sec in (SEC_SHARED, SEC_INDEX, SEC_FALLBACK) and table_step < 2:
-        return f"incomplete table in section {current_sec!r}", None
-    return None, meta
+            elif not _is_v1_index_row(txt):
+                return f"line {ln_no}: unrecognized Module Index row ({txt[:80]!r})"
+    if current_sec in (SEC_SHARED, SEC_INDEX) and table_step < 2:
+        return f"incomplete table in section {current_sec!r}"
+    return None
 
 
 def inspect_existing_codemap_bytes(raw: bytes | None) -> ExistingMapInfo:
@@ -1277,12 +1217,7 @@ def inspect_existing_codemap_bytes(raw: bytes | None) -> ExistingMapInfo:
             info.guard_detail = "missing MANUAL_NOTES_START and MANUAL_NOTES_END markers; refusing to overwrite"
         return info
 
-    if (
-        raw_start_hits != 1
-        or raw_end_hits != 1
-        or len(start_lines) != 1
-        or len(end_lines) != 1
-    ):
+    if raw_start_hits != 1 or raw_end_hits != 1 or len(start_lines) != 1 or len(end_lines) != 1:
         info.guard_state = "broken-markers"
         info.guard_detail = (
             f"invalid MANUAL_NOTES markers (start={raw_start_hits}/standalone={len(start_lines)}, "
@@ -1301,38 +1236,80 @@ def inspect_existing_codemap_bytes(raw: bytes | None) -> ExistingMapInfo:
     info.manual_line_count = e_idx - s_idx + 1
 
     # 2. Strict UTF-8 decoding ONLY for generator-owned outside-marker lines
+    before_raw = raw_lines[:s_idx]
+    after_raw = raw_lines[e_idx + 1 :]
     before_decoded: list[tuple[int, str]] = []
-    for i in range(s_idx):
+    for i, raw_ln in enumerate(before_raw):
         try:
-            before_decoded.append((i + 1, raw_lines[i].rstrip(b"\r\n").decode("utf-8")))
+            before_decoded.append((i + 1, raw_ln.rstrip(b"\r\n").decode("utf-8")))
         except UnicodeDecodeError:
             info.guard_state = "project-managed"
             info.guard_detail = f"line {i + 1}: non-UTF-8 bytes outside MANUAL_NOTES; refusing to overwrite"
             return info
 
     after_decoded: list[tuple[int, str]] = []
-    for i in range(e_idx + 1, len(raw_lines)):
+    for rel_i, raw_ln in enumerate(after_raw):
+        ln_no = e_idx + 2 + rel_i
         try:
-            after_decoded.append((i + 1, raw_lines[i].rstrip(b"\r\n").decode("utf-8")))
+            after_decoded.append((ln_no, raw_ln.rstrip(b"\r\n").decode("utf-8")))
         except UnicodeDecodeError:
             info.guard_state = "project-managed"
-            info.guard_detail = f"line {i + 1}: non-UTF-8 bytes outside MANUAL_NOTES; refusing to overwrite"
+            info.guard_detail = f"line {ln_no}: non-UTF-8 bytes outside MANUAL_NOTES; refusing to overwrite"
             return info
 
-    # 3. Strict v1/v2 outside-marker grammar check & unique final-line META extraction (H1)
-    before_err = _validate_outside_before(before_decoded)
-    if before_err is not None:
+    # 3. Locate CODEMAP_META strictly outside MANUAL_NOTES
+    before_meta = [ln_no for ln_no, txt in before_decoded if txt.strip().startswith("<!-- CODEMAP_META")]
+    if before_meta:
         info.guard_state = "project-managed"
-        info.guard_detail = f"{before_err}; move custom notes inside MANUAL_NOTES_START..END or docs/codemap/"
+        info.guard_detail = f"line {before_meta[0]}: CODEMAP_META must be the last non-blank line of the file"
         return info
 
-    after_err, meta = _validate_outside_after(after_decoded)
-    if after_err is not None:
+    after_meta = [
+        (rel_i, ln_no, txt.strip())
+        for rel_i, (ln_no, txt) in enumerate(after_decoded)
+        if txt.strip().startswith("<!-- CODEMAP_META")
+    ]
+    if len(after_meta) > 1:
         info.guard_state = "project-managed"
-        info.guard_detail = f"{after_err}; move custom notes inside MANUAL_NOTES_START..END or docs/codemap/"
+        info.guard_detail = f"line {after_meta[1][1]}: duplicate CODEMAP_META comment outside MANUAL_NOTES"
         return info
 
-    info.meta = meta
+    if len(after_meta) == 1:
+        # v2 cryptographic outside-marker integrity path (H1a + H1b root fix)
+        m_rel_idx, m_ln, m_txt = after_meta[0]
+        if any(txt.strip() for _, txt in after_decoded[m_rel_idx + 1 :]):
+            info.guard_state = "project-managed"
+            info.guard_detail = f"line {m_ln}: CODEMAP_META must be the last non-blank line of the file"
+            return info
+        meta = parse_meta_line(m_txt)
+        if meta is None or int(meta["schema"]) < SCHEMA_VERSION:
+            info.guard_state = "project-managed"
+            info.guard_detail = (
+                f"line {m_ln}: malformed CODEMAP_META footer or missing auto_sha256; "
+                "refusing to overwrite"
+            )
+            return info
+        actual_auto = compute_auto_sha256(b"".join(before_raw), b"".join(after_raw[:m_rel_idx]))
+        if actual_auto != meta["auto_sha256"]:
+            info.guard_state = "project-managed"
+            info.guard_detail = (
+                f"outside-marker content was modified outside MANUAL_NOTES "
+                f"(auto_sha256 expected={meta['auto_sha256']}, actual={actual_auto}); "
+                "move custom notes inside MANUAL_NOTES_START..END or docs/codemap/"
+            )
+            return info
+        info.meta = meta
+        info.guard_state = "ok"
+        return info
+
+    # 4. No CODEMAP_META outside MANUAL_NOTES -> verify genuine legacy F-Team v1 format
+    v1_err = _validate_legacy_v1(before_decoded, after_decoded)
+    if v1_err is not None:
+        info.guard_state = "project-managed"
+        info.guard_detail = f"{v1_err}; move custom notes inside MANUAL_NOTES_START..END or docs/codemap/"
+        return info
+
+    info.meta = None
     info.guard_state = "ok"
     return info
 
@@ -1435,12 +1412,12 @@ def _format_coverage_line(scan: ScanResult) -> str:
     )
 
 
-def _format_meta_footer(scan: ScanResult) -> str:
+def _format_meta_footer(scan: ScanResult, auto_sha256: str) -> str:
     return (
         f"<!-- CODEMAP_META schema={SCHEMA_VERSION} source_count={scan.source_count} "
         f"parsed_count={scan.parsed_count} fallback_count={scan.fallback_count} "
         f"excluded_count={scan.excluded_count} uncovered_count={scan.uncovered_count} "
-        f"tree_sha256={scan.tree_sha256} langs={scan.langs_csv} -->"
+        f"tree_sha256={scan.tree_sha256} auto_sha256={auto_sha256} langs={scan.langs_csv} -->"
     )
 
 
@@ -1512,10 +1489,10 @@ def render_codemap_bytes(scan: ScanResult, manual_bytes: bytes, manual_line_coun
         "| Area | Files | Key Files & Symbols |",
         "|---|---:|---|",
     ]
-    footer = ["", _format_meta_footer(scan)]
+    footer_lines = 2  # blank line + CODEMAP_META line
 
     # Physical line budget check BEFORE rendering (never truncate MANUAL_NOTES)
-    min_required = len(before_lines) + manual_line_count + 1 + len(index_header) + 1 + len(footer)
+    min_required = len(before_lines) + manual_line_count + 1 + len(index_header) + 1 + footer_lines
     if min_required > max_lines:
         raise GuardError(
             "over-budget",
@@ -1528,7 +1505,7 @@ def render_codemap_bytes(scan: ScanResult, manual_bytes: bytes, manual_line_coun
     groups = compute_groups(indexed)
     sorted_groups = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
 
-    remaining = max_lines - (len(before_lines) + manual_line_count + 1 + len(index_header) + len(footer))
+    remaining = max_lines - (len(before_lines) + manual_line_count + 1 + len(index_header) + footer_lines)
     min_index_rows = min(max(len(sorted_groups), 1), 6)
 
     # Reserve dedicated fallback section FIRST so unknown-language paths are never silently omitted (H8)
@@ -1571,7 +1548,7 @@ def render_codemap_bytes(scan: ScanResult, manual_bytes: bytes, manual_line_coun
         + len(sh_lines)
         + len(index_header)
         + len(fb_lines)
-        + len(footer)
+        + footer_lines
     )
     index_rows: list[str] = []
     if not sorted_groups:
@@ -1596,15 +1573,17 @@ def render_codemap_bytes(scan: ScanResult, manual_bytes: bytes, manual_line_coun
                     parts.append(f"`{short}`")
             index_rows.append(f"| `{_sanitize_cell_token(g)}` | {_format_area_count(items)} | {'; '.join(parts)} |")
 
-    after_lines = ["", *ep_lines, *sh_lines, *index_header, *index_rows, *fb_lines, *footer]
     before_bytes = ("\n".join(before_lines) + "\n").encode("utf-8")
     manual_chunk = manual_bytes if manual_bytes.endswith((b"\r\n", b"\n")) else manual_bytes + b"\n"
-    after_bytes = ("\n".join(after_lines) + "\n").encode("utf-8")
-    rendered = before_bytes + manual_chunk + after_bytes
+    after_body_lines = ["", *ep_lines, *sh_lines, *index_header, *index_rows, *fb_lines, ""]
+    after_body_bytes = ("\n".join(after_body_lines) + "\n").encode("utf-8")
+    auto_sha = compute_auto_sha256(before_bytes, after_body_bytes)
+    meta_bytes = (_format_meta_footer(scan, auto_sha) + "\n").encode("utf-8")
+    rendered = before_bytes + manual_chunk + after_body_bytes + meta_bytes
 
-    # Round-trip self-check BEFORE writing to disk (H8 + H2)
+    # Round-trip self-check BEFORE writing to disk (H8 + H2 + auto_sha256)
     check = inspect_existing_codemap_bytes(rendered)
-    if check.guard_state != "ok" or check.meta is None:
+    if check.guard_state != "ok" or check.meta is None or check.meta.get("auto_sha256") != auto_sha:
         raise GuardError(
             "render-self-check-failed",
             f"generated map failed round-trip validation ({check.guard_state}: {check.guard_detail})",

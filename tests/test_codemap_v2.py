@@ -338,15 +338,19 @@ class TestAntiDestructionGuardrails(unittest.TestCase):
         self.assertEqual(json.loads(chk.stdout)["state"], expected_state)
 
     def test_refuses_to_truncate_over_budget_manual_notes(self) -> None:
+        # Generate a real v2 map, then expand MANUAL_NOTES past 160 lines:
+        # auto_sha256 remains valid (guard_state == ok), and over-budget refuses truncation byte-for-byte.
+        subprocess.run([sys.executable, "-B", str(CODEMAP), str(self.repo), "--write"], check=True, capture_output=True)
+        valid_text = self.cmap.read_text(encoding="utf-8")
         long_notes = "\n".join(f"- Architecture rule {i}" for i in range(1, 165))
+        s = valid_text.index("<!-- MANUAL_NOTES_START -->")
+        e = valid_text.index("<!-- MANUAL_NOTES_END -->") + len("<!-- MANUAL_NOTES_END -->")
         body = (
-            "# guard-repo — Architecture & Helper Map (CODEMAP)\n\n"
-            "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
-            "> **Refresh**: `f-codemap . --write` (verify with `f-codemap . --check`; strict <=160 lines).\n\n"
-            "## 1. Manual Architecture Notes\n"
-            "<!-- MANUAL_NOTES_START -->\n"
-            f"{long_notes}\n"
-            "<!-- MANUAL_NOTES_END -->\n"
+            valid_text[:s]
+            + "<!-- MANUAL_NOTES_START -->\n"
+            + f"{long_notes}\n"
+            + "<!-- MANUAL_NOTES_END -->"
+            + valid_text[e:]
         )
         self.assert_refused_byte_identical(body, "over-budget")
 
@@ -428,19 +432,33 @@ class TestAntiDestructionGuardrails(unittest.TestCase):
         cov_prose = valid_text.replace("0 excluded,", "0 excluded [Keep this local note],")
         self.assert_refused_byte_identical(cov_prose, "project-managed")
 
-        # 4. Decoy CODEMAP_META inside MANUAL_NOTES with real footer removed MUST be legacy-v1, NEVER v2-fresh
-        no_footer = "\n".join(valid_text.splitlines()[:-1]) + "\n"
-        decoy = no_footer.replace(
-            "<!-- MANUAL_NOTES_END -->",
-            f"{meta_line}\n<!-- MANUAL_NOTES_END -->",
+        # 4. Decoy CODEMAP_META inside MANUAL_NOTES of a legacy v1 map MUST be legacy-v1, NEVER v2-fresh
+        legacy_v1_decoy = (
+            "# guard-repo — Architecture & Helper Map (CODEMAP)\n\n"
+            "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
+            "> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).\n\n"
+            "## 1. Manual Architecture Notes\n"
+            "<!-- MANUAL_NOTES_START -->\n"
+            f"{meta_line}\n"
+            "<!-- MANUAL_NOTES_END -->\n\n"
+            "## 4. Module Index (Directory -> Representative Files & Symbols)\n"
+            "| Area | Files | Key Files & Symbols |\n"
+            "|---|---:|---|\n"
+            "| `(root)` | 1 | `app.py` (run) |\n"
         )
-        _write(self.cmap, decoy)
+        _write(self.cmap, legacy_v1_decoy)
         chk = subprocess.run(
             [sys.executable, "-B", str(CODEMAP), str(self.repo), "--check", "--json"],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(chk.returncode, 1)
         self.assertEqual(json.loads(chk.stdout)["state"], "legacy-v1")
+
+        # 5. Stripping CODEMAP_META or auto_sha256 from a v2 map MUST fail closed (project-managed, bytes preserved)
+        no_footer_v2 = "\n".join(valid_text.splitlines()[:-1]) + "\n"
+        self.assert_refused_byte_identical(no_footer_v2, "project-managed")
+        no_auto_sha = valid_text.replace(" auto_sha256=", " removed_sha=")
+        self.assert_refused_byte_identical(no_auto_sha, "project-managed")
 
     def test_h2_preserves_crlf_and_raw_non_utf8_bytes_in_manual_notes_and_agents(self) -> None:
         subprocess.run([sys.executable, "-B", str(CODEMAP), str(self.repo), "--write"], check=True, capture_output=True)
@@ -1229,12 +1247,12 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
                 repo / "docs" / "CODEMAP.md",
                 "# o1-repo\n<!-- MANUAL_NOTES_START -->\n"
                 "<!-- CODEMAP_META schema=2 source_count=99 parsed_count=99 fallback_count=0 "
-                "excluded_count=0 uncovered_count=0 tree_sha256=0123456789abcdef langs=py -->\n"
+                "excluded_count=0 uncovered_count=0 tree_sha256=0123456789abcdef auto_sha256=fedcba9876543210 langs=py -->\n"
                 "<!-- MANUAL_NOTES_END -->\n| `(root)` | 1 | `a.py` |\n",
             )
             self.assertIn("legacy-v1", lc.codemap_session_hint(str(repo)))
 
-            # 3. >70 KB valid v2 map -> single open, <=8192 bytes read, accurately reports v2!
+            # 3. >70 KB valid v2 map (with auto_sha256) -> single open, <=8192 bytes read, accurately reports v2!
             big_notes = "\n".join(f"- line {i}: " + ("x" * 600) for i in range(120))
             big_map = (
                 "# o1-repo — Architecture & Helper Map (CODEMAP)\n"
@@ -1242,7 +1260,7 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
                 f"{big_notes}\n"
                 "<!-- MANUAL_NOTES_END -->\n"
                 "<!-- CODEMAP_META schema=2 source_count=89 parsed_count=88 fallback_count=1 "
-                "excluded_count=10 uncovered_count=0 tree_sha256=0123456789abcdef langs=gd,py -->\n"
+                "excluded_count=10 uncovered_count=0 tree_sha256=0123456789abcdef auto_sha256=fedcba9876543210 langs=gd,py -->\n"
             )
             _write(repo / "docs" / "CODEMAP.md", big_map)
             self.assertGreater((repo / "docs" / "CODEMAP.md").stat().st_size, 70_000)
@@ -1296,48 +1314,69 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
         self.assertIn("v2 (89 sources, langs=gd,py)", ctx)
 
     def test_round3_h1_unicode_godot_spaced_legacy_and_tilde_ext(self) -> None:
-        # 1. Godot main_scene with space + export_presets with space + Unicode node + Unicode Python + app.py~
+        # H1b: Godot scenes/presets with spaces, parentheses, apostrophes, Unicode + Python combining marks + app.py~
         repo = self.base / "r3-h1-repo"
         repo.mkdir()
         _git(repo, "init", "-q", "-b", "main")
-        _write(repo / "project.godot", '[application]\nrun/main_scene="res://Main Menu.tscn"\n')
-        _write(repo / "Main Menu.tscn", '[gd_scene format=3]\n[node name="Main" type="Node2D"]\n')
+        _write(repo / "project.godot", '[application]\nrun/main_scene="res://Main Menu (2).tscn"\n')
+        _write(repo / "Main Menu (2).tscn", '[gd_scene format=3]\n[node name="Main" type="Node2D"]\n')
         _write(repo / "ui" / "start.tscn", '[gd_scene format=3]\n[node name="主選單" type="Control"]\n')
-        _write(repo / "export_presets.cfg", '[preset.0]\nname="Windows Desktop"\n')
-        _write(repo / "lib" / "tool.py", "def 查詢():\n    return 1\n")
-        _write(repo / "app.py", "def run():\n    return 0\n")
+        _write(repo / "rooms" / "player_room.tscn", "[gd_scene format=3]\n[node name=\"Player's Room\" type=\"Control\"]\n")
+        _write(repo / "export_presets.cfg", '[preset.0]\nname="Windows (Debug) x64"\n')
+        _write(repo / "lib" / "tool.py", "def खोज():\n    return 1\n\ndef 查詢():\n    return 2\n")
+        _write(repo / "app.py", "def start():\n    return 0\n")
         _write(repo / "app.py~", "# editor backup\n")
         _git(repo, "add", "-A")
-        _git(repo, "commit", "-q", "-m", "unicode, spaced godot, tilde backup")
+        _git(repo, "commit", "-q", "-m", "unicode, combining marks, spaced/quoted godot, tilde backup")
 
         w = subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--write"], capture_output=True, text=True, check=False)
         self.assertEqual(w.returncode, 0, w.stderr)
         text = (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8")
-        self.assertIn("main:Main_Menu.tscn", text)
+        self.assertIn("main:Main Menu (2).tscn", text)
         self.assertIn("root:主選單(Control)", text)
-        self.assertIn("`lib/tool.py` | `查詢`", text)
+        self.assertIn("root:Player's Room(Control)", text)
+        self.assertIn("preset:Windows (Debug) x64", text)
+        self.assertIn("`lib/tool.py` | `खोज, 查詢`", text)
         self.assertIn("unknown:.py%7E", text)
         self.assertIn("`app.py~`", text)
+        self.assertIn("auto_sha256=", text)
         chk = subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--check", "--json"], capture_output=True, text=True, check=False)
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
         self.assertEqual(json.loads(chk.stdout)["state"], "v2-fresh")
 
-        # 2. Prior-format v2 map with spaced (main:Main Menu.tscn) and (preset:Windows Desktop) MUST upgrade cleanly
-        prior_spaced = text.replace("main:Main_Menu.tscn", "main:Main Menu.tscn").replace(
-            "preset:Windows_Desktop", "preset:Windows Desktop"
+        # Editing freely INSIDE MANUAL_NOTES MUST keep auto_sha256 valid and pass --check!
+        edited_manual = text.replace(
+            "<!-- MANUAL_NOTES_END -->",
+            "- Freeform user note: 請勿刪除此備註! (owner review required)\n<!-- MANUAL_NOTES_END -->",
         )
-        _write(repo / "docs" / "CODEMAP.md", prior_spaced)
-        up_spaced = subprocess.run(
-            [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade"],
-            capture_output=True, text=True, check=False,
-        )
-        self.assertEqual(up_spaced.returncode, 0, up_spaced.stderr)
-        self.assertEqual(
-            subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--check"], capture_output=True, check=False).returncode,
-            0,
-        )
+        _write(repo / "docs" / "CODEMAP.md", edited_manual)
+        chk_manual = subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--check", "--json"], capture_output=True, text=True, check=False)
+        self.assertEqual(chk_manual.returncode, 0, chk_manual.stdout + chk_manual.stderr)
+        self.assertEqual(json.loads(chk_manual.stdout)["state"], "v2-fresh")
 
-        # 3. Legacy v1 map with Unicode Python Shared Modules row MUST upgrade cleanly
+        # H1a: ANY tamper outside MANUAL_NOTES MUST fail closed (exit 1, project-managed, bytes 100% preserved)
+        tamper_cases = [
+            ("scene-tail-note", edited_manual.replace("main:Main Menu (2).tscn", "main:Main Menu (2).tscn owner review required")),
+            ("py-main-prefix-note", edited_manual.replace("`app.py` (start)", "`app.py` (start, main:owner review required)")),
+            ("shared-zh-bang", edited_manual.replace("`खोज, 查詢`", "`खोज, 查詢, 請勿刪除此備註!`")),
+            ("index-team-zh-bang", edited_manual.replace("|---|---:|---|\n", "|---|---:|---|\n| `Team` | 1 | `app.py` (請勿刪除此備註!) |\n", 1)),
+            ("coverage-bracket-note", edited_manual.replace("0 excluded,", "0 excluded [Keep this local note],")),
+        ]
+        for label, tampered in tamper_cases:
+            with self.subTest(h1a_tamper=label):
+                _write(repo / "docs" / "CODEMAP.md", tampered)
+                orig_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
+                for args in (["--check", "--json"], ["--write"], ["--upgrade"]):
+                    proc = subprocess.run(
+                        [sys.executable, "-B", str(CODEMAP), str(repo), *args],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(proc.returncode, 1, f"{label} ({args}) must fail closed")
+                    self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), orig_bytes, f"{label} ({args}) mutated bytes!")
+                    if args[0] == "--check":
+                        self.assertEqual(json.loads(proc.stdout)["state"], "project-managed")
+
+        # H1b: Genuine legacy v1 map with Unicode combining marks (खोज) + CJK (查詢) MUST upgrade cleanly
         legacy_v1_unicode = (
             "# r3-h1-repo — Architecture & Helper Map (CODEMAP)\n\n"
             "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
@@ -1349,34 +1388,42 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
             "## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)\n"
             "| Module | Exported Symbols |\n"
             "|---|---|\n"
-            "| `lib/tool.py` | `查詢` |\n\n"
+            "| `lib/tool.py` | `खोज, 查詢` |\n\n"
             "## 4. Module Index (Directory -> Representative Files & Symbols)\n"
             "| Area | Files | Key Files & Symbols |\n"
             "|---|---:|---|\n"
-            "| `lib` | 1 | `tool.py` (查詢) |\n"
+            "| `lib` | 1 | `tool.py` (खोज, 查詢) |\n"
         )
+        # H1a on legacy v1: Shared Helpers / Index with Chinese prose + '!' MUST fail closed byte-for-byte
+        for v1_label, bad_v1 in (
+            ("v1-shared-zh-bang", legacy_v1_unicode.replace("`खोज, 查詢`", "`खोज, 請勿刪除此備註!`")),
+            ("v1-index-zh-bang", legacy_v1_unicode.replace("| `lib` | 1 | `tool.py` (खोज, 查詢) |", "| `Team` | 1 | `app.py` (請勿刪除此備註!) |")),
+        ):
+            with self.subTest(h1a_v1=v1_label):
+                _write(repo / "docs" / "CODEMAP.md", bad_v1)
+                bad_v1_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
+                for flag in ("--write", "--upgrade"):
+                    rej = subprocess.run(
+                        [sys.executable, "-B", str(CODEMAP), str(repo), flag],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(rej.returncode, 1, f"{v1_label} ({flag}) must reject non-identifier prose")
+                    self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), bad_v1_bytes)
+
+        # Clean legacy v1 with combining-mark Unicode upgrades to v2 cleanly and preserves MANUAL_NOTES
         _write(repo / "docs" / "CODEMAP.md", legacy_v1_unicode)
         up_v1 = subprocess.run(
             [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade"],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(up_v1.returncode, 0, up_v1.stderr)
-        self.assertIn("- Keep this manual note", (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8"))
-
-        # 4. Shared Helpers prose outside MANUAL_NOTES MUST STILL fail closed (bytes preserved)
-        bad_shared = (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8").replace(
-            "| `lib/tool.py` | `查詢` |",
-            "| `lib/tool.py` | `查詢, Do not delete` |",
+        upgraded = (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8")
+        self.assertIn("- Keep this manual note", upgraded)
+        self.assertIn("auto_sha256=", upgraded)
+        self.assertEqual(
+            subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--check"], capture_output=True, check=False).returncode,
+            0,
         )
-        _write(repo / "docs" / "CODEMAP.md", bad_shared)
-        bad_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
-        for flag in ("--write", "--upgrade"):
-            rej = subprocess.run(
-                [sys.executable, "-B", str(CODEMAP), str(repo), flag],
-                capture_output=True, text=True, check=False,
-            )
-            self.assertEqual(rej.returncode, 1, f"{flag} must reject Shared Helpers prose")
-            self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), bad_bytes)
 
     def test_round3_h5_preflight_rejects_staged_or_stale_stubs_and_new_project_zero_byte_stub(self) -> None:
         # 1. f-ship-preflight MUST reject exit-0 f-codemap stubs returning skipped-irrelevant/staged or stale
