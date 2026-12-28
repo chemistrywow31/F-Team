@@ -133,10 +133,29 @@ if [ -f "$CI_TPL" ]; then
   fi
 fi
 
-# 5. Initial docs/CODEMAP.md v2 + 0-source scaffold check (--allow-empty)
+# 5. Initial docs/CODEMAP.md v2 (H7: --allow-empty ONLY for genuinely fresh 0-source scaffolds with no HEAD and no cached/staged files)
+IS_FRESH_EMPTY=0
 if [ -x "${BIN_DIR}/f-codemap" ]; then
-  "${BIN_DIR}/f-codemap" "$TARGET" --write --allow-empty >/dev/null
-  "${BIN_DIR}/f-codemap" "$TARGET" --check --allow-empty >/dev/null
+  has_head=0
+  git -C "$TARGET" rev-parse --verify --quiet HEAD >/dev/null 2>&1 && has_head=1
+  cached_count="$(git -C "$TARGET" ls-files --cached 2>/dev/null | wc -l | tr -d '[:space:]')"
+  if [ "$has_head" -eq 0 ] && [ "${cached_count:-0}" -eq 0 ]; then
+    "${BIN_DIR}/f-codemap" "$TARGET" --write --allow-empty >/dev/null
+    if "${BIN_DIR}/f-codemap" "$TARGET" --check >/dev/null 2>&1; then
+      IS_FRESH_EMPTY=0
+    else
+      "${BIN_DIR}/f-codemap" "$TARGET" --check --allow-empty >/dev/null
+      IS_FRESH_EMPTY=1
+    fi
+  else
+    if [ ! -f "${TARGET}/docs/CODEMAP.md" ]; then
+      "${BIN_DIR}/f-codemap" "$TARGET" --write >/dev/null
+    fi
+    "${BIN_DIR}/f-codemap" "$TARGET" --check >/dev/null
+    if [ "${cached_count:-0}" -gt 0 ]; then
+      "${BIN_DIR}/f-codemap" "$TARGET" --check --staged >/dev/null
+    fi
+  fi
 fi
 
 # 6. Active contract scaffold
@@ -156,4 +175,6 @@ if [ -n "$GH_REPO" ] && command -v gh >/dev/null 2>&1; then
 fi
 
 echo "Bootstrapped ${TARGET} (stack=${STACK}, AGENTS.md, CLAUDE.md, docs/CODEMAP.md, ${CONTRACT_FILE})"
-echo "Note: 0-source scaffold verified with 'f-codemap . --check --allow-empty'; once you add your first source file, run 'f-codemap . --write' and 'f-codemap . --check'."
+if [ "$IS_FRESH_EMPTY" -eq 1 ]; then
+  echo "Note: 0-source scaffold verified with 'f-codemap . --check --allow-empty'; initial scaffold commit works out of the box, and once you add your first source file run 'f-codemap . --write' and 'f-codemap . --check'."
+fi

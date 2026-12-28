@@ -92,8 +92,9 @@ if [ "${#sh_files[@]}" -gt 0 ]; then
   ran=1
 fi
 
-# 5. Universal Code Map freshness & coverage gate (zero false green on non-standard stacks)
+# 5. Universal Code Map freshness & coverage gate (H5: single pass, no SIGPIPE pre-scan, fail-closed on missing tool; M2: visible preflight dedup notice)
 if [ "${FTEAM_PREFLIGHT_CODEMAP_DONE:-0}" = "1" ]; then
+  echo "[L2/Codemap] SKIPPED (already verified in preflight: FTEAM_PREFLIGHT_CODEMAP_DONE=1)"
   ran=1
 elif [ "${FTEAM_SKIP_CODEMAP:-0}" = "1" ]; then
   echo "[L2/Codemap] SKIPPED (FTEAM_SKIP_CODEMAP=1)"
@@ -107,26 +108,14 @@ else
     CODEMAP_BIN="$(command -v f-codemap)"
   fi
 
-  if [ -n "$CODEMAP_BIN" ]; then
-    should_check_codemap=0
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      if git ls-files --cached --others --exclude-standard 2>/dev/null | head -n 1 | grep -q .; then
-        should_check_codemap=1
-      elif [ -f docs/CODEMAP.md ]; then
-        should_check_codemap=1
-      elif [ "$(git worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)" -gt 1 ]; then
-        should_check_codemap=1
-      fi
-    elif find . -maxdepth 3 -type f -not -path '*/.git/*' 2>/dev/null | head -n 1 | grep -q .; then
-      should_check_codemap=1
-    fi
-
-    if [ "$should_check_codemap" = "1" ]; then
-      echo "[L2/Codemap] f-codemap . --check"
-      "$CODEMAP_BIN" . --check
-      ran=1
-    fi
+  if [ -z "$CODEMAP_BIN" ]; then
+    echo "ERROR: [L2/Codemap] f-codemap not found or not executable; install F-Team CLIs or set FTEAM_SKIP_CODEMAP=1 to skip explicitly." >&2
+    exit 1
   fi
+
+  echo "[L2/Codemap] f-codemap . --check"
+  "$CODEMAP_BIN" . --check
+  ran=1
 fi
 
 if [ "$ran" = "0" ]; then

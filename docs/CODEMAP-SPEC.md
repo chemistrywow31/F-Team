@@ -15,7 +15,7 @@ Canonical specification for `docs/CODEMAP.md`, coverage & staleness gates, anti-
 3. **Non-Overlapping Detail Paths**: Deep project-specific sub-maps live under `docs/codemap/` (e.g. `docs/codemap/index.md`) or `docs/CODEMAP-*.md` and are linked from inside `MANUAL_NOTES`. `f-codemap` never writes, modifies, or deletes `docs/codemap/**` or `docs/CODEMAP-*.md`.
 4. **Fail-Closed Anti-Destruction Guardrails (`--write` and `--upgrade`)**:
    - **Multiline `MANUAL_NOTES` budget**: Physical lines of `MANUAL_NOTES` are counted accurately. Only auto-generated index rows shrink to fit `max_lines`; if `MANUAL_NOTES` plus mandatory headers/footer alone exceed `max_lines`, `f-codemap` exits `1` and leaves the original file byte-for-byte intact.
-   - **Marker & outside-content guard**: Missing, unpaired, reversed, or duplicated markers, or unrecognized outside-marker user prose / project-managed maps (such as custom headings or `<!-- INDEX_START -->`), force fail-closed exit `1` while leaving the original file byte-for-byte intact.
+   - **Marker, outside-content, encoding & symlink guards**: Missing, unpaired, reversed, or duplicated markers, unrecognized or modified outside-marker lines (including customized Purpose, trailing Entrypoints prose, inserted table rows, or non-final/duplicated `CODEMAP_META`), symlinks along the target/parent path, or non-UTF-8 bytes outside `MANUAL_NOTES` force fail-closed exit `1` while leaving the original file byte-for-byte intact. `MANUAL_NOTES` is sliced and reassembled as raw bytes (preserving CRLF and raw bytes verbatim), and writes use same-directory temp files with atomic `os.replace`. `CODEMAP_META` inside `MANUAL_NOTES` is never accepted as a valid footer.
 5. **Deterministic Machine Fingerprint Footer**:
    ```markdown
    <!-- CODEMAP_META schema=2 source_count=<N> parsed_count=<P> fallback_count=<F> excluded_count=<E> uncovered_count=<U> tree_sha256=<16-hex> langs=<csv> -->
@@ -51,24 +51,24 @@ Optional zero-config JSON file at repository root (malformed JSON or invalid sch
 
 ```bash
 f-codemap . --write [--allow-empty] [--max-lines 160]
-f-codemap . --check [--json] [--allow-empty]
+f-codemap . --check [--staged] [--if-needed] [--json] [--allow-empty]
 f-codemap . --doctor [--json]
 f-codemap . --upgrade [--dry-run] [--with-agents]
 ```
 
 | `--check` Exit | Meaning |
 |---|---|
-| `0` | `docs/CODEMAP.md` exists, `<=max_lines`, `schema>=2` matches source tree, `uncovered_count == 0`, markers intact (or 0-source repo with `--allow-empty`). |
-| `1` | Blocking failure: `missing`, `legacy-v1`, `stale`, `uncovered`, `broken-markers`, `project-managed`, `empty-head-root`, `empty-source-tree`, or `over-budget`. |
+| `0` | `docs/CODEMAP.md` exists, `<=max_lines`, `schema>=2` matches source tree (or Git index with `--staged`), `uncovered_count == 0`, markers intact (or 0-source repo with `--allow-empty` / unborn-HEAD initial scaffold in `--staged` mode). |
+| `1` | Blocking failure: `missing`, `missing-from-index`, `legacy-v1`, `stale`, `uncovered`, `broken-markers`, `project-managed`, `symlink-target`, `empty-head-root`, `empty-source-tree`, `git-error`, or `over-budget`. |
 | `2` | Invalid CLI usage or malformed `.codemap.json`. |
 
 ## 5. Harness Auto-Activation & Mechanical Gates
 
-- **`f-hook-lifecycle` (`session-start`)**: O(1) single-file check (`<5ms`, zero repo scan) reading only `docs/CODEMAP.md` and its `CODEMAP_META` footer to inject map status (`missing`, `legacy-v1`, or `v2`) and read/check hints.
-- **`f-pre-commit`**: Queries staged diffs with `--diff-filter=ACDMR` (catching adds, pure `git rm` deletes, and renames). Triggers `f-codemap . --check` on non-excluded `A`/`D`/`R` source changes or staged `docs/CODEMAP.md`/`.codemap.json`, and blocks unstaged or untracked `docs/CODEMAP.md`.
-- **`f-check`**: Runs `f-codemap . --check` automatically on non-empty repos (eliminating false-green passes on non-standard stacks such as Godot-only repos); skips duplicate execution when `FTEAM_PREFLIGHT_CODEMAP_DONE=1` is set by `f-ship-preflight`.
-- **`f-ship-preflight`**: Runs a dedicated `codemap` gate (`f-codemap --check --json`) once before `f-check`, exporting `FTEAM_PREFLIGHT_CODEMAP_DONE=1` to avoid duplicate scans.
-- **`f-new-project`**: Supports `--stack auto|python|node|go|godot|mixed` (default `auto`), writes `AGENTS.md`, attaches `f-pre-commit`, generates v2 `docs/CODEMAP.md`, and verifies 0-source scaffolds with `f-codemap . --check --allow-empty`.
+- **`f-hook-lifecycle` (`session-start`)**: O(1) single-file tail read (last 8 KB, zero repo scan / zero subprocesses) inspecting the last non-blank line of `docs/CODEMAP.md` for `CODEMAP_META` to inject map status (`missing`, `legacy-v1`, or `v2`) and read/check hints.
+- **`f-pre-commit`**: Queries staged diffs with `--diff-filter=ACDMR -z` and invokes `f-codemap . --check --staged --if-needed` (verifying exact Git index contents, `.codemap.json`, and staged `docs/CODEMAP.md` via the same classifier, catching pure `git rm`, `git rm --cached`, renames, ignored/missing index maps, and unstaged worktree `docs/CODEMAP.md`). Fails closed if `f-codemap` is missing.
+- **`f-check`**: Runs `f-codemap . --check` directly in one pass (no duplicate pre-scan, zero SIGPIPE false green on large non-standard repos); fails closed if `f-codemap` is missing; prints a visible notice when skipped via `FTEAM_PREFLIGHT_CODEMAP_DONE=1`.
+- **`f-ship-preflight`**: Runs a dedicated fail-closed `codemap` gate (`f-codemap --check --json`) once before `f-check`, exporting `FTEAM_PREFLIGHT_CODEMAP_DONE=1` to avoid duplicate scans.
+- **`f-new-project`**: Supports `--stack auto|python|node|go|godot|mixed` (default `auto`), writes `AGENTS.md`, attaches `f-pre-commit`, generates v2 `docs/CODEMAP.md`, and uses `--allow-empty` only for genuinely fresh 0-source scaffolds (unborn `HEAD` and empty Git index).
 - **`f-verify --repo <path>`**: Read-only workstation check plus `f-codemap --doctor` summary for the target repository.
 - **Explicit non-silent opt-out**: Set `FTEAM_SKIP_CODEMAP=1` to bypass the CODEMAP gate in `f-pre-commit`, `f-check`, or `f-ship-preflight` (always prints a visible `SKIPPED (FTEAM_SKIP_CODEMAP=1)` notice).
 

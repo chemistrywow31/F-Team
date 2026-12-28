@@ -33,7 +33,7 @@
 ## 4. Module Index (Directory -> Representative Files & Symbols)
 | Area | Files | Key Files & Symbols |
 |---|---:|---|
-| `bin` | 17 (12 .py, 5 .sh) | `f-hooks` (repo_root, config_home, state_home, default_pointer); `f-hook-lifecycle` (config_path, read_config_env, get_setting, readonly_mode); `f-ship-preflight` (PreflightError, OfflineViolation, Shell, first_line); `f-codemap` (ConfigError, GuardError, CodemapConfig, SourceItem) |
+| `bin` | 17 (12 .py, 5 .sh) | `f-hooks` (repo_root, config_home, state_home, default_pointer); `f-codemap` (ConfigError, GuardError, GitEnumError, CodemapConfig); `f-hook-lifecycle` (config_path, read_config_env, get_setting, readonly_mode); `f-ship-preflight` (PreflightError, OfflineViolation, Shell, first_line) |
 | `(root)` | 1 (.sh) | `install.sh` (record_version, usage, run_step, link_item) |
 | `lib` | 1 (.py) | `distill_core.py` (repo_root, read_version, home_dir, config_root) |
 

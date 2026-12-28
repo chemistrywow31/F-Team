@@ -393,18 +393,22 @@ def find_f_codemap(repo: str) -> tuple[str, str] | None:
 
 
 def collect_codemap(sh: Shell, blockers: list[dict], attention: list[dict]) -> tuple[dict, bool]:
-    """Run `f-codemap --check --json` once as a first-class gate (deduped in f-check via env)."""
+    """Run `f-codemap --check --json` once as a first-class fail-closed gate (deduped in f-check via env)."""
     if sh.env.get("FTEAM_SKIP_CODEMAP") == "1":
         attention.append({"id": "codemap_skipped", "detail": "CODEMAP gate skipped via FTEAM_SKIP_CODEMAP=1"})
         return {"status": "SKIPPED", "detail": "SKIPPED (FTEAM_SKIP_CODEMAP=1)"}, True
     found = find_f_codemap(sh.repo)
     if not found:
-        attention.append({"id": "codemap_not_installed", "detail": "f-codemap not found: verify docs/CODEMAP.md by hand"})
-        return {"status": "NOT_INSTALLED", "detail": "f-codemap not found"}, False
+        blockers.append({
+            "id": "codemap",
+            "detail": "f-codemap not found: install F-Team CLIs (or set FTEAM_SKIP_CODEMAP=1 to skip explicitly)",
+        })
+        return {"status": "FAIL", "detail": "f-codemap not found"}, True
     path, label = found
     rc, out, err = sh.run([sys.executable, "-B", path, sh.repo, "--check", "--json"], timeout=60)
     data = parse_json(out, dict)
-    status = "PASS" if rc == 0 else "TIMEOUT" if rc == 124 else "FAIL"
+    valid_pass = rc == 0 and data is not None and data.get("ok") is True
+    status = "PASS" if valid_pass else "TIMEOUT" if rc == 124 else "FAIL"
     result: dict = {"status": status, "command": label, "exit_code": rc}
     if data:
         for key in (
@@ -414,7 +418,7 @@ def collect_codemap(sh: Shell, blockers: list[dict], attention: list[dict]) -> t
             if key in data:
                 result[key] = data[key]
     if status != "PASS":
-        state = str(result.get("state") or status)
+        state = str(result.get("state") or ("invalid-output" if rc == 0 else status))
         reason = redact(str(result.get("reason") or first_line(err) or first_line(out) or "codemap check failed"))[:240]
         rem = redact(str(result.get("remediation") or "f-codemap . --write"))[:200]
         blockers.append({"id": "codemap", "detail": f"CODEMAP {state}: {reason} (fix: {rem})"})
