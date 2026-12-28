@@ -1354,13 +1354,17 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
         self.assertEqual(chk_manual.returncode, 0, chk_manual.stdout + chk_manual.stderr)
         self.assertEqual(json.loads(chk_manual.stdout)["state"], "v2-fresh")
 
-        # H1a: ANY tamper outside MANUAL_NOTES MUST fail closed (exit 1, project-managed, bytes 100% preserved)
+        # H1a: ANY tamper outside MANUAL_NOTES (including inside CODEMAP_META or trailing EOF bytes!) MUST fail closed
         tamper_cases = [
             ("scene-tail-note", edited_manual.replace("main:Main Menu (2).tscn", "main:Main Menu (2).tscn owner review required")),
             ("py-main-prefix-note", edited_manual.replace("`app.py` (start)", "`app.py` (start, main:owner review required)")),
             ("shared-zh-bang", edited_manual.replace("`खोज, 查詢`", "`खोज, 查詢, 請勿刪除此備註!`")),
             ("index-team-zh-bang", edited_manual.replace("|---|---:|---|\n", "|---|---:|---|\n| `Team` | 1 | `app.py` (請勿刪除此備註!) |\n", 1)),
             ("coverage-bracket-note", edited_manual.replace("0 excluded,", "0 excluded [Keep this local note],")),
+            ("meta-langs-zh-bang", edited_manual.replace(" -->\n", ",請勿刪除此備註! -->\n")),
+            ("meta-parsed-count-tamper", edited_manual.replace("parsed_count=7", "parsed_count=9")),
+            ("meta-trailing-space", edited_manual.replace(" -->\n", " --> \n")),
+            ("meta-trailing-newline", edited_manual + "\n"),
         ]
         for label, tampered in tamper_cases:
             with self.subTest(h1a_tamper=label):
@@ -1376,7 +1380,7 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
                     if args[0] == "--check":
                         self.assertEqual(json.loads(proc.stdout)["state"], "project-managed")
 
-        # H1b: Genuine legacy v1 map with Unicode combining marks (खोज) + CJK (查詢) MUST upgrade cleanly
+        # H1b: Genuine legacy v1 map with spaced Entrypoints + Unicode combining marks (खोज) + CJK (查詢) MUST upgrade cleanly
         legacy_v1_unicode = (
             "# r3-h1-repo — Architecture & Helper Map (CODEMAP)\n\n"
             "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
@@ -1385,6 +1389,9 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
             "<!-- MANUAL_NOTES_START -->\n"
             "- Keep this manual note\n"
             "<!-- MANUAL_NOTES_END -->\n\n"
+            "## 2. Entrypoints\n"
+            "- `install.sh`\n"
+            "- `my stuff/app.py`\n\n"
             "## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)\n"
             "| Module | Exported Symbols |\n"
             "|---|---|\n"
@@ -1394,21 +1401,25 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
             "|---|---:|---|\n"
             "| `lib` | 1 | `tool.py` (खोज, 查詢) |\n"
         )
-        # H1a on legacy v1: Shared Helpers / Index with Chinese prose + '!' MUST fail closed byte-for-byte
+        # H1a on legacy v1: Entrypoints prose, Shared Helpers prose, Index prose MUST fail closed byte-for-byte
         for v1_label, bad_v1 in (
+            ("v1-ep-added-zh-bang", legacy_v1_unicode.replace("- `install.sh`\n", "- `install.sh`\n- `請勿刪除此備註!`\n")),
+            ("v1-ep-inline-zh-bang", legacy_v1_unicode.replace("- `install.sh`\n", "- `install.sh 請勿刪除此備註!`\n")),
             ("v1-shared-zh-bang", legacy_v1_unicode.replace("`खोज, 查詢`", "`खोज, 請勿刪除此備註!`")),
             ("v1-index-zh-bang", legacy_v1_unicode.replace("| `lib` | 1 | `tool.py` (खोज, 查詢) |", "| `Team` | 1 | `app.py` (請勿刪除此備註!) |")),
         ):
             with self.subTest(h1a_v1=v1_label):
                 _write(repo / "docs" / "CODEMAP.md", bad_v1)
                 bad_v1_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
-                for flag in ("--write", "--upgrade"):
+                for args in (["--check", "--json"], ["--write"], ["--upgrade"]):
                     rej = subprocess.run(
-                        [sys.executable, "-B", str(CODEMAP), str(repo), flag],
+                        [sys.executable, "-B", str(CODEMAP), str(repo), *args],
                         capture_output=True, text=True, check=False,
                     )
-                    self.assertEqual(rej.returncode, 1, f"{v1_label} ({flag}) must reject non-identifier prose")
+                    self.assertEqual(rej.returncode, 1, f"{v1_label} ({args}) must fail closed")
                     self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), bad_v1_bytes)
+                    if args[0] == "--check":
+                        self.assertEqual(json.loads(rej.stdout)["state"], "project-managed")
 
         # Clean legacy v1 with combining-mark Unicode upgrades to v2 cleanly and preserves MANUAL_NOTES
         _write(repo / "docs" / "CODEMAP.md", legacy_v1_unicode)

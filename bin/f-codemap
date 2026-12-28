@@ -38,11 +38,13 @@ import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 SCHEMA_VERSION = 2
 DEFAULT_MAX_LINES = 160
+AUTO_SHA_PLACEHOLDER = "0" * 16
+AUTO_SHA_PLACEHOLDER_B = f"auto_sha256={AUTO_SHA_PLACEHOLDER}".encode("ascii")
 MANUAL_START = "<!-- MANUAL_NOTES_START -->"
 MANUAL_END = "<!-- MANUAL_NOTES_END -->"
 MANUAL_START_B = MANUAL_START.encode("ascii")
@@ -204,7 +206,11 @@ SEC_SHARED = "## 3. Shared Modules & Reusable Helpers (Check Before Writing New 
 SEC_INDEX = "## 4. Module Index (Directory -> Representative Files & Symbols)"
 SEC_FALLBACK = "## 5. Unknown-Language Files (Filename Fallback)"
 
-V1_ENTRYPOINT_ROW_RE = re.compile(r"^- `[^`|]+`$")
+V1_ENTRYPOINT_NAMES = frozenset({
+    "main.py", "__main__.py", "app.py", "server.py", "main.go",
+    "cli.py", "index.ts", "layout.tsx", "install.sh",
+})
+V1_ENTRYPOINT_ROW_RE = re.compile(r"^- `([^`|]+)`$")
 V1_SHARED_ROW_RE = re.compile(r"^\| `[^`|]+` \| `([^`|]*)` \|$")
 V1_INDEX_ROW_RE = re.compile(r"^\| `[^`|]+` \| \d+ \| (.+) \|$")
 V1_INDEX_ITEM_RE = re.compile(r"^`[^`|]+`(?: \(([^()]+)\))?$")
@@ -1162,7 +1168,8 @@ def _validate_legacy_v1(before_lines: list[tuple[int, str]], after_lines: list[t
         if not current_sec:
             return f"line {ln_no}: custom content outside MANUAL_NOTES ({txt[:80]!r})"
         if current_sec == SEC_ENTRYPOINTS:
-            if not V1_ENTRYPOINT_ROW_RE.match(txt):
+            ep_m = V1_ENTRYPOINT_ROW_RE.match(txt)
+            if not ep_m or ep_m.group(1).endswith("/") or PurePosixPath(ep_m.group(1)).name not in V1_ENTRYPOINT_NAMES:
                 return f"line {ln_no}: unrecognized Entrypoints line ({txt[:80]!r})"
         elif current_sec == SEC_SHARED:
             if table_step == 0:
@@ -1289,7 +1296,10 @@ def inspect_existing_codemap_bytes(raw: bytes | None) -> ExistingMapInfo:
                 "refusing to overwrite"
             )
             return info
-        actual_auto = compute_auto_sha256(b"".join(before_raw), b"".join(after_raw[:m_rel_idx]))
+        meta_token = f"auto_sha256={meta['auto_sha256']}".encode("ascii")
+        norm_meta_raw = after_raw[m_rel_idx].replace(meta_token, AUTO_SHA_PLACEHOLDER_B, 1)
+        after_normalized = b"".join(after_raw[:m_rel_idx]) + norm_meta_raw + b"".join(after_raw[m_rel_idx + 1 :])
+        actual_auto = compute_auto_sha256(b"".join(before_raw), after_normalized)
         if actual_auto != meta["auto_sha256"]:
             info.guard_state = "project-managed"
             info.guard_detail = (
@@ -1577,7 +1587,8 @@ def render_codemap_bytes(scan: ScanResult, manual_bytes: bytes, manual_line_coun
     manual_chunk = manual_bytes if manual_bytes.endswith((b"\r\n", b"\n")) else manual_bytes + b"\n"
     after_body_lines = ["", *ep_lines, *sh_lines, *index_header, *index_rows, *fb_lines, ""]
     after_body_bytes = ("\n".join(after_body_lines) + "\n").encode("utf-8")
-    auto_sha = compute_auto_sha256(before_bytes, after_body_bytes)
+    placeholder_meta_bytes = (_format_meta_footer(scan, AUTO_SHA_PLACEHOLDER) + "\n").encode("utf-8")
+    auto_sha = compute_auto_sha256(before_bytes, after_body_bytes + placeholder_meta_bytes)
     meta_bytes = (_format_meta_footer(scan, auto_sha) + "\n").encode("utf-8")
     rendered = before_bytes + manual_chunk + after_body_bytes + meta_bytes
 
