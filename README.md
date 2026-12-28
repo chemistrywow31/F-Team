@@ -1,6 +1,6 @@
 # F-Team — 個人 AI 軟體工廠（Open-Source Edition）
 
-**v0.4.1** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md) · [零門檻起步手冊](docs/GETTING-STARTED.md)
+**v0.4.2** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md) · [零門檻起步手冊](docs/GETTING-STARTED.md)
 
 更新原本的 repo 後，執行 `./bin/f-verify` 比對安裝版本，或請 `factory-setup-doctor` 進入 Upgrade Mode，檢查缺少的元件並重跑健檢。
 

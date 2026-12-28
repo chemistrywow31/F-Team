@@ -48,6 +48,12 @@ f-decide match --project <project> --topic "<question>" --no-record-hit
 
 > **紅線**：禁止壓縮工程公文體；禁止以裸 task/event 編號、分級代號、PR 編號、Commit SHA、內部欄位代碼或裸檔案路徑作為唯一指稱。完整撰寫標準與 Bad vs. Good 對照範例見 [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)。
 
+**配對 `tracking-task` (`tt`) 時的三狀態同步義務**（詳見 [`docs/PAIRING-WITH-TRACKING-TASK.md`](PAIRING-WITH-TRACKING-TASK.md)）：
+- **需要業主拍板才能繼續**（`MUST_ASK`／決策卡提問）：除了在對話送出完整決策卡，同步執行 `tt-sync update <id> decision --question "<白話問題>" --option "方案 A::<利弊>" --option "方案 B::<利弊>"`，讓任務出現在看板「待批准」而非卡在開發中。
+- **做完等業主試用／審查或外部回覆／排程**：同步更新為 `waiting`（`tt-sync update <id> waiting --wait-for "<等待原因>" --note "<摘要>"`），釋放同專案執行位，避免誤判 `project_busy` 擋住後續就緒任務。
+- **真的有 Agent／Worker 主動執行中**：才標為 `running`。
+- **業主於對話回覆後離開 `decision`**：更新為 `running`／`waiting`／`done`（切離 `decision` 時 `tt` 會自動收斂未回答的 `open` 決策卡，避免待批准殘留）。
+
 **決策後沉澱與定期體檢**：
 ```bash
 # 將業主拍板沉澱為常駐政策

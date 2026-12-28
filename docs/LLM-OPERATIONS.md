@@ -41,6 +41,11 @@ f-decide touch <id>                                                         # co
 - A clear primary match increments `hit_count` and `last_hit_at` automatically (30-second same-query dedupe).
 - Store reusable rules only. PR status, task IDs and commit SHAs belong in the task tracker.
 - Paired: `tt-mem match "<question>" --project <project> [--category <cat>] [--no-record-hit] --json`, `tt-mem put --scope <global|project:<p>> --topic "<topic>" --authority <auto_decide|decide_and_notify|must_ask> ...`, `tt-mem supersede <old_id> --decision "<rule>"`, or the same through the MCP tools `mem_match` / `mem_put`.
+- **Paired tracker state sync (`tt-sync`)**: whenever a session pauses for the Owner, keep `tt` state in sync instead of leaving the task in `running`:
+  - Needs Owner decision (`MUST_ASK` / Decision Card) -> `tt-sync update <id> decision --question "<plain question>" --option "Option A::<trade-offs>" --option "Option B::<trade-offs>"` (appears in Needs Approval).
+  - Finished and waiting on Owner trial/review or external reply/schedule -> `tt-sync update <id> waiting --wait-for "<reason>" --note "<summary>"` (releases the project slot so `project_busy` does not block ready tasks).
+  - Actively executing -> `running` only while an agent/worker is actively working.
+  - After the Owner answers in chat, leave `decision` via `tt-sync update <id> <running|waiting|done>`: `tt` automatically retires any unanswered `open` decision card.
 
 ## 2. Anti-Drop Task Tracking (7 stations)
 
@@ -87,7 +92,7 @@ tt-sync update <id> <current_state> --note "<added requirement>" --no-wake   # o
 
 | Area | Commands |
 |---|---|
-| Backlog | `tt-sync board [project] [--json] [--all]` · `tt-sync add <project> "<title>" [--stage] [--complexity] [--state] [--priority 0-3] [--contract] [--after] [--next] [--note] [--no-wake]` · `tt-sync update <id> [state] [--title] [--append-note] [--stage] [--pr] [--sha] [--runner] [--after] [--wait-for] [--next] [--note] [--no-wake]` |
+| Backlog | `tt-sync board [project] [--json] [--all]` · `tt-sync add <project> "<title>" [--stage] [--complexity] [--state] [--priority 0-3] [--contract] [--after] [--next] [--note] [--no-wake]` · `tt-sync update <id> [state] [--title] [--append-note] [--stage] [--pr] [--sha] [--runner] [--question] [--reason] [--option] [--recommend] [--fallback] [--after] [--wait-for] [--next] [--note] [--no-wake]` |
 | Split and onboarding (upgraded `tt` only — probe with `tt onboard --help`) | `tt-sync split <parent_id> "<child title>" "<child title>" [--chain\|--parallel] [--parent-state waiting\|running\|closed]` · `tt onboard install [--harness auto\|all\|<csv>] [--dry-run]` (heartbeat hooks, Hub MCP, rules block; merges, never overwrites) · `tt onboard doctor [--strict] [--json]` · `tt onboard rules` |
 | Maintenance | `tt-sync reconcile [--dry-run]` · `tt-sync archive-stale --older-than-hours 24 [--dry-run]` · `tt-sync pipelines list\|validate\|apply` |
 | Sensing | `tt-sense --dry-run --no-nudge --json` (read-only pulse) · `tt-sense` (scheduled run) |

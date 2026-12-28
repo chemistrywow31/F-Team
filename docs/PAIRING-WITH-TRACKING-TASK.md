@@ -173,3 +173,18 @@ tt-sync update <id> <current_state> --note "<追加需求>" --no-wake
 ```
 
 獨立使用 `F-Team` 時，`f-task-sync update <id> --append-note ... [--title ...]` 行為相同，並可用 `f-task-sync show <id>` 檢視累積的備註。完整操作流程見 [`docs/LLM-OPERATIONS.md`](LLM-OPERATIONS.md)。
+
+---
+
+## 5. 任務狀態同步對照：`decision` / `waiting` / `running`（防卡開發中與誤擋 `project_busy`）
+
+在一般對話視窗（沒有外層 Bot 包裝）或任何配對 `tt` 的工作階段中，只要交球給業主或外部等待，**絕不可把任務留在 `running`**；請依當下誰正在執行同步更新狀態（完整決策卡撰寫標準見 [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)）：
+
+| 情境 | 目標狀態 | 配對 `tt` 同步指令 | 原因 |
+|---|---|---|---|
+| **需要業主拍板才能繼續**（`MUST_ASK` / 決策卡提問） | `decision` | `tt-sync update <id> decision --question "<白話核心問題>" --option "方案 A::<利弊>" --option "方案 B::<利弊>"`（選填 `--reason`、`--recommend`、`--fallback`） | 除了在對話送出完整決策卡外，讓任務出現在看板「待批准」而非卡在開發中 |
+| **做完等業主試用／審查，或等外部回覆／排程** | `waiting` | `tt-sync update <id> waiting --wait-for "<等待原因>" --note "<進度摘要>"` | 釋放同專案執行位，避免 `tt` 誤判 `project_busy` 擋住後續就緒任務 |
+| **真的有 Agent／Worker 正在主動執行** | `running` | `tt-sync update <id> running`（或主動階段如 `dev`） | 僅在實際執行中佔用專案執行位 |
+
+- **業主於對話回覆後離開 `decision`**：將任務更新為 `running`、`waiting` 或 `done`（`tt-sync update <id> <running|waiting|done>`）；切離 `decision` 時，`tt` 會自動收斂未回答的 `open` 決策卡，避免「待批准」殘留。
+- **獨立使用 `F-Team`（未裝 `tt`）**：以 `f-task-sync update <id> decision --note "<摘要>"`、`f-task-sync update <id> waiting --wait-for "<原因>" --note "<摘要>"` 或 `f-task-sync update <id> running` 維持相同三狀態紀律（`--question`／`--option` 為 `tt-sync` 旗標）。
