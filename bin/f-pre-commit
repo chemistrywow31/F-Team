@@ -32,7 +32,7 @@ is_secret_path() {
   local p="$1"
   local lower base
   lower="$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
-  base="$(basename "$lower")"
+  base="${lower##*/}"
 
   case "$base" in
     *.example|*.sample|*.template|*.dist|*.schema) return 1 ;;
@@ -53,22 +53,87 @@ is_secret_path() {
 STAGED_ALL_COUNT=0
 MAYBE_CODEMAP=0
 STAGED_FILES=()
+SIDECAR_PATH=""
+SIDECAR_PATH_LOWER=""
+
+shell_quote() {
+  local s="$1" sq="'"
+  printf "'%s'" "${s//"$sq"/$sq\\$sq$sq}"
+}
+
+has_symlink_component() {
+  local p="$1"
+  local cur=""
+  local old_ifs="$IFS"
+  local part
+  IFS='/'
+  for part in $p; do
+    [ -n "$part" ] || continue
+    cur="${cur:+${cur}/}${part}"
+    if [ -L "$cur" ]; then
+      IFS="$old_ifs"
+      return 0
+    fi
+  done
+  IFS="$old_ifs"
+  return 1
+}
+
+if has_symlink_component ".codemap.json"; then
+  MAYBE_CODEMAP=1
+elif git ls-files --error-unmatch -- ".codemap.json" >/dev/null 2>&1; then
+  CFG_MODE="$(git ls-files --stage -- ".codemap.json" 2>/dev/null | awk 'NR==1{print $1}')"
+  if [ "$CFG_MODE" = "120000" ]; then
+    MAYBE_CODEMAP=1
+  elif [ "$CFG_MODE" = "100644" ] || [ "$CFG_MODE" = "100755" ]; then
+    SIDECAR_PATH="$(git show :.codemap.json 2>/dev/null | python3 -B -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except (ValueError, RecursionError):
+    sys.exit(0)
+if isinstance(d, dict) and d.get("mode") == "sidecar":
+    sp = d.get("sidecar_path", "docs/codemap-state.json")
+    if not isinstance(sp, str) or not sp.strip() or sp != sp.strip():
+        sys.exit(0)
+    if sp.startswith("/") or "\\" in sp or any(ord(c) < 32 or ord(c) == 127 for c in sp):
+        sys.exit(0)
+    parts = sp.split("/")
+    if any(p in ("", ".", "..") or p.lower() == ".git" for p in parts):
+        sys.exit(0)
+    low = sp.lower()
+    if low in ("docs/codemap.md", ".codemap.json", "agents.md", "claude.md") or low.startswith("docs/codemap/") or (low.startswith("docs/codemap-") and low.endswith(".md")):
+        sys.exit(0)
+    print(sp)
+' 2>/dev/null || true)"
+    if [ -n "$SIDECAR_PATH" ]; then
+      SIDECAR_PATH_LOWER="$(printf '%s' "$SIDECAR_PATH" | tr '[:upper:]' '[:lower:]')"
+    fi
+  fi
+fi
 
 mark_maybe_codemap() {
   local st="$1"
   local path="$2"
-  if [ "$path" = "docs/CODEMAP.md" ] || [ "$path" = ".codemap.json" ]; then
+  local lower_p
+  lower_p="$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
+  if [ "$lower_p" = "docs/codemap.md" ] || [ "$lower_p" = ".codemap.json" ] || { [ -n "$SIDECAR_PATH_LOWER" ] && [ "$lower_p" = "$SIDECAR_PATH_LOWER" ]; }; then
     MAYBE_CODEMAP=1
     return 0
   fi
   case "$st" in
-    A*|D*|R*) MAYBE_CODEMAP=1 ;;
+    A*|D*|R*|C*|T*) MAYBE_CODEMAP=1; return 0 ;;
+  esac
+  case "$lower_p" in
+    *.gd|*.tscn|*.tres|project.godot|*/project.godot)
+      MAYBE_CODEMAP=1
+      ;;
   esac
 }
 
 DIFF_TMP="$(mktemp)"
 trap 'rm -f "$DIFF_TMP"' EXIT
-if ! git -c core.quotePath=false -c diff.renames=false diff --cached --name-status --diff-filter=ACDMR -z >"$DIFF_TMP"; then
+if ! git -c core.quotePath=false -c diff.renames=false diff --cached --name-status --diff-filter=ACDMRT -z >"$DIFF_TMP"; then
   printf '=== f-pre-commit (L2 automatic quality gate blocked commit) ===\n' >&2
   printf '[git] git diff --cached failed; refusing to commit.\n' >&2
   exit 1
@@ -119,9 +184,14 @@ if [ "${#STAGED_FILES[@]}" -gt 0 ]; then
       continue
     fi
 
+    # H2: Never read symlink targets (worktree symlink or symlinked parent dir) during grep/syntax checks
+    if has_symlink_component "$f"; then
+      continue
+    fi
+
     [ -f "$f" ] || continue
 
-    if grep -Iq . "$f" 2>/dev/null; then
+    if grep -Iq . -- "$f" 2>/dev/null; then
       if grep -Eq -e "$PK_MARKER" -- "$f" 2>/dev/null; then
         ERRORS+=("[secret] Private key header detected in staged file: $f")
       fi
@@ -140,7 +210,7 @@ fi
 # 2. JSON syntax guard
 if [ "${#JSON_FILES[@]}" -gt 0 ] && command -v python3 >/dev/null 2>&1; then
   for f in "${JSON_FILES[@]}"; do
-    if ! err="$(python3 -m json.tool "$f" >/dev/null 2>&1)"; then
+    if ! err="$(python3 -m json.tool -- "$f" >/dev/null 2>&1)"; then
       err="$(python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f" 2>&1 || true)"
       ERRORS+=("[json] ${f}: ${err:0:240}")
     fi
@@ -151,7 +221,7 @@ fi
 if [ "${#YAML_FILES[@]}" -gt 0 ]; then
   if command -v ruby >/dev/null 2>&1; then
     for f in "${YAML_FILES[@]}"; do
-      if ! err="$(ruby -ryaml -e 'YAML.safe_load(File.read(ARGV[0]), aliases: true)' "$f" 2>&1)"; then
+      if ! err="$(ruby -ryaml -e 'YAML.safe_load(File.read(ARGV[0]), aliases: true)' -- "$f" 2>&1)"; then
         ERRORS+=("[yaml] ${f}: ${err:0:240}")
       fi
     done
@@ -175,25 +245,25 @@ if [ "${#PY_FILES[@]}" -gt 0 ]; then
 
   if command -v ruff >/dev/null 2>&1; then
     if [ "$has_ruff_cfg" = "1" ]; then
-      out="$(ruff check "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]\n${out:0:1200}")
+      out="$(ruff check -- "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]"$'\n'"${out:0:1200}")
     else
-      out="$(ruff check --select E4,E7,E9,F "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]\n${out:0:1200}")
+      out="$(ruff check --select E4,E7,E9,F -- "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]"$'\n'"${out:0:1200}")
     fi
   elif command -v uvx >/dev/null 2>&1; then
     if [ "$has_ruff_cfg" = "1" ]; then
-      out="$(uvx ruff check "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]\n${out:0:1200}")
+      out="$(uvx ruff check -- "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]"$'\n'"${out:0:1200}")
     else
-      out="$(uvx ruff check --select E4,E7,E9,F "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]\n${out:0:1200}")
+      out="$(uvx ruff check --select E4,E7,E9,F -- "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[ruff]"$'\n'"${out:0:1200}")
     fi
   elif command -v python3 >/dev/null 2>&1; then
-    out="$(python3 -m py_compile "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[py_compile]\n${out:0:800}")
+    out="$(python3 -m py_compile "${PY_FILES[@]}" 2>&1)" || ERRORS+=("[py_compile]"$'\n'"${out:0:800}")
   fi
 fi
 
 # 5. Go formatting & vet
 if [ "${#GO_FILES[@]}" -gt 0 ]; then
   if command -v gofmt >/dev/null 2>&1; then
-    unfmt="$(gofmt -l "${GO_FILES[@]}" 2>/dev/null || true)"
+    unfmt="$(gofmt -l -- "${GO_FILES[@]}" 2>/dev/null || true)"
     if [ -n "$unfmt" ]; then
       ERRORS+=("[gofmt] Unformatted Go files (run gofmt -w): $(printf '%s' "$unfmt" | tr '\n' ' ')")
     fi
@@ -201,7 +271,7 @@ if [ "${#GO_FILES[@]}" -gt 0 ]; then
   if [ -f go.mod ] && command -v go >/dev/null 2>&1; then
     GO_PKGS=()
     for gf in "${GO_FILES[@]}"; do
-      pkg="./$(dirname "$gf")"
+      pkg="./$(dirname -- "$gf")"
       pkg="${pkg#./.}"
       [ -n "$pkg" ] || pkg="."
       seen=0
@@ -211,7 +281,7 @@ if [ "${#GO_FILES[@]}" -gt 0 ]; then
       [ "$seen" = "0" ] && GO_PKGS+=("$pkg")
     done
     if [ "${#GO_PKGS[@]}" -gt 0 ]; then
-      out="$(go vet "${GO_PKGS[@]}" 2>&1)" || ERRORS+=("[go vet]\n${out:0:800}")
+      out="$(go vet "${GO_PKGS[@]}" 2>&1)" || ERRORS+=("[go vet]"$'\n'"${out:0:800}")
     fi
   fi
 fi
@@ -219,7 +289,7 @@ fi
 # 6. JS/MJS/CJS syntax check
 if [ "${#JS_FILES[@]}" -gt 0 ] && command -v node >/dev/null 2>&1; then
   for f in "${JS_FILES[@]}"; do
-    if ! out="$(node --check "$f" 2>&1)"; then
+    if ! out="$(node --check -- "$f" 2>&1)"; then
       ERRORS+=("[node --check] ${f}: ${out:0:300}")
     fi
   done
@@ -244,35 +314,48 @@ if [ "$MAYBE_CODEMAP" -eq 1 ]; then
     else
       codemap_rc=0
       codemap_state=""
+      codemap_sidecar=""
       codemap_out="$("$CODEMAP_BIN" . --check --staged --if-needed --json 2>&1)" || codemap_rc=$?
       if [ "$codemap_rc" -ne 0 ]; then
-        ERRORS+=("[codemap]\n${codemap_out:0:1200}")
+        ERRORS+=("[codemap]"$'\n'"${codemap_out:0:1200}")
       else
-        if ! codemap_state="$(printf '%s' "$codemap_out" | python3 -B -c '
+        if ! codemap_parsed="$(printf '%s' "$codemap_out" | python3 -B -c '
 import json, sys
 try:
     d = json.loads(sys.stdin.read())
 except ValueError:
     sys.exit(1)
-if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") in ("v2-fresh", "skipped-irrelevant")):
+if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") in ("v2-fresh", "v2-sidecar-fresh", "skipped-irrelevant")):
     sys.exit(1)
-print(d["state"])
+sp = d.get("sidecar_path") if isinstance(d.get("sidecar_path"), str) else ""
+print(d["state"] + "\t" + sp)
 ' 2>/dev/null)"; then
           ERRORS+=("[codemap] f-codemap returned invalid or empty JSON output (refusing false green): ${codemap_out:0:300}")
+        else
+          codemap_state="${codemap_parsed%%$'\t'*}"
+          codemap_sidecar="${codemap_parsed#*$'\t'}"
         fi
       fi
-      # Enforce unstaged docs/CODEMAP.md guard whenever commit was not explicitly skipped as irrelevant
+      # Enforce unstaged docs/CODEMAP.md (and sidecar state file) guard whenever commit was not skipped as irrelevant
       if [ "$codemap_state" != "skipped-irrelevant" ]; then
-        if ! cmap_porcelain="$(git status --porcelain -- docs/CODEMAP.md 2>&1)"; then
-          ERRORS+=("[codemap] git status --porcelain failed: ${cmap_porcelain:0:300}")
-        elif [ -n "$cmap_porcelain" ]; then
-          xy="${cmap_porcelain:0:2}"
-          case "$xy" in
-            \?\?|?M|?D|?T)
-              ERRORS+=("[codemap] docs/CODEMAP.md has unstaged or untracked changes (${xy}). Run: git add docs/CODEMAP.md")
-              ;;
-          esac
+        CHECK_PATHS=("docs/CODEMAP.md")
+        if [ -n "$codemap_sidecar" ]; then
+          CHECK_PATHS+=("$codemap_sidecar")
+        elif [ -n "$SIDECAR_PATH" ]; then
+          CHECK_PATHS+=("$SIDECAR_PATH")
         fi
+        for cpath in "${CHECK_PATHS[@]}"; do
+          if ! cmap_porcelain="$(git status --porcelain -- "$cpath" 2>&1)"; then
+            ERRORS+=("[codemap] git status --porcelain failed: ${cmap_porcelain:0:300}")
+          elif [ -n "$cmap_porcelain" ]; then
+            xy="${cmap_porcelain:0:2}"
+            case "$xy" in
+              \?\?|?M|?D|?T)
+                ERRORS+=("[codemap] ${cpath} has unstaged or untracked changes (${xy}). Run: git add -- $(shell_quote "$cpath")")
+                ;;
+            esac
+          fi
+        done
       fi
     fi
   fi
@@ -281,7 +364,7 @@ fi
 if [ "${#ERRORS[@]}" -gt 0 ]; then
   printf '=== f-pre-commit (L2 automatic quality gate blocked commit) ===\n' >&2
   for e in "${ERRORS[@]}"; do
-    printf '%b\n' "$e" >&2
+    printf '%s\n' "$e" >&2
   done
   printf 'Fix the L2 errors above and commit again.\n' >&2
   exit 1

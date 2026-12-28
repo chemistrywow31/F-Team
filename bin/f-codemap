@@ -29,6 +29,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -43,6 +44,28 @@ from urllib.parse import quote
 
 SCHEMA_VERSION = 2
 DEFAULT_MAX_LINES = 160
+DEFAULT_SIDECAR_PATH = "docs/codemap-state.json"
+VALID_MODES = frozenset({"managed", "sidecar"})
+MAX_RES_REF_HOPS = 2
+RESERVED_SIDECAR_PATHS_LOWER = frozenset({
+    "docs/codemap.md",
+    ".codemap.json",
+    "agents.md",
+    "claude.md",
+})
+SIDECAR_ALLOWED_KEYS = frozenset({
+    "schema",
+    "mode",
+    "tracked_total",
+    "source_count",
+    "parsed_count",
+    "fallback_count",
+    "excluded_count",
+    "uncovered_count",
+    "langs",
+    "tree_sha256",
+    "excluded_breakdown",
+})
 AUTO_SHA_PLACEHOLDER = "0" * 16
 AUTO_SHA_PLACEHOLDER_B = f"auto_sha256={AUTO_SHA_PLACEHOLDER}".encode("ascii")
 MANUAL_START = "<!-- MANUAL_NOTES_START -->"
@@ -93,6 +116,9 @@ DOCS_AND_CONFIG_EXTS = frozenset({
     ".po", ".pot", ".mo", ".xlf", ".properties", ".example", ".sample", ".template",
     ".dist", ".schema", ".rules", ".service", ".timer", ".sum", ".mod", ".map", ".log",
     ".patch", ".diff", ".lock", ".tmp", ".bak", ".orig", ".swp", ".swo",
+})
+STRUCTURED_DATA_EXTS = frozenset({
+    ".json", ".jsonc", ".jsonl", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg",
 })
 MEDIA_AND_BINARY_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tga", ".exr", ".hdr", ".svg",
@@ -185,6 +211,7 @@ SHADER_TYPE_RE = re.compile(r"^\s*shader_type\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
 SHADER_UNIFORM_RE = re.compile(r"^\s*uniform\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)")
 SHADER_FUNC_RE = re.compile(r"^(?:void|float|int|uint|bool|vec[234]|ivec[234]|mat[234])\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 EXPORT_PRESET_NAME_RE = re.compile(r'^name="([^"]+)"')
+RES_REF_RE = re.compile(r'"\*?res://([^"\r\n]+)"|\'\*?res://([^\'\r\n]+)\'')
 
 # v2 footer fingerprint (auto_sha256 verifies all generator-owned bytes outside MANUAL_NOTES)
 META_RE = re.compile(
@@ -247,10 +274,14 @@ class GitEnumError(Exception):
 class CodemapConfig:
     max_lines: int = DEFAULT_MAX_LINES
     exclude: tuple[str, ...] = ()
+    include: tuple[str, ...] = ()
     entrypoints: tuple[str, ...] = ()
     shared_globs: tuple[str, ...] = ()
     extra_code_extensions: frozenset[str] = frozenset()
     ignore_unknown_extensions: frozenset[str] = frozenset()
+    mode: str = "managed"
+    sidecar_path: str = DEFAULT_SIDECAR_PATH
+    sidecar_path_explicit: bool = False
 
 
 @dataclass
@@ -315,6 +346,7 @@ class ExistingMapInfo:
     guard_state: str = "ok"  # ok | missing | broken-markers | project-managed | symlink-target
     guard_detail: str = ""
     meta: dict[str, object] | None = None
+    pure_manual_wrapped: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -331,9 +363,29 @@ def _is_within(child: Path, parent: Path) -> bool:
 
 
 def _is_protected_submap(rel_posix: str) -> bool:
-    return rel_posix.startswith("docs/codemap/") or (
-        rel_posix.startswith("docs/CODEMAP-") and rel_posix.endswith(".md")
-    )
+    low = rel_posix.lower()
+    return low.startswith("docs/codemap/") or (low.startswith("docs/codemap-") and low.endswith(".md"))
+
+
+def _has_symlink_in_repo(repo_res: Path, rel_posix: str, dir_cache: dict[Path, bool] | None = None) -> bool:
+    """Return True iff rel_posix or any ancestor inside repo_res is a symlink."""
+    parts = Path(rel_posix).parts
+    if not parts:
+        return False
+    cur = repo_res
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        is_dir_step = idx < len(parts) - 1
+        if is_dir_step and dir_cache is not None and cur in dir_cache:
+            if dir_cache[cur]:
+                return True
+            continue
+        is_link = cur.is_symlink()
+        if is_dir_step and dir_cache is not None:
+            dir_cache[cur] = is_link
+        if is_link:
+            return True
+    return False
 
 
 def verify_safe_repo_target(repo: Path, rel_path: str) -> Path:
@@ -410,18 +462,35 @@ def _norm_str_list(values: object, key: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in values)
 
 
+def _norm_sidecar_path(value: object) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise ConfigError(".codemap.json: 'sidecar_path' must be a non-empty relative path string")
+    if value.startswith("/") or "\\" in value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ConfigError(f".codemap.json: invalid 'sidecar_path' ({value!r}); must be a safe repo-relative POSIX path")
+    parts = value.split("/")
+    if any(p in ("", ".", "..") or p.lower() == ".git" for p in parts):
+        raise ConfigError(f".codemap.json: unsafe 'sidecar_path' ({value!r}); must stay inside repository")
+    low = value.lower()
+    if low in RESERVED_SIDECAR_PATHS_LOWER or _is_protected_submap(value):
+        raise ConfigError(
+            f".codemap.json: 'sidecar_path' ({value!r}) cannot overwrite docs/CODEMAP.md, .codemap.json, "
+            "AGENTS.md, CLAUDE.md, or protected sub-maps"
+        )
+    return value
+
+
 def parse_config_bytes(raw: bytes | None, cli_max_lines: int | None) -> CodemapConfig:
     cfg = CodemapConfig()
     if raw is not None:
         try:
             data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise ConfigError(f"failed to parse .codemap.json: {exc}") from exc
         if not isinstance(data, dict):
             raise ConfigError(".codemap.json must contain a JSON object")
         allowed = {
-            "max_lines", "exclude", "entrypoints", "shared_globs",
-            "extra_code_extensions", "ignore_unknown_extensions",
+            "max_lines", "exclude", "include", "entrypoints", "shared_globs",
+            "extra_code_extensions", "ignore_unknown_extensions", "mode", "sidecar_path",
         }
         unknown = sorted(set(data) - allowed)
         if unknown:
@@ -433,6 +502,8 @@ def parse_config_bytes(raw: bytes | None, cli_max_lines: int | None) -> CodemapC
             cfg.max_lines = val
         if "exclude" in data:
             cfg.exclude = _norm_str_list(data["exclude"], "exclude")
+        if "include" in data:
+            cfg.include = _norm_str_list(data["include"], "include")
         if "entrypoints" in data:
             cfg.entrypoints = _norm_str_list(data["entrypoints"], "entrypoints")
         if "shared_globs" in data:
@@ -441,6 +512,14 @@ def parse_config_bytes(raw: bytes | None, cli_max_lines: int | None) -> CodemapC
             cfg.extra_code_extensions = _norm_exts(data["extra_code_extensions"], "extra_code_extensions")
         if "ignore_unknown_extensions" in data:
             cfg.ignore_unknown_extensions = _norm_exts(data["ignore_unknown_extensions"], "ignore_unknown_extensions")
+        if "mode" in data:
+            mode_val = data["mode"]
+            if not isinstance(mode_val, str) or mode_val not in VALID_MODES:
+                raise ConfigError(f".codemap.json: 'mode' must be one of {sorted(VALID_MODES)}")
+            cfg.mode = mode_val
+        if "sidecar_path" in data:
+            cfg.sidecar_path = _norm_sidecar_path(data["sidecar_path"])
+            cfg.sidecar_path_explicit = True
     if cli_max_lines is not None:
         if cli_max_lines < 20:
             raise ConfigError("--max-lines must be >= 20")
@@ -448,22 +527,69 @@ def parse_config_bytes(raw: bytes | None, cli_max_lines: int | None) -> CodemapC
     return cfg
 
 
-def load_config(repo: Path, cli_max_lines: int | None, *, staged: bool = False) -> CodemapConfig:
+def _validate_sidecar_target(
+    repo: Path, cfg: CodemapConfig, *, staged: bool, staged_index: dict[str, tuple[str, str]] | None = None
+) -> None:
+    if cfg.mode != "sidecar" and not cfg.sidecar_path_explicit:
+        return
+    if staged and staged_index is not None:
+        entry = staged_index.get(cfg.sidecar_path)
+        if entry is not None and entry[0] in ("120000", "160000"):
+            raise ConfigError(
+                f".codemap.json: 'sidecar_path' ({cfg.sidecar_path!r}) is a symlink or gitlink in the Git index"
+            )
+        # Also reject any symlink ancestor or case-colliding path in the Git index
+        sp_low = cfg.sidecar_path.lower()
+        sp_parts = cfg.sidecar_path.split("/")
+        for depth in range(1, len(sp_parts)):
+            anc = "/".join(sp_parts[:depth])
+            anc_entry = staged_index.get(anc)
+            if anc_entry is not None and anc_entry[0] == "120000":
+                raise ConfigError(f".codemap.json: 'sidecar_path' ancestor ({anc!r}) is a symlink in the Git index")
+        for idx_rel in staged_index:
+            if idx_rel.lower() == sp_low and idx_rel != cfg.sidecar_path:
+                raise ConfigError(
+                    f".codemap.json: 'sidecar_path' ({cfg.sidecar_path!r}) conflicts in case with tracked path {idx_rel!r}"
+                )
+    try:
+        verify_safe_repo_target(repo, cfg.sidecar_path)
+    except GuardError as exc:
+        raise ConfigError(f".codemap.json: invalid 'sidecar_path' ({cfg.sidecar_path!r}): {exc.detail}") from exc
+
+
+def load_config(
+    repo: Path,
+    cli_max_lines: int | None,
+    *,
+    staged: bool = False,
+    staged_index: dict[str, tuple[str, str]] | None = None,
+) -> CodemapConfig:
     if staged:
-        entries = git_read_staged_index(repo)
+        entries = staged_index if staged_index is not None else git_read_staged_index(repo)
         cfg_entry = entries.get(".codemap.json")
+        if cfg_entry is not None and cfg_entry[0] == "120000":
+            raise ConfigError(".codemap.json is a symlink in the Git index (refusing to read)")
         if cfg_entry is None or cfg_entry[0] == "160000":
-            return parse_config_bytes(None, cli_max_lines)
-        blobs = git_read_blobs(repo, [cfg_entry[1]])
-        return parse_config_bytes(blobs.get(cfg_entry[1]), cli_max_lines)
-    cfg_path = repo / ".codemap.json"
+            cfg = parse_config_bytes(None, cli_max_lines)
+        else:
+            blobs = git_read_blobs(repo, [cfg_entry[1]])
+            cfg = parse_config_bytes(blobs.get(cfg_entry[1]), cli_max_lines)
+        _validate_sidecar_target(repo, cfg, staged=True, staged_index=entries)
+        return cfg
+    try:
+        cfg_path = verify_safe_repo_target(repo, ".codemap.json")
+    except GuardError as exc:
+        raise ConfigError(f"invalid .codemap.json: {exc.detail}") from exc
     if cfg_path.is_file():
         try:
             raw = cfg_path.read_bytes()
         except OSError as exc:
             raise ConfigError(f"failed to read .codemap.json: {exc}") from exc
-        return parse_config_bytes(raw, cli_max_lines)
-    return parse_config_bytes(None, cli_max_lines)
+        cfg = parse_config_bytes(raw, cli_max_lines)
+    else:
+        cfg = parse_config_bytes(None, cli_max_lines)
+    _validate_sidecar_target(repo, cfg, staged=False)
+    return cfg
 
 
 # ---------------------------------------------------------------------------
@@ -582,23 +708,44 @@ def git_read_blobs(repo: Path, specs: list[str]) -> dict[str, bytes | None]:
 
 
 def enumerate_files(
-    repo: Path, *, staged: bool = False
+    repo: Path,
+    *,
+    staged: bool = False,
+    extra_exclude_paths: frozenset[str] = frozenset(),
+    staged_index: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[list[str], bool, bool, bool, list[dict[str, str]], dict[str, tuple[str, str]]]:
     """Return (rel_paths, is_git, has_head, empty_head_root, sibling_worktrees, staged_index).
 
-    Checks git subprocess returncodes strictly (H5). Excludes self-output `docs/CODEMAP.md`.
+    Checks git subprocess returncodes strictly (H5). Excludes self-output `docs/CODEMAP.md`
+    (and sidecar state file when `mode == "sidecar"`), rejecting case-colliding sidecar aliases (H1).
     """
+    self_excluded = frozenset({"docs/CODEMAP.md", *extra_exclude_paths})
+    extra_lower = {p.lower(): p for p in extra_exclude_paths}
+
+    def _check_case_collision(rel_str: str) -> None:
+        expected = extra_lower.get(rel_str.lower())
+        if expected is not None and rel_str != expected:
+            raise ConfigError(
+                f".codemap.json: 'sidecar_path' ({expected!r}) conflicts in case with existing path {rel_str!r}"
+            )
+
     in_git_p = _run_git(repo, "rev-parse", "--is-inside-work-tree")
     in_git = in_git_p.returncode == 0 and in_git_p.stdout.strip() == "true"
     if staged:
         if not in_git:
             raise GitEnumError("--staged requires a git repository")
         has_head = _run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD").returncode == 0
-        staged_index = git_read_staged_index(repo)
-        if has_head and not staged_index:
-            return [], True, True, True, list_sibling_worktrees(repo), staged_index
-        rels = sorted(r for r in staged_index if r != "docs/CODEMAP.md")
-        return rels, True, has_head, False, [], staged_index
+        idx = staged_index if staged_index is not None else git_read_staged_index(repo)
+        if has_head and not idx:
+            return [], True, True, True, list_sibling_worktrees(repo), idx
+        rels: list[str] = []
+        for r in sorted(idx):
+            _check_case_collision(r)
+            if idx[r][0] == "160000":
+                continue
+            if r not in self_excluded:
+                rels.append(r)
+        return rels, True, has_head, False, [], idx
 
     if in_git:
         has_head = _run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD").returncode == 0
@@ -610,19 +757,21 @@ def enumerate_files(
             if not cached:
                 # NEVER fall back to os.walk on a git repo with an empty HEAD!
                 return [], True, True, True, list_sibling_worktrees(repo), {}
-            all_p = _run_git(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z", binary=True)
-            if all_p.returncode != 0:
-                raise GitEnumError(_git_err(all_p, "git ls-files --cached --others"))
-            raw_paths = [b.decode("utf-8", "surrogateescape") for b in all_p.stdout.split(b"\x00") if b]
-            out: list[str] = []
-            for rel_str in sorted(set(raw_paths)):
-                if rel_str == "docs/CODEMAP.md":
-                    continue
-                if (repo / rel_str).is_file():
-                    out.append(rel_str)
-            return out, True, True, False, [], {}
+        all_p = _run_git(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z", binary=True)
+        if all_p.returncode != 0:
+            raise GitEnumError(_git_err(all_p, "git ls-files --cached --others"))
+        raw_paths = [b.decode("utf-8", "surrogateescape") for b in all_p.stdout.split(b"\x00") if b]
+        out: list[str] = []
+        for rel_str in sorted(set(raw_paths)):
+            _check_case_collision(rel_str)
+            if rel_str in self_excluded:
+                continue
+            cand = repo / rel_str
+            if os.path.islink(cand) or os.path.isfile(cand):
+                out.append(rel_str)
+        return out, True, has_head, False, [], {}
 
-    # Non-git directory or unborn HEAD (fresh git init with 0 commits)
+    # Non-git directory only
     out = []
     for root, dirs, files in os.walk(repo):
         dirs[:] = sorted(d for d in dirs if d not in WALK_PRUNE_DIRS)
@@ -634,11 +783,12 @@ def enumerate_files(
                 rel_str = cand.relative_to(repo).as_posix()
             except ValueError:
                 continue
-            if rel_str == "docs/CODEMAP.md":
+            _check_case_collision(rel_str)
+            if rel_str in self_excluded:
                 continue
-            if cand.is_file():
+            if os.path.islink(cand) or os.path.isfile(cand):
                 out.append(rel_str)
-    return sorted(out), in_git, False, False, [], {}
+    return sorted(out), False, False, False, [], {}
 
 
 # ---------------------------------------------------------------------------
@@ -778,6 +928,60 @@ def parse_export_presets(text: str) -> list[str]:
     return _dedupe(syms) or ["export-presets"]
 
 
+def _strip_unquoted_comment(line: str, comment_char: str) -> str:
+    """Strip comment_char and anything after it when outside single/double string quotes."""
+    in_quote = ""
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = ""
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == comment_char:
+                return line[:idx]
+    return line
+
+
+def extract_res_refs(text: str, *, comment_prefix: str = "") -> list[str]:
+    """Extract normalized repo-relative paths from Godot `res://...` literals already in memory."""
+    refs: list[str] = []
+    for line in text.splitlines():
+        effective = _strip_unquoted_comment(line, comment_prefix) if comment_prefix else line
+        if not effective.strip():
+            continue
+        for m in RES_REF_RE.finditer(effective):
+            raw = (m.group(1) or m.group(2) or "").strip()
+            if not raw or "\\" in raw or raw.startswith("/"):
+                continue
+            norm = posixpath.normpath(raw)
+            if norm in ("", ".") or norm == ".." or norm.startswith("../") or norm.startswith("/"):
+                continue
+            refs.append(norm)
+    return _dedupe(refs)
+
+
+def extract_data_symbols(ext: str, text: str) -> list[str]:
+    if ext == ".json":
+        try:
+            obj = json.loads(text)
+        except (ValueError, TypeError, RecursionError):
+            return ["json"]
+        if isinstance(obj, dict):
+            keys = [str(k)[:32] for k in list(obj.keys())[:4] if str(k).strip()]
+            return keys or ["json-object"]
+        if isinstance(obj, list):
+            return [f"items:{len(obj)}"]
+        return ["json"]
+    return [f"data:{ext.lstrip('.')}"]
+
+
 def _detect_shebang_bytes(raw: bytes) -> str | None:
     head = raw[:180].split(b"\n", 1)[0]
     if b"\x00" in head or not head.startswith(b"#!"):
@@ -812,6 +1016,27 @@ def _build_spec_for_name(name: str) -> tuple[str, tuple[re.Pattern[str], ...]] |
     return None
 
 
+def _is_res_rescuable_path(rel_str: str, config: CodemapConfig) -> bool:
+    """Return True iff rel_str has a code or structured-data extension eligible for Godot res:// rescue."""
+    rel = Path(rel_str)
+    fname = rel.name
+    lower_name = fname.lower()
+    ext = rel.suffix.lower()
+    if lower_name.endswith(".import") or lower_name.endswith(".uid"):
+        return False
+    if ext in MEDIA_AND_BINARY_EXTS:
+        return False
+    if (
+        lower_name in ("project.godot", "export_presets.cfg")
+        or _build_spec_for_name(fname) is not None
+        or ext in KNOWN_SOURCE_EXTS
+        or ext in config.extra_code_extensions
+        or ext in STRUCTURED_DATA_EXTS
+    ):
+        return True
+    return False
+
+
 def classify_exclusion_by_path(rel_str: str, config: CodemapConfig) -> str | None:
     """Single source of truth for Bucket 3 path/name/extension exclusions (used by scan & --staged --if-needed)."""
     rel = Path(rel_str)
@@ -825,7 +1050,8 @@ def classify_exclusion_by_path(rel_str: str, config: CodemapConfig) -> str | Non
         return "config_excluded"
     if any(part in IGNORE_DIRS for part in rel.parts[:-1]):
         return "ignored_dirs"
-    if TEST_RE.search(rel_str) or TEST_RE.search(fname):
+    is_included = bool(config.include and _matches_any_glob(rel_str, fname, config.include))
+    if not is_included and (TEST_RE.search(rel_str) or TEST_RE.search(fname)):
         return "tests"
     if fname.startswith("."):
         return "dotfiles"
@@ -843,14 +1069,16 @@ def classify_exclusion_by_path(rel_str: str, config: CodemapConfig) -> str | Non
 
     if fname in METADATA_NAMES or (ext == "" and fname.upper() in METADATA_NAMES):
         return "metadata"
-    if lower_name in LOCK_NAMES:
-        return "lock_and_config"
-    if ext in DOCS_AND_CONFIG_EXTS:
-        return "docs_and_config"
     if ext in MEDIA_AND_BINARY_EXTS:
         return "media_and_binary"
+    if lower_name in LOCK_NAMES:
+        return "lock_and_config"
+    if is_included and ext in STRUCTURED_DATA_EXTS:
+        return None
+    if ext in DOCS_AND_CONFIG_EXTS:
+        return "docs_and_config"
     if ext in config.ignore_unknown_extensions:
-        return "config_ignored_ext"
+        return None if is_included else "config_ignored_ext"
     return None
 
 
@@ -865,17 +1093,21 @@ def scan_repo(
     *,
     staged: bool = False,
     planned_extra_paths: tuple[str, ...] = (),
+    staged_index: dict[str, tuple[str, str]] | None = None,
 ) -> ScanResult:
     repo = repo.resolve()
     name = project_name(repo)
-    rel_paths, is_git, has_head, empty_head_root, sibling_worktrees, staged_index = enumerate_files(repo, staged=staged)
+    extra_self_excludes = frozenset({config.sidecar_path}) if config.mode == "sidecar" else frozenset()
+    rel_paths, is_git, has_head, empty_head_root, sibling_worktrees, idx = enumerate_files(
+        repo, staged=staged, extra_exclude_paths=extra_self_excludes, staged_index=staged_index
+    )
 
     # H6: Include planned newly-created excluded files (e.g. AGENTS.md on --upgrade --with-agents)
     # so the first upgrade produces an exact idempotent excluded_count immediately.
     if planned_extra_paths:
         existing_set = set(rel_paths)
         for extra in planned_extra_paths:
-            if extra not in existing_set and extra != "docs/CODEMAP.md":
+            if extra not in existing_set and extra != "docs/CODEMAP.md" and extra not in extra_self_excludes:
                 rel_paths.append(extra)
                 existing_set.add(extra)
         rel_paths.sort()
@@ -890,129 +1122,206 @@ def scan_repo(
     godot_autoloads: list[tuple[str, str]] = []
     expected_source_paths: set[str] = set()
 
-    # Pre-filter Bucket 3 by path first; only non-excluded candidates need blob/file reads
+    # Pre-filter Bucket 3 by path & symlinks first; symlinks NEVER get read in live or staged mode (H2)
     candidates: list[str] = []
+    excluded_rescuable: dict[str, str] = {}
     planned_set = set(planned_extra_paths)
+    symlink_dir_cache: dict[Path, bool] = {}
     for rel_str in rel_paths:
-        if staged and staged_index.get(rel_str, ("", ""))[0] == "160000":
-            # Explicit gitlink/submodule entry ONLY (never confuse LF filename with submodule, H4)
-            excluded["ignored_dirs"] += 1
+        if staged:
+            mode = idx.get(rel_str, ("", ""))[0]
+            if mode == "120000":
+                excluded["symlinks"] += 1
+                continue
+        elif rel_str not in planned_set and _has_symlink_in_repo(repo, rel_str, symlink_dir_cache):
+            excluded["symlinks"] += 1
             continue
         exc_cat = classify_exclusion_by_path(rel_str, config)
         if exc_cat is not None:
             excluded[exc_cat] += 1
+            if exc_cat in ("tests", "docs_and_config") and _is_res_rescuable_path(rel_str, config):
+                excluded_rescuable[rel_str] = exc_cat
         elif rel_str in planned_set:
             excluded["docs_and_config"] += 1
         else:
             candidates.append(rel_str)
 
-    index_blobs: dict[str, bytes | None] = {}
-    if staged and candidates:
-        oids = [staged_index[r][1] for r in candidates if r in staged_index]
-        index_blobs = git_read_blobs(repo, oids)
+    deferred_test_refs: dict[str, list[str]] = {}
 
-    for rel_str in candidates:
-        rel = Path(rel_str)
-        fname = rel.name
-        lower_name = fname.lower()
-        ext = rel.suffix.lower()
-        build_spec = _build_spec_for_name(fname)
+    def _process_batch(batch: list[str], *, rescued: bool) -> list[str]:
+        discovered_refs: list[str] = []
+        index_blobs: dict[str, bytes | None] = {}
+        if staged and batch:
+            oids = [idx[r][1] for r in batch if r in idx]
+            index_blobs = git_read_blobs(repo, oids)
 
-        try:
-            if staged:
-                oid = staged_index[rel_str][1]
-                raw_bytes = index_blobs.get(oid)
-                if raw_bytes is None:
-                    uncovered.append({"path": rel_str, "reason": f"staged blob {oid} missing from git object store"})
-                    continue
-            else:
-                raw_bytes = (repo / rel_str).read_bytes()
+        for rel_str in batch:
+            rel = Path(rel_str)
+            fname = rel.name
+            lower_name = fname.lower()
+            ext = rel.suffix.lower()
+            build_spec = _build_spec_for_name(fname)
+            is_included = bool(config.include and _matches_any_glob(rel_str, fname, config.include))
+            is_test_named = bool(TEST_RE.search(rel_str) or TEST_RE.search(fname))
+            # H6: Hop-0 test files (even if explicitly listed in `include`) NEVER seed res:// rescue;
+            # test files rescued by a non-test runtime chain (rescued=True) MAY seed hop 2.
+            can_seed_res = rescued or not is_test_named
 
-            if lower_name == "project.godot":
-                expected_source_paths.add(rel_str)
-                text = raw_bytes.decode("utf-8")
-                syms, main_scene, autoloads = parse_project_godot(text)
-                entrypoints.append(rel_str)
-                if main_scene:
-                    godot_main_scenes.append(main_scene)
-                godot_autoloads.extend(autoloads)
-                parsed.append(SourceItem(rel_str, "godot", "parsed", "parsed:godot", syms))
-                continue
-
-            if lower_name == "export_presets.cfg":
-                expected_source_paths.add(rel_str)
-                text = raw_bytes.decode("utf-8")
-                syms = parse_export_presets(text)
-                entrypoints.append(rel_str)
-                parsed.append(SourceItem(rel_str, "godot", "parsed", "parsed:godot", syms))
-                continue
-
-            if ext == ".res":
-                expected_source_paths.add(rel_str)
-                hdr = raw_bytes[:64]
-                syms = ["RSRC"] if hdr.startswith((b"RSRC", b"RSCC")) else ["binary-res"]
-                parsed.append(SourceItem(rel_str, "res", "parsed", "parsed:res", syms))
-                continue
-
-            if ext == ".py":
-                expected_source_paths.add(rel_str)
-                text = raw_bytes.decode("utf-8")
-                parsed.append(SourceItem(rel_str, "py", "parsed", "parsed:py", extract_py_symbols(text)))
-                continue
-
-            if ext in (".gd", ".tscn", ".tres", ".gdshader", ".gdshaderinc"):
-                expected_source_paths.add(rel_str)
-                text = raw_bytes.decode("utf-8")
-                if ext == ".gd":
-                    lang, syms = "gd", extract_gd_symbols(text)
-                elif ext == ".tscn":
-                    lang, syms = "tscn", extract_tscn_symbols(text)
-                elif ext == ".tres":
-                    lang, syms = "tres", extract_tres_symbols(text)
+            try:
+                if staged:
+                    oid = idx[rel_str][1]
+                    raw_bytes = index_blobs.get(oid)
+                    if raw_bytes is None:
+                        uncovered.append({"path": rel_str, "reason": f"staged blob {oid} missing from git object store"})
+                        continue
                 else:
-                    lang, syms = "gdshader", extract_gdshader_symbols(text)
-                parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", syms))
-                continue
+                    raw_bytes = (repo / rel_str).read_bytes()
 
-            if ext in EXT_REGISTRY:
-                expected_source_paths.add(rel_str)
-                lang, patterns = EXT_REGISTRY[ext]
-                text = raw_bytes.decode("utf-8")
-                parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", extract_regex_symbols(text, patterns)))
-                continue
+                if lower_name == "project.godot":
+                    expected_source_paths.add(rel_str)
+                    text = raw_bytes.decode("utf-8")
+                    refs = extract_res_refs(text, comment_prefix=";")
+                    if can_seed_res:
+                        discovered_refs.extend(refs)
+                    elif refs:
+                        deferred_test_refs[rel_str] = refs
+                    syms, main_scene, autoloads = parse_project_godot(text)
+                    entrypoints.append(rel_str)
+                    if main_scene:
+                        godot_main_scenes.append(main_scene)
+                    godot_autoloads.extend(autoloads)
+                    parsed.append(SourceItem(rel_str, "godot", "parsed", "parsed:godot", syms))
+                    continue
 
-            if build_spec is not None:
-                expected_source_paths.add(rel_str)
-                lang, patterns = build_spec
-                text = raw_bytes.decode("utf-8")
-                parsed.append(
-                    SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", extract_regex_symbols(text, patterns, skip_private=False))
-                )
-                continue
+                if lower_name == "export_presets.cfg":
+                    expected_source_paths.add(rel_str)
+                    text = raw_bytes.decode("utf-8")
+                    syms = parse_export_presets(text)
+                    entrypoints.append(rel_str)
+                    parsed.append(SourceItem(rel_str, "godot", "parsed", "parsed:godot", syms))
+                    continue
 
-            if ext == "":
-                shebang_lang = _detect_shebang_bytes(raw_bytes)
-                if shebang_lang == "py":
+                if ext == ".res":
+                    expected_source_paths.add(rel_str)
+                    hdr = raw_bytes[:64]
+                    syms = ["RSRC"] if hdr.startswith((b"RSRC", b"RSCC")) else ["binary-res"]
+                    parsed.append(SourceItem(rel_str, "res", "parsed", "parsed:res", syms))
+                    continue
+
+                if ext == ".py":
                     expected_source_paths.add(rel_str)
                     text = raw_bytes.decode("utf-8")
                     parsed.append(SourceItem(rel_str, "py", "parsed", "parsed:py", extract_py_symbols(text)))
                     continue
-                if shebang_lang == "sh":
+
+                if ext in (".gd", ".tscn", ".tres", ".gdshader", ".gdshaderinc"):
                     expected_source_paths.add(rel_str)
                     text = raw_bytes.decode("utf-8")
-                    parsed.append(SourceItem(rel_str, "sh", "parsed", "parsed:sh", extract_regex_symbols(text, SH_PATTERNS)))
+                    if ext == ".gd":
+                        refs = extract_res_refs(text, comment_prefix="#")
+                        if can_seed_res:
+                            discovered_refs.extend(refs)
+                        elif refs:
+                            deferred_test_refs[rel_str] = refs
+                        lang, syms = "gd", extract_gd_symbols(text)
+                    elif ext == ".tscn":
+                        refs = extract_res_refs(text, comment_prefix=";")
+                        if can_seed_res:
+                            discovered_refs.extend(refs)
+                        elif refs:
+                            deferred_test_refs[rel_str] = refs
+                        lang, syms = "tscn", extract_tscn_symbols(text)
+                    elif ext == ".tres":
+                        refs = extract_res_refs(text, comment_prefix=";")
+                        if can_seed_res:
+                            discovered_refs.extend(refs)
+                        elif refs:
+                            deferred_test_refs[rel_str] = refs
+                        lang, syms = "tres", extract_tres_symbols(text)
+                    else:
+                        lang, syms = "gdshader", extract_gdshader_symbols(text)
+                    parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", syms))
                     continue
 
-            # Unknown extension / extra_code_extensions -> binary sniff vs Bucket 2 fallback
-            if b"\x00" in raw_bytes[:4096] and ext not in config.extra_code_extensions:
-                excluded["media_and_binary"] += 1
-                continue
-            if ext in config.extra_code_extensions:
-                expected_source_paths.add(rel_str)
-            tag = _encode_unknown_lang(ext)
-            fallback.append(SourceItem(rel_str, tag, "fallback", f"fallback:{tag}", []))
-        except (OSError, UnicodeDecodeError) as exc:
-            uncovered.append({"path": rel_str, "reason": f"{type(exc).__name__}: {exc}"})
+                if ext in EXT_REGISTRY:
+                    expected_source_paths.add(rel_str)
+                    lang, patterns = EXT_REGISTRY[ext]
+                    text = raw_bytes.decode("utf-8")
+                    parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", extract_regex_symbols(text, patterns)))
+                    continue
+
+                if build_spec is not None:
+                    expected_source_paths.add(rel_str)
+                    lang, patterns = build_spec
+                    text = raw_bytes.decode("utf-8")
+                    parsed.append(
+                        SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", extract_regex_symbols(text, patterns, skip_private=False))
+                    )
+                    continue
+
+                if ext in STRUCTURED_DATA_EXTS and (rescued or is_included):
+                    expected_source_paths.add(rel_str)
+                    data_lang = f"data:{ext.lstrip('.')}"
+                    try:
+                        text = raw_bytes.decode("utf-8")
+                        syms = extract_data_symbols(ext, text)
+                    except UnicodeDecodeError:
+                        syms = [data_lang]
+                    parsed.append(SourceItem(rel_str, data_lang, "parsed", "parsed:data", syms))
+                    continue
+
+                if ext == "":
+                    shebang_lang = _detect_shebang_bytes(raw_bytes)
+                    if shebang_lang == "py":
+                        expected_source_paths.add(rel_str)
+                        text = raw_bytes.decode("utf-8")
+                        parsed.append(SourceItem(rel_str, "py", "parsed", "parsed:py", extract_py_symbols(text)))
+                        continue
+                    if shebang_lang == "sh":
+                        expected_source_paths.add(rel_str)
+                        text = raw_bytes.decode("utf-8")
+                        parsed.append(SourceItem(rel_str, "sh", "parsed", "parsed:sh", extract_regex_symbols(text, SH_PATTERNS)))
+                        continue
+
+                # Unknown extension / extra_code_extensions -> binary sniff vs Bucket 2 fallback
+                if b"\x00" in raw_bytes[:4096] and ext not in config.extra_code_extensions:
+                    excluded["media_and_binary"] += 1
+                    continue
+                if ext in config.extra_code_extensions:
+                    expected_source_paths.add(rel_str)
+                tag = _encode_unknown_lang(ext)
+                fallback.append(SourceItem(rel_str, tag, "fallback", f"fallback:{tag}", []))
+            except (OSError, UnicodeDecodeError) as exc:
+                uncovered.append({"path": rel_str, "reason": f"{type(exc).__name__}: {exc}"})
+
+        return _dedupe(discovered_refs)
+
+    pending_refs = _process_batch(candidates, rescued=False)
+    for _ in range(MAX_RES_REF_HOPS):
+        if not pending_refs or (not excluded_rescuable and not deferred_test_refs):
+            break
+        to_rescue: list[str] = []
+        unlocked_next_refs: list[str] = []
+        for ref in pending_refs:
+            exc_cat = excluded_rescuable.pop(ref, None)
+            if exc_cat is not None:
+                excluded[exc_cat] -= 1
+                if excluded[exc_cat] <= 0:
+                    del excluded[exc_cat]
+                to_rescue.append(ref)
+            elif ref in deferred_test_refs:
+                unlocked_next_refs.extend(deferred_test_refs.pop(ref))
+        if not to_rescue and not unlocked_next_refs:
+            break
+        next_refs: list[str] = []
+        if to_rescue:
+            to_rescue.sort()
+            next_refs.extend(_process_batch(to_rescue, rescued=True))
+        next_refs.extend(unlocked_next_refs)
+        pending_refs = _dedupe(next_refs)
+
+    parsed.sort(key=lambda it: it.rel)
+    fallback.sort(key=lambda it: it.rel)
 
     # Post-scan invariant check: every expected source file must enter indexed set
     indexed = parsed + fallback
@@ -1245,6 +1554,16 @@ def inspect_existing_codemap_bytes(raw: bytes | None) -> ExistingMapInfo:
     # 2. Strict UTF-8 decoding ONLY for generator-owned outside-marker lines
     before_raw = raw_lines[:s_idx]
     after_raw = raw_lines[e_idx + 1 :]
+    if b"".join(before_raw).strip() == b"" and b"".join(after_raw).strip() == b"":
+        info.pure_manual_wrapped = True
+        info.guard_state = "project-managed"
+        info.guard_detail = (
+            "docs/CODEMAP.md is a pure MANUAL_NOTES-wrapped project-managed map (0 non-blank bytes outside MANUAL_NOTES); "
+            'opt in to v2 with `f-codemap . --upgrade --adopt-manual --dry-run`, '
+            'or set `"mode": "sidecar"` in `.codemap.json` to coexist without modifying docs/CODEMAP.md'
+        )
+        return info
+
     before_decoded: list[tuple[int, str]] = []
     for i, raw_ln in enumerate(before_raw):
         try:
@@ -1324,15 +1643,23 @@ def inspect_existing_codemap_bytes(raw: bytes | None) -> ExistingMapInfo:
     return info
 
 
-def inspect_existing_codemap(repo: Path, *, staged: bool = False) -> ExistingMapInfo:
+def inspect_existing_codemap(
+    repo: Path, *, staged: bool = False, staged_index: dict[str, tuple[str, str]] | None = None
+) -> ExistingMapInfo:
     if staged:
-        entries = git_read_staged_index(repo)
+        entries = staged_index if staged_index is not None else git_read_staged_index(repo)
         entry = entries.get("docs/CODEMAP.md")
         if entry is None or entry[0] == "160000":
             return ExistingMapInfo(
                 exists=False,
                 guard_state="missing",
                 guard_detail="docs/CODEMAP.md is not staged in the Git index",
+            )
+        if entry[0] == "120000":
+            return ExistingMapInfo(
+                exists=True,
+                guard_state="symlink-target",
+                guard_detail="docs/CODEMAP.md is a symlink in the Git index",
             )
         blobs = git_read_blobs(repo, [entry[1]])
         raw = blobs.get(entry[1])
@@ -1391,6 +1718,8 @@ def _format_area_count(items: list[SourceItem]) -> str:
     for item in items:
         if item.lang.startswith("unknown:"):
             lbl = item.lang.removeprefix("unknown:")
+        elif item.lang.startswith("data:"):
+            lbl = f".{item.lang.removeprefix('data:')}"
         elif item.lang in build_langs:
             lbl = item.lang
         else:
@@ -1606,19 +1935,224 @@ def render_codemap_bytes(scan: ScanResult, manual_bytes: bytes, manual_line_coun
     return rendered
 
 
+def render_sidecar_bytes(scan: ScanResult) -> bytes:
+    """Render deterministic compact sidecar JSON state (never touches docs/CODEMAP.md)."""
+    payload = {
+        "schema": SCHEMA_VERSION,
+        "mode": "sidecar",
+        "tracked_total": scan.tracked_total,
+        "source_count": scan.source_count,
+        "parsed_count": scan.parsed_count,
+        "fallback_count": scan.fallback_count,
+        "excluded_count": scan.excluded_count,
+        "uncovered_count": scan.uncovered_count,
+        "langs": scan.langs,
+        "tree_sha256": scan.tree_sha256,
+        "excluded_breakdown": scan.excluded_breakdown,
+    }
+    return (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _is_nonneg_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_clean_lang_token(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    )
+
+
+def inspect_codemap_presence_for_sidecar(
+    repo: Path, *, staged: bool = False, staged_index: dict[str, tuple[str, str]] | None = None
+) -> tuple[bool, str, str, int]:
+    """Verify docs/CODEMAP.md exists and is non-empty without imposing v2 markers or editing it."""
+    if staged:
+        entries = staged_index if staged_index is not None else git_read_staged_index(repo)
+        entry = entries.get("docs/CODEMAP.md")
+        if entry is None or entry[0] == "160000":
+            return False, "missing-from-index", "docs/CODEMAP.md is not staged in the Git index", 0
+        if entry[0] == "120000":
+            return False, "symlink-target", "docs/CODEMAP.md is a symlink in the Git index", 0
+        blobs = git_read_blobs(repo, [entry[1]])
+        raw = blobs.get(entry[1])
+        if raw is None:
+            return False, "missing-from-index", "docs/CODEMAP.md staged blob is unreadable", 0
+        if not raw.strip():
+            return False, "empty-codemap", "docs/CODEMAP.md is empty", 0
+        return True, "ok", "", len(raw.splitlines())
+
+    try:
+        path = verify_safe_repo_target(repo, "docs/CODEMAP.md")
+    except GuardError as exc:
+        return False, exc.state, exc.detail, 0
+    if not path.is_file():
+        return False, "missing", "docs/CODEMAP.md does not exist", 0
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        return False, "missing", f"docs/CODEMAP.md is unreadable: {exc}", 0
+    if not raw.strip():
+        return False, "empty-codemap", "docs/CODEMAP.md is empty", 0
+    return True, "ok", "", len(raw.splitlines())
+
+
+def inspect_sidecar(
+    repo: Path,
+    sidecar_path: str,
+    *,
+    staged: bool = False,
+    staged_index: dict[str, tuple[str, str]] | None = None,
+) -> tuple[bool, str, str, dict[str, object] | None, bytes]:
+    """Inspect deterministic sidecar JSON state file from Git index or disk with strict H4 schema/invariants."""
+    raw: bytes | None = None
+    if staged:
+        entries = staged_index if staged_index is not None else git_read_staged_index(repo)
+        entry = entries.get(sidecar_path)
+        if entry is None or entry[0] == "160000":
+            return False, "missing-from-index", f"{sidecar_path} is not staged in the Git index", None, b""
+        if entry[0] == "120000":
+            return True, "symlink-target", f"{sidecar_path} is a symlink in the Git index", None, b""
+        blobs = git_read_blobs(repo, [entry[1]])
+        raw = blobs.get(entry[1])
+        if raw is None:
+            return False, "missing-from-index", f"{sidecar_path} staged blob is unreadable", None, b""
+    else:
+        try:
+            path = verify_safe_repo_target(repo, sidecar_path)
+        except GuardError as exc:
+            return True, exc.state, exc.detail, None, b""
+        if not os.path.lexists(path):
+            return False, "missing", f"{sidecar_path} does not exist", None, b""
+        if not path.is_file():
+            return True, "non-regular-target", f"{sidecar_path} exists and is not a regular file", None, b""
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            return True, "unreadable-sidecar", f"{sidecar_path} exists but is unreadable: {exc}", None, b""
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        return True, "invalid-sidecar", f"{sidecar_path} is not valid UTF-8 JSON: {exc}", None, raw
+
+    if not isinstance(data, dict) or set(data.keys()) != SIDECAR_ALLOWED_KEYS:
+        return True, "invalid-sidecar", f"{sidecar_path} has missing or unsupported sidecar keys", None, raw
+
+    schema = data.get("schema")
+    tracked_total = data.get("tracked_total")
+    source_count = data.get("source_count")
+    parsed_count = data.get("parsed_count")
+    fallback_count = data.get("fallback_count")
+    excluded_count = data.get("excluded_count")
+    uncovered_count = data.get("uncovered_count")
+    langs = data.get("langs")
+    breakdown = data.get("excluded_breakdown")
+    tree_sha = data.get("tree_sha256")
+
+    types_ok = (
+        _is_nonneg_int(schema)
+        and int(schema) == SCHEMA_VERSION
+        and data.get("mode") == "sidecar"
+        and _is_nonneg_int(tracked_total)
+        and _is_nonneg_int(source_count)
+        and _is_nonneg_int(parsed_count)
+        and _is_nonneg_int(fallback_count)
+        and _is_nonneg_int(excluded_count)
+        and _is_nonneg_int(uncovered_count)
+        and isinstance(tree_sha, str)
+        and bool(re.fullmatch(r"[0-9a-f]{16}", tree_sha))
+        and isinstance(langs, list)
+        and all(_is_clean_lang_token(x) for x in langs)
+        and langs == sorted(set(langs))
+        and isinstance(breakdown, dict)
+        and all(isinstance(k, str) and bool(k) and _is_nonneg_int(v) for k, v in breakdown.items())
+    )
+    if not types_ok:
+        return True, "invalid-sidecar", f"{sidecar_path} has invalid, negative, or unsupported schema={SCHEMA_VERSION} sidecar fields", None, raw
+
+    invariants_ok = (
+        int(source_count) == int(parsed_count) + int(fallback_count)
+        and int(tracked_total) == int(parsed_count) + int(fallback_count) + int(excluded_count) + int(uncovered_count)
+        and sum(int(v) for v in breakdown.values()) == int(excluded_count)
+        and int(uncovered_count) == 0
+    )
+    if not invariants_ok:
+        return True, "invalid-sidecar", f"{sidecar_path} violates sidecar count invariants", None, raw
+    return True, "ok", "", data, raw
+
+
+def _check_live_sidecar_git_state(repo: Path, sidecar_path: str) -> tuple[bool, str, str, str]:
+    """H3: In Git repos with HEAD, verify sidecar is tracked as a regular file and has no unstaged diffs."""
+    stage_p = _run_git(repo, "ls-files", "--stage", "-z", "--", sidecar_path, binary=True)
+    if stage_p.returncode != 0:
+        raise GitEnumError(_git_err(stage_p, "git ls-files --stage"))
+    idx_mode = ""
+    for rec in stage_p.stdout.split(b"\x00"):
+        if not rec:
+            continue
+        meta_b, sep, path_b = rec.partition(b"\t")
+        if not sep:
+            continue
+        rel_str = path_b.decode("utf-8", "surrogateescape")
+        if rel_str == sidecar_path:
+            parts = meta_b.decode("ascii", "replace").split()
+            if parts:
+                idx_mode = parts[0]
+            break
+    if not idx_mode or idx_mode == "160000":
+        return (
+            False,
+            "untracked-sidecar",
+            f"{sidecar_path} is not tracked in the Git index",
+            f"git add -- {shlex.quote(sidecar_path)}",
+        )
+    if idx_mode == "120000":
+        return (
+            False,
+            "symlink-target",
+            f"{sidecar_path} is a symlink in the Git index",
+            "inspect .codemap.json and point sidecar_path to a dedicated non-symlink state file (for example docs/codemap-state.json)",
+        )
+    st_p = _run_git(repo, "status", "--porcelain", "-z", "--", sidecar_path, binary=True)
+    if st_p.returncode != 0:
+        raise GitEnumError(_git_err(st_p, "git status --porcelain"))
+    for entry in st_p.stdout.split(b"\x00"):
+        if len(entry) < 4:
+            continue
+        xy = entry[:2].decode("ascii", "replace")
+        if xy == "??" or xy[1] in ("M", "D", "T"):
+            return (
+                False,
+                "unstaged-sidecar",
+                f"{sidecar_path} has unstaged or untracked working-tree changes ({xy})",
+                f"git add -- {shlex.quote(sidecar_path)}",
+            )
+    return True, "ok", "", ""
+
+
 # ---------------------------------------------------------------------------
 # Staged Trigger Relevance (Single-Source Classifier for f-pre-commit, H4)
 # ---------------------------------------------------------------------------
 
 
-def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> bool:
-    """Return True iff staged diff has docs/CODEMAP.md, .codemap.json, or non-excluded A/D/R/C source."""
-    # Disable rename/copy detection so copies report as A and renames report as D+A cleanly (H4)
+def _is_godot_ref_carrier(rel_str: str) -> bool:
+    low = rel_str.lower()
+    return low.endswith((".gd", ".tscn", ".tres")) or Path(rel_str).name.lower() == "project.godot"
+
+
+def staged_change_requires_codemap_check(
+    repo: Path, config: CodemapConfig, *, staged_index: dict[str, tuple[str, str]] | None = None
+) -> bool:
+    """Return True iff staged diff touches CODEMAP/config/sidecar, T typechange, Godot M carrier, or relevant A/D."""
+    # Disable rename/copy detection so copies report as A and renames report as D+A cleanly (H4); include T (H2)
     p = _run_git(
         repo,
         "-c", "core.quotePath=false",
         "-c", "diff.renames=false",
-        "diff", "--cached", "--name-status", "--diff-filter=ACDMR", "-z",
+        "diff", "--cached", "--name-status", "--diff-filter=ACDMRT", "-z",
         binary=True,
     )
     if p.returncode != 0:
@@ -1626,6 +2160,9 @@ def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> b
     tokens = p.stdout.split(b"\x00")
     i = 0
     ad_paths: list[tuple[str, str]] = []  # ("A"|"D", rel_path)
+    watched_lower = {"docs/codemap.md", ".codemap.json"}
+    if config.mode == "sidecar":
+        watched_lower.add(config.sidecar_path.lower())
     while i < len(tokens):
         if not tokens[i]:
             i += 1
@@ -1636,7 +2173,14 @@ def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> b
             break
         p1 = tokens[i].decode("utf-8", "surrogateescape")
         i += 1
-        if p1 in ("docs/CODEMAP.md", ".codemap.json"):
+        if p1.lower() in watched_lower:
+            return True
+        if status.startswith("T"):
+            return True
+        if config.mode == "sidecar" and status.startswith(("A", "D", "R", "C")):
+            # R2-H4: sidecar strictly compares tracked_total, excluded_count & excluded_breakdown
+            return True
+        if status.startswith("M") and _is_godot_ref_carrier(p1):
             return True
         if status.startswith("A"):
             ad_paths.append(("A", p1))
@@ -1646,9 +2190,23 @@ def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> b
     if not ad_paths:
         return False
 
+    idx: dict[str, tuple[str, str]] | None = staged_index
+    has_godot_repo: bool | None = None
+
+    def _repo_has_godot() -> bool:
+        nonlocal idx, has_godot_repo
+        if has_godot_repo is None:
+            if idx is None:
+                idx = git_read_staged_index(repo)
+            has_godot_repo = any(_is_godot_ref_carrier(r) for r in idx)
+        return has_godot_repo
+
     need_blob_check: list[tuple[str, str]] = []
     for kind, path in ad_paths:
-        if classify_exclusion_by_path(path, config) is not None:
+        exc_cat = classify_exclusion_by_path(path, config)
+        if exc_cat is not None:
+            if exc_cat in ("tests", "docs_and_config") and _is_res_rescuable_path(path, config) and _repo_has_godot():
+                return True
             continue
         ext = Path(path).suffix.lower()
         fname = Path(path).name
@@ -1657,6 +2215,7 @@ def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> b
             or _build_spec_for_name(fname) is not None
             or ext in KNOWN_SOURCE_EXTS
             or ext in config.extra_code_extensions
+            or (ext in STRUCTURED_DATA_EXTS and bool(config.include and _matches_any_glob(path, fname, config.include)))
         ):
             return True
         need_blob_check.append((kind, path))
@@ -1664,12 +2223,13 @@ def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> b
     if not need_blob_check:
         return False
 
-    staged_index = git_read_staged_index(repo)
+    if idx is None:
+        idx = git_read_staged_index(repo)
     specs: list[str] = []
     for kind, path in need_blob_check:
         if kind == "A":
-            entry = staged_index.get(path)
-            if entry is not None and entry[0] != "160000":
+            entry = idx.get(path)
+            if entry is not None and entry[0] not in ("120000", "160000"):
                 specs.append(entry[1])
         else:
             if "\n" in path or "\r" in path:
@@ -1689,10 +2249,144 @@ def staged_change_requires_codemap_check(repo: Path, config: CodemapConfig) -> b
 
 
 def evaluate_codemap(
-    repo: Path, config: CodemapConfig, *, allow_empty: bool = False, staged: bool = False
+    repo: Path,
+    config: CodemapConfig,
+    *,
+    allow_empty: bool = False,
+    staged: bool = False,
+    staged_index: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[ScanResult, ExistingMapInfo, dict[str, object]]:
-    scan = scan_repo(repo, config, staged=staged)
-    existing = inspect_existing_codemap(repo, staged=staged)
+    scan = scan_repo(repo, config, staged=staged, staged_index=staged_index)
+
+    if config.mode == "sidecar":
+        cm_ok, cm_state, cm_detail, cm_lines = inspect_codemap_presence_for_sidecar(
+            repo, staged=staged, staged_index=staged_index
+        )
+        sc_exists, sc_state, sc_detail, sc_data, _ = inspect_sidecar(
+            repo, config.sidecar_path, staged=staged, staged_index=staged_index
+        )
+        existing = ExistingMapInfo(
+            exists=cm_ok,
+            line_count=cm_lines,
+            guard_state=cm_state if not cm_ok else "ok",
+            guard_detail=cm_detail,
+        )
+        allow_unborn_scaffold = (
+            staged
+            and not scan.has_head
+            and scan.source_count == 0
+            and cm_ok
+            and sc_exists
+            and sc_state == "ok"
+            and sc_data is not None
+            and int(sc_data["source_count"]) == 0
+        )
+
+        state = "v2-sidecar-fresh"
+        ok = True
+        reason = f"docs/CODEMAP.md exists and {config.sidecar_path} matches the current source tree"
+        remediation = ""
+
+        if scan.empty_head_root and not allow_empty:
+            ok = False
+            state = "empty-head-root"
+            wt_hint = ""
+            if scan.sibling_worktrees:
+                names = ", ".join(f"{w['name']} ({w['branch']})" for w in scan.sibling_worktrees)
+                wt_hint = f"; active sibling worktree(s): {names}"
+            reason = f"git HEAD has 0 tracked files (refusing os.walk fallback){wt_hint}"
+            remediation = "run f-codemap inside an active worktree, or pass --allow-empty for an intentionally empty repo"
+        elif not cm_ok:
+            ok = False
+            state = cm_state
+            reason = cm_detail
+            remediation = (
+                "git add -- docs/CODEMAP.md"
+                if cm_state == "missing-from-index"
+                else "create or populate docs/CODEMAP.md before using sidecar mode"
+            )
+        elif not sc_exists:
+            ok = False
+            state = "missing-from-index" if staged else "missing"
+            reason = sc_detail
+            remediation = (
+                f"f-codemap . --write && git add -- {shlex.quote(config.sidecar_path)}"
+                if staged
+                else ("f-codemap . --write --allow-empty" if scan.source_count == 0 else "f-codemap . --write")
+            )
+        elif sc_state != "ok" or sc_data is None:
+            ok = False
+            state = sc_state
+            reason = sc_detail
+            remediation = (
+                "inspect .codemap.json and point sidecar_path to a dedicated state file "
+                "(for example docs/codemap-state.json)"
+            )
+        elif scan.uncovered_count > 0:
+            ok = False
+            state = "uncovered"
+            offending = ", ".join(u["path"] for u in scan.uncovered[:5])
+            reason = f"{scan.uncovered_count} uncovered candidate source file(s): {offending}"
+            remediation = "fix unreadable/invalid source files or exclude non-source files in .codemap.json"
+        elif scan.source_count == 0 and not allow_empty and not allow_unborn_scaffold:
+            ok = False
+            state = "empty-source-tree"
+            reason = "0 source files detected (pass --allow-empty for a brand-new 0-source scaffold)"
+            remediation = "f-codemap . --check --allow-empty (until first source file is added)"
+        elif (
+            sc_data["tree_sha256"] != scan.tree_sha256
+            or int(sc_data["source_count"]) != scan.source_count
+            or int(sc_data["parsed_count"]) != scan.parsed_count
+            or int(sc_data["fallback_count"]) != scan.fallback_count
+            or int(sc_data["excluded_count"]) != scan.excluded_count
+            or int(sc_data["tracked_total"]) != scan.tracked_total
+            or int(sc_data["uncovered_count"]) != 0
+            or sc_data["langs"] != scan.langs
+            or sc_data["excluded_breakdown"] != scan.excluded_breakdown
+        ):
+            ok = False
+            state = "stale"
+            reason = (
+                f"source tree drifted (sidecar={sc_data['tree_sha256']}/{sc_data['source_count']}/exc={sc_data['excluded_count']} "
+                f"vs live={scan.tree_sha256}/{scan.source_count}/exc={scan.excluded_count})"
+            )
+            remediation = f"f-codemap . --write && git add -- {shlex.quote(config.sidecar_path)}"
+        elif not staged and scan.is_git and scan.has_head:
+            git_ok, git_state, git_reason, git_rem = _check_live_sidecar_git_state(repo, config.sidecar_path)
+            if not git_ok:
+                ok = False
+                state = git_state
+                reason = git_reason
+                remediation = git_rem
+
+        report: dict[str, object] = {
+            "ok": ok,
+            "state": state,
+            "mode": "sidecar",
+            "sidecar_path": config.sidecar_path,
+            "reason": reason,
+            "remediation": remediation,
+            "repo": scan.name,
+            "staged": staged,
+            "schema": SCHEMA_VERSION,
+            "max_lines": config.max_lines,
+            "line_count": cm_lines,
+            "tracked_total": scan.tracked_total,
+            "source_count": scan.source_count,
+            "parsed_count": scan.parsed_count,
+            "fallback_count": scan.fallback_count,
+            "excluded_count": scan.excluded_count,
+            "excluded_breakdown": scan.excluded_breakdown,
+            "uncovered_count": scan.uncovered_count,
+            "uncovered": scan.uncovered[:20],
+            "tree_sha256": scan.tree_sha256,
+            "langs": scan.langs,
+            "empty_head_root": scan.empty_head_root,
+            "sibling_worktrees": scan.sibling_worktrees,
+        }
+        return scan, existing, report
+
+    existing = inspect_existing_codemap(repo, staged=staged, staged_index=staged_index)
 
     # H7: Initial unborn-HEAD scaffold commit (0 sources, valid v2 map staged in index) is allowed
     # cleanly in --staged mode without globally relaxing --allow-empty!
@@ -1726,14 +2420,20 @@ def evaluate_codemap(
         state = "missing-from-index" if staged else "missing"
         reason = existing.guard_detail or "docs/CODEMAP.md is missing"
         if staged:
-            remediation = "f-codemap . --write && git add docs/CODEMAP.md"
+            remediation = "f-codemap . --write && git add -- docs/CODEMAP.md"
         else:
             remediation = "f-codemap . --write --allow-empty" if scan.source_count == 0 else "f-codemap . --write"
     elif existing.guard_state != "ok":
         ok = False
         state = existing.guard_state
         reason = existing.guard_detail
-        remediation = "fix MANUAL_NOTES markers, remove symlinks, or move custom outside prose into MANUAL_NOTES / docs/codemap/"
+        if existing.pure_manual_wrapped:
+            remediation = (
+                'f-codemap . --upgrade --adopt-manual --dry-run '
+                '(or set {"mode": "sidecar"} in .codemap.json to coexist without editing docs/CODEMAP.md)'
+            )
+        else:
+            remediation = "fix MANUAL_NOTES markers, remove symlinks, or move custom outside prose into MANUAL_NOTES / docs/codemap/"
     elif existing.line_count > config.max_lines:
         ok = False
         state = "over-budget"
@@ -1766,11 +2466,12 @@ def evaluate_codemap(
             f"source tree drifted (map={existing.meta['tree_sha256']}/{existing.meta['source_count']} "
             f"vs live={scan.tree_sha256}/{scan.source_count})"
         )
-        remediation = "f-codemap . --write && git add docs/CODEMAP.md" if staged else "f-codemap . --write"
+        remediation = "f-codemap . --write && git add -- docs/CODEMAP.md" if staged else "f-codemap . --write"
 
-    report: dict[str, object] = {
+    report = {
         "ok": ok,
         "state": state,
+        "mode": "managed",
         "reason": reason,
         "remediation": remediation,
         "repo": scan.name,
@@ -1799,7 +2500,12 @@ def _check_repo_wiring(repo: Path) -> dict[str, object]:
     agents_state = "missing"
     if agents.is_file():
         raw = agents.read_bytes()
-        agents_state = "configured" if (b"CODEMAP.md" in raw and b"f-codemap" in raw) else "missing-codemap-rule"
+        if b"CODEMAP.md" in raw and b"f-codemap" in raw:
+            agents_state = "configured"
+        elif b"CODEMAP.md" in raw:
+            agents_state = "configured-custom"
+        else:
+            agents_state = "missing-codemap-rule"
 
     hook_state = "not-git"
     p = _run_git(repo, "rev-parse", "--git-common-dir")
@@ -1867,14 +2573,14 @@ def _backup_root(repo: Path) -> tuple[Path, str]:
 
 
 def _is_git_ignored(repo: Path, rel_path: str) -> bool:
-    """Return True iff enumerate_files() will apply Git ignore rules (has HEAD + non-empty index) and ignore rel_path."""
-    if _run_git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
+    """Return True iff enumerate_files() will apply Git ignore rules (any Git repo except empty-HEAD root) and ignore rel_path."""
+    in_git_p = _run_git(repo, "rev-parse", "--is-inside-work-tree")
+    if in_git_p.returncode != 0 or in_git_p.stdout.strip() != "true":
         return False
-    if _run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
-        return False
-    cached_p = _run_git(repo, "ls-files", "--cached", "-z", binary=True)
-    if cached_p.returncode != 0 or not any(cached_p.stdout.split(b"\x00")):
-        return False
+    if _run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD").returncode == 0:
+        cached_p = _run_git(repo, "ls-files", "--cached", "-z", binary=True)
+        if cached_p.returncode != 0 or not any(cached_p.stdout.split(b"\x00")):
+            return False
     return _run_git(repo, "check-ignore", "-q", "--", rel_path).returncode == 0
 
 
@@ -1901,10 +2607,12 @@ def run_write_or_upgrade(
     dry_run: bool,
     with_agents: bool,
     allow_empty: bool,
+    adopt_manual: bool = False,
 ) -> int:
     # H3 + H6b: Check target symlink and regular-file safety BEFORE reading or writing anything
     try:
-        dst = verify_safe_repo_target(repo, "docs/CODEMAP.md")
+        target_rel = config.sidecar_path if config.mode == "sidecar" else "docs/CODEMAP.md"
+        dst = verify_safe_repo_target(repo, target_rel)
         agents_changed, agents_existed, agents_old, agents_new = (False, False, b"", b"")
         if is_upgrade and with_agents:
             agents_changed, agents_existed, agents_old, agents_new = _agents_upgrade_bytes(repo)
@@ -1938,41 +2646,116 @@ def run_write_or_upgrade(
         )
         return 1
 
-    # H6: Pre-validate coverage BEFORE applying --upgrade (never exit 0 if --check would immediately fail!)
-    if is_upgrade and scan.uncovered_count > 0:
+    # H6 + R2-H3: Pre-validate coverage BEFORE applying --upgrade or sidecar --write
+    # (never write uncovered_count > 0 into a sidecar file and lock out future retries!)
+    if (is_upgrade or config.mode == "sidecar") and scan.uncovered_count > 0:
         offending = ", ".join(u["path"] for u in scan.uncovered[:5])
+        action = "--upgrade" if is_upgrade else "--write (sidecar mode)"
         print(
-            f"ERROR [uncovered]: refusing --upgrade with {scan.uncovered_count} uncovered source file(s): {offending}",
+            f"ERROR [uncovered]: refusing {action} with {scan.uncovered_count} uncovered source file(s): {offending}",
             file=sys.stderr,
         )
-        print("Fix unreadable/invalid source files or exclude them in .codemap.json before upgrading.", file=sys.stderr)
+        print("Fix unreadable/invalid source files or exclude them in .codemap.json before writing.", file=sys.stderr)
         return 1
 
-    existing = inspect_existing_codemap(repo, staged=False)
-    if existing.exists and existing.guard_state != "ok":
-        print(f"ERROR [{existing.guard_state}]: {existing.guard_detail}", file=sys.stderr)
-        print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
-        return 1
+    if config.mode == "sidecar":
+        cm_ok, cm_state, cm_detail, _ = inspect_codemap_presence_for_sidecar(repo, staged=False)
+        if not cm_ok:
+            print(f"ERROR [{cm_state}]: {cm_detail}", file=sys.stderr)
+            print("Sidecar mode requires an existing non-empty docs/CODEMAP.md (left untouched).", file=sys.stderr)
+            return 1
+        sc_exists, sc_state, sc_detail, _, sc_raw = inspect_sidecar(repo, config.sidecar_path, staged=False)
+        if sc_exists and sc_state in ("symlink-target", "non-regular-target"):
+            print(f"ERROR [{sc_state}]: {sc_detail}", file=sys.stderr)
+            return 1
+        # R2-H1: Only allow creating when truly absent (not lexists); any existing file MUST be verified
+        # as a valid schema=2 sidecar JSON (unreadable, empty, whitespace-only, code, or unknown schema fail closed!)
+        if os.path.lexists(dst) or sc_exists:
+            if sc_state != "ok":
+                print(
+                    f"ERROR [non-sidecar-target]: {config.sidecar_path} already exists and cannot be verified as a "
+                    f"valid schema={SCHEMA_VERSION} sidecar state file ({sc_detail}).",
+                    file=sys.stderr,
+                )
+                print(
+                    f"Refused to overwrite {config.sidecar_path} (original file preserved byte-for-byte). "
+                    "Inspect .codemap.json and point sidecar_path to a dedicated state file "
+                    "(for example docs/codemap-state.json).",
+                    file=sys.stderr,
+                )
+                return 1
+        old_bytes = sc_raw if sc_exists else b""
+        new_bytes = render_sidecar_bytes(scan)
+        target_existed = sc_exists
+        target_changed = (not sc_exists) or (old_bytes != new_bytes)
+    else:
+        existing = inspect_existing_codemap(repo, staged=False)
+        if is_upgrade and adopt_manual:
+            # H7: --adopt-manual strictly accepts ONLY:
+            # (a) an existing pure MANUAL_NOTES-wrapped file (0 non-blank bytes outside MANUAL_NOTES), OR
+            # (b) an existing v2 map whose re-render is 0-diff idempotent (checked after render below).
+            if not existing.exists:
+                print(
+                    "ERROR [missing]: --adopt-manual requires an existing pure MANUAL_NOTES-wrapped docs/CODEMAP.md; "
+                    "use `f-codemap . --write` to create a new map.",
+                    file=sys.stderr,
+                )
+                return 1
+            if existing.guard_state != "ok":
+                if not (existing.guard_state == "project-managed" and existing.pure_manual_wrapped):
+                    print(f"ERROR [{existing.guard_state}]: {existing.guard_detail}", file=sys.stderr)
+                    print(
+                        "--adopt-manual only accepts docs/CODEMAP.md with unique MANUAL_NOTES_START..END markers "
+                        "and zero non-blank bytes outside MANUAL_NOTES.",
+                        file=sys.stderr,
+                    )
+                    print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+                    return 1
+            elif existing.meta is None or int(existing.meta["schema"]) < SCHEMA_VERSION:
+                print(
+                    "ERROR [legacy-v1]: --adopt-manual only accepts a pure MANUAL_NOTES-wrapped docs/CODEMAP.md; "
+                    "upgrade existing v1 maps with `f-codemap . --upgrade` (without --adopt-manual).",
+                    file=sys.stderr,
+                )
+                print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+                return 1
+        elif existing.exists and existing.guard_state != "ok":
+            print(f"ERROR [{existing.guard_state}]: {existing.guard_detail}", file=sys.stderr)
+            print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+            return 1
 
-    try:
-        new_bytes = render_codemap_bytes(scan, existing.manual_bytes, existing.manual_line_count, config.max_lines)
-    except GuardError as exc:
-        print(f"ERROR [{exc.state}]: {exc.detail}", file=sys.stderr)
-        print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
-        return 1
+        try:
+            new_bytes = render_codemap_bytes(scan, existing.manual_bytes, existing.manual_line_count, config.max_lines)
+        except GuardError as exc:
+            print(f"ERROR [{exc.state}]: {exc.detail}", file=sys.stderr)
+            print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+            return 1
 
-    map_changed = (not existing.exists) or (existing.raw_bytes != new_bytes)
+        # H7 (b): Existing managed v2 map with --adopt-manual is only allowed when strictly 0 diff (idempotent rerun)
+        if is_upgrade and adopt_manual and existing.guard_state == "ok":
+            if existing.raw_bytes != new_bytes or agents_changed:
+                print(
+                    "ERROR [not-adopt-target]: docs/CODEMAP.md is already a managed v2 map with pending updates; "
+                    "refresh it with `f-codemap . --upgrade` or `f-codemap . --write` (without --adopt-manual).",
+                    file=sys.stderr,
+                )
+                print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+                return 1
+
+        old_bytes = existing.raw_bytes
+        target_existed = existing.exists
+        target_changed = (not existing.exists) or (existing.raw_bytes != new_bytes)
 
     if dry_run:
-        if not map_changed and not agents_changed:
+        if not target_changed and not agents_changed:
             print("No changes needed (0 diff).")
             return 0
-        if map_changed:
+        if target_changed:
             diff = difflib.unified_diff(
-                existing.raw_bytes.decode("utf-8", "replace").splitlines(keepends=True),
+                old_bytes.decode("utf-8", "replace").splitlines(keepends=True),
                 new_bytes.decode("utf-8", "replace").splitlines(keepends=True),
-                fromfile="a/docs/CODEMAP.md" if existing.exists else "/dev/null",
-                tofile="b/docs/CODEMAP.md",
+                fromfile=f"a/{target_rel}" if target_existed else "/dev/null",
+                tofile=f"b/{target_rel}",
             )
             sys.stdout.writelines(diff)
         if agents_changed:
@@ -1987,7 +2770,7 @@ def run_write_or_upgrade(
 
     if not is_upgrade:
         try:
-            atomic_write_bytes(repo, "docs/CODEMAP.md", new_bytes)
+            atomic_write_bytes(repo, target_rel, new_bytes)
         except (GuardError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
@@ -1996,7 +2779,7 @@ def run_write_or_upgrade(
         return 0
 
     # --upgrade apply: idempotent if nothing changed
-    if not map_changed and not agents_changed:
+    if not target_changed and not agents_changed:
         print("Already up to date (0 diff).")
         return 0
 
@@ -2005,33 +2788,37 @@ def run_write_or_upgrade(
     restore_cmds: list[str] = []
     agents_path = repo.resolve() / "AGENTS.md"
 
-    if (map_changed and existing.exists) or (agents_changed and agents_existed):
+    if (target_changed and target_existed) or (agents_changed and agents_existed):
         try:
             backup_dir, backup_note = _backup_root(repo)
         except GuardError as exc:
             print(f"ERROR [{exc.state}]: {exc.detail}", file=sys.stderr)
             return 1
-        if map_changed and existing.exists:
-            b_map = backup_dir / "docs" / "CODEMAP.md"
-            b_map.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dst, b_map)
-            restore_cmds.append(f"cp {shlex.quote(str(b_map))} {shlex.quote(str(dst))}")
+        if target_changed and target_existed:
+            b_target = backup_dir / target_rel
+            b_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst, b_target)
+            restore_cmds.append(f"cp -- {shlex.quote(str(b_target))} {shlex.quote(str(dst))}")
         if agents_changed and agents_existed:
             b_agents = backup_dir / "AGENTS.md"
             b_agents.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(agents_path, b_agents)
-            restore_cmds.append(f"cp {shlex.quote(str(b_agents))} {shlex.quote(str(agents_path))}")
+            restore_cmds.append(f"cp -- {shlex.quote(str(b_agents))} {shlex.quote(str(agents_path))}")
 
-    if map_changed and not existing.exists:
-        restore_cmds.append(f"rm -f -- {shlex.quote(str(dst))}")
+    if target_changed and not target_existed:
+        restore_cmds.append(
+            f"newly created {shlex.quote(str(dst))} (not present before upgrade; review and revert manually if needed)"
+        )
     if agents_changed and not agents_existed:
-        restore_cmds.append(f"rm -f -- {shlex.quote(str(agents_path))}")
+        restore_cmds.append(
+            f"newly created {shlex.quote(str(agents_path))} (not present before upgrade; review and revert manually if needed)"
+        )
 
     applied: list[str] = []
     try:
-        if map_changed:
-            atomic_write_bytes(repo, "docs/CODEMAP.md", new_bytes)
-            applied.append("docs/CODEMAP.md")
+        if target_changed:
+            atomic_write_bytes(repo, target_rel, new_bytes)
+            applied.append(target_rel)
         if agents_changed:
             atomic_write_bytes(repo, "AGENTS.md", agents_new)
             applied.append("AGENTS.md")
@@ -2044,7 +2831,8 @@ def run_write_or_upgrade(
         return 1
 
     line_count = len(new_bytes.splitlines())
-    print(f"Upgraded {dst} ({line_count} lines, schema={SCHEMA_VERSION}, {scan.source_count} sources)")
+    mode_note = ", mode=sidecar" if config.mode == "sidecar" else ""
+    print(f"Upgraded {dst} ({line_count} lines, schema={SCHEMA_VERSION}{mode_note}, {scan.source_count} sources)")
     if agents_changed:
         verb = "created" if not agents_existed else "appended minimal CODEMAP rule to"
         print(f"Updated {agents_path} ({verb} AGENTS.md)")
@@ -2068,14 +2856,19 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         description="Universal dynamic docs/CODEMAP.md generator, verifier & reversible upgrader (<=160 lines).",
     )
     ap.add_argument("repo", nargs="?", default=".", help="Repository path (default: .)")
-    ap.add_argument("--write", action="store_true", help="Write <repo>/docs/CODEMAP.md (with anti-destruction guards)")
+    ap.add_argument("--write", action="store_true", help="Write <repo>/docs/CODEMAP.md (or sidecar state in mode=sidecar)")
     ap.add_argument("--check", action="store_true", help="Verify docs/CODEMAP.md freshness, coverage and invariants")
     ap.add_argument("--staged", action="store_true", help="With --check, verify the Git index (staged files, config and map)")
     ap.add_argument("--if-needed", action="store_true", help="With --check --staged, skip unless staged diff touches CODEMAP or non-excluded A/D/R sources")
     ap.add_argument("--doctor", action="store_true", help="Read-only diagnostic of map status, coverage and repo wiring")
-    ap.add_argument("--upgrade", action="store_true", help="Safely upgrade docs/CODEMAP.md with out-of-tree backup")
+    ap.add_argument("--upgrade", action="store_true", help="Safely upgrade docs/CODEMAP.md (or sidecar state) with out-of-tree backup")
     ap.add_argument("--dry-run", action="store_true", help="Preview unified diff for --upgrade without writing")
     ap.add_argument("--with-agents", action="store_true", help="With --upgrade, append minimal CODEMAP rule to AGENTS.md if absent")
+    ap.add_argument(
+        "--adopt-manual",
+        action="store_true",
+        help="With --upgrade, voluntarily adopt a pure MANUAL_NOTES-wrapped docs/CODEMAP.md into v2",
+    )
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON for --check or --doctor")
     ap.add_argument("--allow-empty", action="store_true", help="Allow 0-source / empty-HEAD repos in --check or --write")
     ap.add_argument("--max-lines", type=int, default=None, help="Maximum line budget (default: .codemap.json or 160)")
@@ -2084,8 +2877,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     modes = sum(bool(x) for x in (args.write, args.check, args.doctor, args.upgrade))
     if modes > 1:
         ap.error("choose at most one of --write, --check, --doctor, --upgrade")
-    if (args.dry_run or args.with_agents) and not args.upgrade:
-        ap.error("--dry-run and --with-agents require --upgrade")
+    if (args.dry_run or args.with_agents or args.adopt_manual) and not args.upgrade:
+        ap.error("--dry-run, --with-agents and --adopt-manual require --upgrade")
     if args.staged and not args.check:
         ap.error("--staged requires --check")
     if args.if_needed and not (args.check and args.staged):
@@ -2101,8 +2894,11 @@ def main(argv: list[str] | None = None) -> int:
     if not repo.is_dir():
         print(f"f-codemap: not a directory: {args.repo}", file=sys.stderr)
         return 2
+    staged_index: dict[str, tuple[str, str]] | None = None
     try:
-        config = load_config(repo, args.max_lines, staged=args.staged)
+        if args.staged:
+            staged_index = git_read_staged_index(repo)
+        config = load_config(repo, args.max_lines, staged=args.staged, staged_index=staged_index)
     except ConfigError as exc:
         print(f"f-codemap: {exc}", file=sys.stderr)
         return 2
@@ -2110,13 +2906,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"f-codemap: {exc}", file=sys.stderr)
         return 1
 
+    if args.adopt_manual and config.mode == "sidecar":
+        print("f-codemap: --adopt-manual cannot be used when .codemap.json sets mode='sidecar'", file=sys.stderr)
+        return 2
+
     try:
         if args.check:
-            if args.if_needed and not staged_change_requires_codemap_check(repo, config):
+            if args.if_needed and not staged_change_requires_codemap_check(repo, config, staged_index=staged_index):
                 if args.json:
-                    print(json.dumps({"ok": True, "state": "skipped-irrelevant", "staged": True}, indent=2))
+                    skipped_payload: dict[str, object] = {
+                        "ok": True,
+                        "state": "skipped-irrelevant",
+                        "staged": True,
+                        "mode": config.mode,
+                    }
+                    if config.mode == "sidecar":
+                        skipped_payload["sidecar_path"] = config.sidecar_path
+                    print(json.dumps(skipped_payload, indent=2))
                 return 0
-            _, _, report = evaluate_codemap(repo, config, allow_empty=args.allow_empty, staged=args.staged)
+            _, _, report = evaluate_codemap(
+                repo, config, allow_empty=args.allow_empty, staged=args.staged, staged_index=staged_index
+            )
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
             else:
@@ -2138,7 +2948,7 @@ def main(argv: list[str] | None = None) -> int:
             recommendations: list[str] = []
             if not report["ok"] and report["remediation"]:
                 recommendations.append(str(report["remediation"]))
-            if wiring["agents_md"] != "configured":
+            if wiring["agents_md"] not in ("configured", "configured-custom"):
                 recommendations.append("f-codemap . --upgrade --with-agents (or add docs/CODEMAP.md rule to AGENTS.md)")
             if wiring["pre_commit_hook"] not in ("f-pre-commit", "not-git"):
                 recommendations.append("f-hooks install --repo . (installs f-pre-commit hook)")
@@ -2173,10 +2983,14 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 with_agents=args.with_agents,
                 allow_empty=args.allow_empty,
+                adopt_manual=args.adopt_manual,
             )
 
-        # Default mode: print generated map to stdout (no writes)
+        # Default mode: print generated map (or sidecar JSON) to stdout (no writes)
         scan = scan_repo(repo, config)
+        if config.mode == "sidecar":
+            sys.stdout.buffer.write(render_sidecar_bytes(scan))
+            return 0
         existing = inspect_existing_codemap(repo, staged=False)
         manual_bytes = existing.manual_bytes if existing.guard_state == "ok" else DEFAULT_MANUAL_BYTES
         manual_lines = existing.manual_line_count if existing.guard_state == "ok" else 3
@@ -2187,6 +3001,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         sys.stdout.buffer.write(content_bytes)
         return 0
+    except ConfigError as exc:
+        print(f"f-codemap: {exc}", file=sys.stderr)
+        return 2
     except GitEnumError as exc:
         if args.json:
             print(json.dumps({"ok": False, "state": "git-error", "reason": str(exc)}, indent=2))

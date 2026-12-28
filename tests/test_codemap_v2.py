@@ -1019,11 +1019,14 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
             capture_output=True, text=True, check=True,
         )
         self.assertIn("0 diff", up_second.stdout, "second --upgrade --with-agents must be 0 diff immediately")
+        self.assertNotIn("rm -f", up_first.stdout + up_first.stderr)
         restores = [ln.removeprefix("Restore: ").strip() for ln in up_first.stdout.splitlines() if ln.startswith("Restore: ")]
-        self.assertTrue(any(cmd.startswith("rm -f -- ") and "AGENTS.md" in cmd for cmd in restores), restores)
+        self.assertTrue(any(cmd.startswith("newly created ") and "AGENTS.md" in cmd for cmd in restores), restores)
         for cmd in restores:
-            subprocess.run(shlex.split(cmd), check=True)
-        self.assertFalse((wt2 / "AGENTS.md").exists(), "restore commands must remove newly created AGENTS.md")
+            if cmd.startswith("cp "):
+                subprocess.run(shlex.split(cmd), check=True)
+        (wt2 / "AGENTS.md").unlink()
+        self.assertFalse((wt2 / "AGENTS.md").exists())
 
         # 8. H6: --upgrade MUST fail closed before writing when uncovered_count > 0 (e.g. corrupt UTF-8 bad.py)
         _write_bytes(wt2 / "bad.py", b"\xff\xfe bad utf8")
@@ -1527,7 +1530,7 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
                                capture_output=True, text=True, check=True).stdout
             )
             self.assertTrue(doc["ok"])
-            self.assertEqual(doc["excluded_count"], 2)  # .gitignore + AGENTS.md (os.walk)
+            self.assertEqual(doc["excluded_count"], 1)  # .gitignore only (AGENTS.md ignored by git ls-files --exclude-standard)
             up2 = subprocess.run(
                 [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade", "--with-agents"],
                 capture_output=True, text=True, check=True,
@@ -1547,6 +1550,1356 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
         self.assertNotIn("Inspect with `f-codemap . --doctor --json`", ov_text)
         chk = subprocess.run([sys.executable, "-B", str(CODEMAP), str(ov), "--check"], capture_output=True, text=True, check=False)
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+
+
+def _build_557_file_mixed_bridge_repo(repo: Path) -> None:
+    """Create a 100% generic 557-file / 103-source mixed-language repo matching Rev 4 §6."""
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "OSS Tester")
+    _git(repo, "config", "user.email", "tester@example.com")
+    _git(repo, "config", "commit.gpgsign", "false")
+
+    # --- 79 .gd files (including 2 runtime test_*.gd loaded transitively via res://) ---
+    # proto/ (66 .gd): showcase -> test_desk (hop 1) -> test_cases (hop 2), plus curios.gd & 62 others
+    _write(
+        repo / "proto" / "showcase.gd",
+        'extends Node2D\nconst Desk := preload("res://proto/test_desk.gd")\nfunc start():\n\treturn Desk.new()\n',
+    )
+    _write(
+        repo / "proto" / "test_desk.gd",
+        'extends RefCounted\nconst Cases := preload("res://proto/test_cases.gd")\nfunc build():\n\treturn Cases\n',
+    )
+    _write(
+        repo / "proto" / "test_cases.gd",
+        "extends RefCounted\nfunc all_cases():\n\treturn [1, 2, 3]\n",
+    )
+    _write(repo / "proto" / "curios.gd", "extends RefCounted\nfunc list_curios():\n\treturn []\n")
+    for i in range(1, 46):
+        _write(repo / "proto" / f"unit_{i:02d}.gd", f"extends Node\nfunc tick_{i:02d}():\n\tpass\n")
+    for i in range(1, 16):
+        _write(repo / "proto" / "architecture" / f"part_{i:02d}.gd", f"extends Node3D\nfunc mesh_{i:02d}():\n\tpass\n")
+    _write(repo / "proto" / "cast" / "roster.gd", "extends RefCounted\nfunc members():\n\treturn []\n")
+    _write(repo / "proto" / "panels" / "hud.gd", "extends Control\nfunc render_hud():\n\tpass\n")
+
+    # 13 more .gd across campaign/, localization/, battle/, set/, cast/, threat/, audio/ -> total 79 .gd
+    _write(
+        repo / "campaign" / "main.gd",
+        'extends Node\n'
+        'const MISSIONS_PATH := "res://story/missions.json"\n'
+        'const LICENSE_REF := "res://Godot-LICENSE.txt"\n'
+        'const SPRITE_REF := "res://assets/sprite_001.png"\n'
+        'func load_missions():\n\treturn FileAccess.open(MISSIONS_PATH, FileAccess.READ)\n',
+    )
+    for i in range(1, 6):
+        _write(repo / "campaign" / f"chapter_{i:02d}.gd", f"extends Node\nfunc run_{i:02d}():\n\tpass\n")
+    _write(
+        repo / "localization" / "language.gd",
+        'extends RefCounted\nfunc load_en():\n\treturn FileAccess.open("res://localization/story_en.json", FileAccess.READ)\n',
+    )
+    _write(repo / "localization" / "strings.gd", "extends RefCounted\nfunc lookup(k):\n\treturn k\n")
+    _write(repo / "battle" / "arena.gd", "extends Node2D\nfunc begin():\n\tpass\n")
+    _write(repo / "set" / "stage.gd", "extends Node3D\nfunc setup():\n\tpass\n")
+    _write(repo / "cast" / "actor.gd", "extends Node\nfunc speak():\n\tpass\n")
+    _write(repo / "threat" / "hazard.gd", "extends Node\nfunc trigger():\n\tpass\n")
+    _write(repo / "audio" / "mixer.gd", "extends Node\nfunc play_cue():\n\tpass\n")
+
+    # --- 10 .gdshader ---
+    for i in range(1, 11):
+        _write(repo / "shaders" / f"fx_{i:02d}.gdshader", f"shader_type canvas_item;\nuniform float p{i} = 1.0;\n")
+
+    # --- 6 .tscn ---
+    for sc_rel, script_rel in (
+        ("campaign/main.tscn", "campaign/main.gd"),
+        ("battle/arena.tscn", "battle/arena.gd"),
+        ("battle/stage.tscn", "battle/arena.gd"),
+        ("proto/showcase.tscn", "proto/showcase.gd"),
+        ("proto/board.tscn", "proto/unit_01.gd"),
+        ("office.tscn", "set/stage.gd"),
+    ):
+        _write(
+            repo / sc_rel,
+            '[gd_scene load_steps=2 format=3]\n'
+            f'[ext_resource type="Script" path="res://{script_rel}" id="1"]\n'
+            '[node name="Root" type="Node"]\n',
+        )
+
+    # --- 2 .res ---
+    _write_bytes(repo / "assets" / "mesh_a.res", b"RSRC\x00\x00\x00\x01mesh-a")
+    _write_bytes(repo / "assets" / "mesh_b.res", b"RSRC\x00\x00\x00\x01mesh-b")
+
+    # --- 2 runtime .json (rescued via res:// from campaign/main.gd & localization/language.gd) ---
+    _write(repo / "story" / "missions.json", json.dumps({"missions": [{"id": 1}, {"id": 2}]}) + "\n")
+    _write(repo / "localization" / "story_en.json", json.dumps({"intro": "Welcome", "outro": "Done"}) + "\n")
+
+    # --- 2 .py ---
+    _write(repo / "tools" / "codemap.py", "def check_map():\n    return 0\n")
+    _write(repo / "story" / "check.py", "def verify_story():\n    return True\n")
+
+    # --- 1 project.godot + 1 export_presets.cfg ---
+    _write(
+        repo / "project.godot",
+        'config_version=5\n\n[application]\nconfig/name="Sample Bridge Game"\nrun/main_scene="res://campaign/main.tscn"\n',
+    )
+    _write(
+        repo / "export_presets.cfg",
+        '[preset.0]\nname="Desktop"\n'
+        'include_filter="story/missions.json,localization/story_en.json,Godot-LICENSE.txt,fonts/OFL.txt"\n',
+    )
+
+    # --- 228 Godot sidecars (.import / .uid) ---
+    for i in range(1, 151):
+        _write(repo / "assets" / f"sprite_{i:03d}.png.import", '[remap]\nimporter="texture"\n')
+    for i in range(1, 79):
+        _write(repo / "proto" / f"script_{i:03d}.gd.uid", f"uid://abc{i:06d}\n")
+
+    # --- 216 media / fonts ---
+    for i in range(1, 181):
+        _write_bytes(repo / "assets" / f"sprite_{i:03d}.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    for i in range(1, 21):
+        _write_bytes(repo / "audio" / f"track_{i:02d}.ogg", b"OggS\x00\x02\x00\x00audio")
+    for i in range(1, 11):
+        _write_bytes(repo / "audio" / f"sfx_{i:02d}.wav", b"RIFF\x00\x00\x00\x00WAVE")
+    for i in range(1, 7):
+        _write_bytes(repo / "fonts" / f"font_{i:02d}.ttf", b"\x00\x01\x00\x00font")
+
+    # --- 10 docs / licenses / ignore (including pure MANUAL_NOTES docs/CODEMAP.md & sub-map) ---
+    _write(repo / ".gitignore", ".godot/\n__pycache__/\n*.tmp\n")
+    _write(
+        repo / "AGENTS.md",
+        "# Sample Bridge Game\n\n- Read `docs/CODEMAP.md` before editing.\n"
+        "- Run `python3 tools/codemap.py --check` before committing.\n",
+    )
+    _write(repo / "Godot-LICENSE.txt", "MIT License\n")
+    _write(repo / "fonts" / "OFL.txt", "SIL Open Font License\n")
+    _write(repo / "README.md", "# Sample Bridge Game\n")
+    _write(repo / "audio" / "README.md", "# Audio assets\n")
+    _write(repo / "campaign" / "README.md", "# Campaign scripts\n")
+    _write(repo / "story" / "README.md", "# Story scripts\n")
+    _write(repo / "docs" / "codemap" / "index.md", "# Project Sub-Map\n<!-- AUTO_INDEX_START -->\n- 103 entries\n<!-- AUTO_INDEX_END -->\n")
+    _write(
+        repo / "docs" / "CODEMAP.md",
+        "<!-- MANUAL_NOTES_START -->\n"
+        "# Sample Bridge Game — Self-Managed Code Map\n"
+        "- Entry: `project.godot` -> `campaign/main.tscn` -> `campaign/main.gd`\n"
+        "- Deep index: `docs/codemap/index.md`\n"
+        "<!-- MANUAL_NOTES_END -->\n",
+    )
+
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "initial 557-file / 103-source bridge fixture")
+
+
+class TestBridgeRefinementsIncludeSidecarAndAdoptManual(unittest.TestCase):
+    """Rev 4 §6 regression tests: 557-file/103-item res:// rescue, include, sidecar mode & --adopt-manual."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name).resolve()
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.env = clean_env(self.home)
+
+    def run_codemap(self, target: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(target), *args],
+            env=env or self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_557_file_103_source_res_rescue_sidecar_coexistence_and_adopt_manual(self) -> None:
+        repo = self.base / "bridge-557"
+        _build_557_file_mixed_bridge_repo(repo)
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        tracked_files = [p for p in _git(repo, "ls-files", "-z").stdout.split("\0") if p]
+        self.assertEqual(len(tracked_files), 557, f"fixture must contain exactly 557 tracked files, got {len(tracked_files)}")
+
+        orig_map_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
+        orig_submap_bytes = (repo / "docs" / "codemap" / "index.md").read_bytes()
+
+        # (a) Default fail-closed on pure MANUAL_NOTES project-managed map: exact 103 sources, zero false green
+        chk_default = self.run_codemap(repo, "--check", "--json")
+        self.assertEqual(chk_default.returncode, 1)
+        rep = json.loads(chk_default.stdout)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["state"], "project-managed")
+        self.assertEqual(rep["tracked_total"], 556)
+        self.assertEqual(rep["source_count"], 103)
+        self.assertEqual(rep["parsed_count"], 103)
+        self.assertEqual(rep["fallback_count"], 0)
+        self.assertEqual(rep["excluded_count"], 453)
+        self.assertEqual(rep["uncovered_count"], 0)
+        self.assertEqual(rep["excluded_breakdown"].get("godot_sidecars"), 228)
+        self.assertEqual(rep["excluded_breakdown"].get("media_and_binary"), 216)
+        self.assertNotIn("tests", rep["excluded_breakdown"])  # both test_desk.gd & test_cases.gd rescued!
+        self.assertIn("data:json", rep["langs"])
+        # Accurate diagnostic message (points to --adopt-manual / sidecar, NOT "move custom notes inside MANUAL_NOTES")
+        self.assertIn("--adopt-manual", rep["reason"])
+        self.assertIn("sidecar", rep["reason"])
+        self.assertNotIn("move custom notes inside MANUAL_NOTES", rep["reason"])
+
+        # Staged check uses identical Git index blobs & transitive res:// rescue -> exact same 103 & tree_sha256
+        chk_staged_default = self.run_codemap(repo, "--check", "--staged", "--json")
+        self.assertEqual(chk_staged_default.returncode, 1)
+        rep_staged = json.loads(chk_staged_default.stdout)
+        self.assertEqual(rep_staged["state"], "project-managed")
+        self.assertEqual(rep_staged["source_count"], 103)
+        self.assertEqual(rep_staged["tree_sha256"], rep["tree_sha256"])
+
+        # --doctor reports configured-custom for AGENTS.md (not missing-codemap-rule)
+        doc = json.loads(self.run_codemap(repo, "--doctor", "--json").stdout)
+        self.assertEqual(doc["wiring"]["agents_md"], "configured-custom")
+        self.assertFalse(any("--with-agents" in r for r in doc["recommendations"]))
+
+        # Default --upgrade and --write refuse and preserve bytes verbatim
+        for mode in (["--write"], ["--upgrade", "--dry-run"], ["--upgrade"]):
+            res = self.run_codemap(repo, *mode)
+            self.assertEqual(res.returncode, 1, f"default {mode} must fail closed on pure MANUAL_NOTES map")
+            self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), orig_map_bytes)
+            self.assertEqual((repo / "docs" / "codemap" / "index.md").read_bytes(), orig_submap_bytes)
+
+        # Verify rescued runtime files & excluded license/media directly via scan_repo (live + staged) + stdout render
+        import importlib.machinery
+        import importlib.util
+
+        mod_name = "_f_codemap_bridge_inspect"
+        loader = importlib.machinery.SourceFileLoader(mod_name, str(CODEMAP))
+        spec = importlib.util.spec_from_loader(mod_name, loader)
+        assert spec is not None
+        cm_mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = cm_mod
+        try:
+            loader.exec_module(cm_mod)
+            live_scan = cm_mod.scan_repo(repo, cm_mod.CodemapConfig())
+            staged_scan = cm_mod.scan_repo(repo, cm_mod.CodemapConfig(), staged=True)
+        finally:
+            sys.modules.pop(mod_name, None)
+        parsed_rels = {it.rel for it in live_scan.parsed}
+        staged_rels = {it.rel for it in staged_scan.parsed}
+        self.assertEqual(parsed_rels, staged_rels)
+        for must_have in ("proto/test_desk.gd", "proto/test_cases.gd", "story/missions.json", "localization/story_en.json"):
+            self.assertIn(must_have, parsed_rels)
+        for must_not_have in ("Godot-LICENSE.txt", "fonts/OFL.txt", "assets/sprite_001.png", "README.md"):
+            self.assertNotIn(must_not_have, parsed_rels)
+        stdout_map = self.run_codemap(repo).stdout
+        self.assertIn("| `proto` | 51 (49 .gd, 2 .tscn) |", stdout_map)
+        self.assertIn("missions.json", stdout_map)
+        self.assertIn("story_en.json", stdout_map)
+        self.assertNotIn("Godot-LICENSE.txt", stdout_map)
+        self.assertNotIn("OFL.txt", stdout_map)
+
+        # (b) Option A: mode="sidecar" non-destructive coexistence
+        # First validate bad mode / bad sidecar_path / bad include -> exit 2
+        for bad_cfg in (
+            {"mode": "invalid-mode"},
+            {"mode": "sidecar", "sidecar_path": "docs/CODEMAP.md"},
+            {"mode": "sidecar", "sidecar_path": "docs/codemap/index.md"},
+            {"mode": "sidecar", "sidecar_path": "../escape.json"},
+            {"include": "not-a-list"},
+        ):
+            _write(repo / ".codemap.json", json.dumps(bad_cfg) + "\n")
+            self.assertEqual(self.run_codemap(repo, "--check").returncode, 2, f"bad config must exit 2: {bad_cfg}")
+
+        # Symlink sidecar_path -> exit 2
+        sym_target = self.base / "outside-sidecar.json"
+        sym_target.write_text("{}\n", encoding="utf-8")
+        sym_sc = repo / "docs" / "link-state.json"
+        sym_sc.symlink_to(sym_target)
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": "docs/link-state.json"}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 2)
+        sym_sc.unlink()
+
+        # Enable valid sidecar mode (default sidecar_path = docs/codemap-state.json)
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        # --adopt-manual rejected in sidecar mode (exit 2)
+        self.assertEqual(self.run_codemap(repo, "--upgrade", "--adopt-manual").returncode, 2)
+
+        # --upgrade --dry-run previews sidecar without writing; --write creates sidecar without touching CODEMAP.md
+        dry_sc = self.run_codemap(repo, "--upgrade", "--dry-run")
+        self.assertEqual(dry_sc.returncode, 0, dry_sc.stderr)
+        self.assertIn("b/docs/codemap-state.json", dry_sc.stdout)
+        self.assertFalse((repo / "docs" / "codemap-state.json").exists())
+
+        w_sc = self.run_codemap(repo, "--write")
+        self.assertEqual(w_sc.returncode, 0, w_sc.stderr)
+        self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), orig_map_bytes)
+        self.assertEqual((repo / "docs" / "codemap" / "index.md").read_bytes(), orig_submap_bytes)
+
+        sc_json = json.loads((repo / "docs" / "codemap-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(sc_json["schema"], 2)
+        self.assertEqual(sc_json["mode"], "sidecar")
+        self.assertEqual(sc_json["source_count"], 103)
+        self.assertEqual(sc_json["parsed_count"], 103)
+        self.assertEqual(sc_json["fallback_count"], 0)
+        self.assertEqual(sc_json["uncovered_count"], 0)
+        self.assertEqual(sc_json["tree_sha256"], rep["tree_sha256"])
+
+        # Re-running --upgrade in sidecar mode is 0-diff idempotent
+        up_sc_idem = self.run_codemap(repo, "--upgrade")
+        self.assertEqual(up_sc_idem.returncode, 0, up_sc_idem.stderr)
+        self.assertIn("0 diff", up_sc_idem.stdout)
+
+        # Commit sidecar config + state on a feature branch; verify ALL mechanical gates pass!
+        _git(repo, "switch", "-q", "-c", "feat/sidecar")
+        _git(repo, "add", ".codemap.json", "docs/codemap-state.json")
+        c_sc = _git(repo, "commit", "-m", "enable sidecar codemap state", env=self.env, check=False)
+        self.assertEqual(c_sc.returncode, 0, c_sc.stderr)
+
+        chk_sc = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        self.assertTrue(chk_sc["ok"])
+        self.assertEqual(chk_sc["state"], "v2-sidecar-fresh")
+        chk_sc_staged = json.loads(self.run_codemap(repo, "--check", "--staged", "--json").stdout)
+        self.assertTrue(chk_sc_staged["ok"])
+        self.assertEqual(chk_sc_staged["state"], "v2-sidecar-fresh")
+
+        fchk_sc = subprocess.run(["bash", str(F_CHECK), str(repo)], env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(fchk_sc.returncode, 0, fchk_sc.stdout + fchk_sc.stderr)
+        self.assertIn("v2-sidecar-fresh", fchk_sc.stdout)
+
+        pref_sc = subprocess.run(
+            [sys.executable, "-B", str(PREFLIGHT), "--local-only", "--base", "main", "--repo", str(repo), "--json"],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(pref_sc.returncode, 0, pref_sc.stdout + pref_sc.stderr)
+        pref_data = json.loads(pref_sc.stdout)
+        self.assertEqual(pref_data["codemap"]["status"], "PASS")
+        self.assertEqual(pref_data["codemap"]["state"], "v2-sidecar-fresh")
+
+        # Drift 1: equal-count rename proto/curios.gd -> proto/curios_renamed.gd -> stale exit 1
+        _git(repo, "mv", "proto/curios.gd", "proto/curios_renamed.gd")
+        for check_args in (["--check", "--json"], ["--check", "--staged", "--json"], ["--check", "--staged", "--if-needed", "--json"]):
+            dr = self.run_codemap(repo, *check_args)
+            self.assertEqual(dr.returncode, 1, f"rename must fail {check_args}")
+            self.assertEqual(json.loads(dr.stdout)["state"], "stale")
+        self.assertNotEqual(_git(repo, "commit", "-m", "stale rename", env=self.env, check=False).returncode, 0)
+        _git(repo, "mv", "proto/curios_renamed.gd", "proto/curios.gd")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+        # Drift 2: delete hop-2 res://-rescued proto/test_cases.gd -> stale exit 1
+        _git(repo, "rm", "-q", "proto/test_cases.gd")
+        dr_del = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+        self.assertEqual(dr_del.returncode, 1, "deleting res://-rescued proto/test_cases.gd must trigger stale")
+        self.assertEqual(json.loads(dr_del.stdout)["state"], "stale")
+        self.assertNotEqual(_git(repo, "commit", "-m", "delete test_cases", env=self.env, check=False).returncode, 0)
+        _git(repo, "reset", "-q", "HEAD", "--", "proto/test_cases.gd")
+        _git(repo, "checkout", "-q", "HEAD", "--", "proto/test_cases.gd")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+        # Drift 3: rename res://-rescued story/missions.json -> stale exit 1
+        _git(repo, "mv", "story/missions.json", "story/missions_renamed.json")
+        dr_json = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+        self.assertEqual(dr_json.returncode, 1, "renaming res://-rescued story/missions.json must trigger stale")
+        self.assertEqual(json.loads(dr_json.stdout)["state"], "stale")
+        self.assertNotEqual(_git(repo, "commit", "-m", "rename missions.json", env=self.env, check=False).returncode, 0)
+        _git(repo, "mv", "story/missions_renamed.json", "story/missions.json")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+        # Unstaged sidecar guard in f-pre-commit: update sidecar on disk without `git add` -> blocks!
+        _write(repo / "proto" / "bonus.gd", "extends Node\nfunc extra():\n\tpass\n")
+        _git(repo, "add", "proto/bonus.gd")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        unstaged_sc = _git(repo, "commit", "-m", "forgot git add sidecar", env=self.env, check=False)
+        self.assertNotEqual(unstaged_sc.returncode, 0)
+        self.assertIn("docs/codemap-state.json", unstaged_sc.stderr)
+        _git(repo, "reset", "-q", "HEAD", "--", "proto/bonus.gd")
+        (repo / "proto" / "bonus.gd").unlink()
+        _git(repo, "checkout", "-q", "HEAD", "--", "docs/codemap-state.json")
+
+        # (d) f-hook-lifecycle session-start O(1) sidecar read with 0 subprocesses
+        lc = load_script("f_hook_lifecycle_sidecar_test", LIFECYCLE)
+        with mock.patch.object(lc.subprocess, "run", side_effect=AssertionError("session-start MUST NOT call subprocess")):
+            hint = lc.codemap_session_hint(str(repo))
+        self.assertIn("v2-sidecar (103 sources,", hint)
+        self.assertIn("data:json", hint)
+        lc_proc = subprocess.run(
+            [sys.executable, "-B", str(LIFECYCLE), "--runtime", "claude", "--event", "session-start"],
+            input=json.dumps({"cwd": str(repo), "session_id": "s-sidecar"}),
+            env=self.env, capture_output=True, text=True, check=True,
+        )
+        self.assertIn("v2-sidecar (103 sources,", json.loads(lc_proc.stdout)["hookSpecificOutput"]["additionalContext"])
+
+        # (c) Option B: --upgrade --adopt-manual on pure MANUAL_NOTES-wrapped docs/CODEMAP.md
+        _git(repo, "switch", "-q", "main")
+        # Include CRLF + raw non-UTF-8 bytes inside MANUAL_NOTES to verify byte-exact preservation!
+        raw_manual = (
+            b"<!-- MANUAL_NOTES_START -->\r\n"
+            b"# Self-Managed Map\r\n"
+            b"- Exact bytes \x80\xff kept verbatim\r\n"
+            b"<!-- MANUAL_NOTES_END -->\r\n"
+        )
+        # Counterexample: non-blank outside prose MUST fail closed even with --adopt-manual!
+        outside_prose = raw_manual + b"Outside prose must still block --adopt-manual!\n"
+        (repo / "docs" / "CODEMAP.md").write_bytes(outside_prose)
+        rej_adopt = self.run_codemap(repo, "--upgrade", "--adopt-manual")
+        self.assertEqual(rej_adopt.returncode, 1)
+        self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), outside_prose)
+
+        # Pure MANUAL_NOTES-wrapped file (0 non-blank outside bytes) -> --dry-run preview then --upgrade --adopt-manual
+        (repo / "docs" / "CODEMAP.md").write_bytes(raw_manual)
+        dry_adopt = self.run_codemap(repo, "--upgrade", "--adopt-manual", "--dry-run")
+        self.assertEqual(dry_adopt.returncode, 0, dry_adopt.stderr)
+        self.assertIn("CODEMAP_META schema=2", dry_adopt.stdout)
+        self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), raw_manual)
+
+        up_adopt = self.run_codemap(repo, "--upgrade", "--adopt-manual")
+        self.assertEqual(up_adopt.returncode, 0, up_adopt.stderr)
+        adopted_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
+        self.assertIn(raw_manual, adopted_bytes, "MANUAL_NOTES raw bytes must be preserved verbatim")
+        self.assertEqual((repo / "docs" / "codemap" / "index.md").read_bytes(), orig_submap_bytes)
+        self.assertIn("codemap-backups", up_adopt.stdout)
+
+        chk_adopted = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        self.assertTrue(chk_adopted["ok"])
+        self.assertEqual(chk_adopted["state"], "v2-fresh")
+        self.assertEqual(chk_adopted["source_count"], 103)
+
+        # Re-running --upgrade is immediately 0-diff idempotent
+        up_again = self.run_codemap(repo, "--upgrade")
+        self.assertEqual(up_again.returncode, 0, up_again.stderr)
+        self.assertIn("0 diff", up_again.stdout)
+
+        # Restore command reverses adopt-manual cleanly byte-for-byte
+        restore_cmds = [ln.removeprefix("Restore: ").strip() for ln in up_adopt.stdout.splitlines() if ln.startswith("Restore: ")]
+        self.assertEqual(len(restore_cmds), 1)
+        subprocess.run(shlex.split(restore_cmds[0]), check=True)
+        self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), raw_manual)
+
+    def test_include_globs_structured_data_and_user_exclude_precedence(self) -> None:
+        repo = self.base / "include-precedence"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+
+        _write(repo / "src" / "app.py", "def main():\n    return 0\n")
+        _write(repo / "src" / "test_runtime.py", "def run_check():\n    return True\n")
+        _write(repo / "src" / "test_blocked.py", "def skip_me():\n    return False\n")
+        _write(repo / "data" / "rules.json", json.dumps({"version": 1, "rules": []}) + "\n")
+        _write(repo / "data" / "table.csv", "id,name\n1,alpha\n")
+        _write(repo / "data" / "config.yaml", "mode: fast\n")
+        # Also verify user exclude beats Godot res:// rescue
+        _write(repo / "game" / "entry.gd", 'extends Node\nconst T := preload("res://game/test_excluded.gd")\n')
+        _write(repo / "game" / "test_excluded.gd", "extends RefCounted\n")
+        _write(
+            repo / ".codemap.json",
+            json.dumps({
+                "include": ["src/test_*.py", "data/*.json", "data/*.csv", "data/*.yaml"],
+                "exclude": ["src/test_blocked.py", "game/test_excluded.gd"],
+            }) + "\n",
+        )
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "include + exclude precedence")
+
+        chk = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        self.assertTrue(chk["ok"])
+        self.assertEqual(chk["state"], "v2-fresh")
+        # 6 parsed sources: src/app.py, src/test_runtime.py, data/rules.json, data/table.csv, data/config.yaml, game/entry.gd
+        self.assertEqual(chk["parsed_count"], 6)
+        self.assertEqual(chk["fallback_count"], 0)
+        self.assertEqual(chk["source_count"], 6)
+        self.assertEqual(chk["excluded_breakdown"].get("config_excluded"), 2)
+        for lang in ("py", "gd", "data:json", "data:csv", "data:yaml"):
+            self.assertIn(lang, chk["langs"])
+
+        # Renaming included data/rules.json triggers --check --staged --if-needed -> stale exit 1
+        _git(repo, "mv", "data/rules.json", "data/rules_v2.json")
+        dr = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+        self.assertEqual(dr.returncode, 1)
+        self.assertEqual(json.loads(dr.stdout)["state"], "stale")
+
+    def test_h1_case_insensitive_protected_paths_case_collision_and_non_sidecar_clobber(self) -> None:
+        repo = self.base / "h1-protect"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+
+        _write(repo / "main.gd", "extends Node\nfunc go():\n\tpass\n")
+        _write(repo / "README.md", "# Keep me\n")
+        _write(repo / "AGENTS.md", "# Custom agents\n")
+        _write(repo / "CLAUDE.md", "@AGENTS.md\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Hand-maintained map\n")
+        _write(repo / "docs" / "codemap" / "index.md", "# Sub-map\n")
+        _write(repo / "docs" / "CODEMAP-extra.md", "# Extra map\n")
+        _write(repo / "meta" / "state.json", '{"keep": true}\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "init h1")
+
+        # 1. Case-insensitive protected paths & .git segments MUST exit 2 and never clobber
+        protected_before = {
+            p: (repo / p).read_bytes()
+            for p in ("docs/CODEMAP.md", "docs/codemap/index.md", "docs/CODEMAP-extra.md", "AGENTS.md", "CLAUDE.md")
+        }
+        for bad_sp in (
+            "docs/codemap.md",
+            "docs/CODEMAP/index.md",
+            "docs/codemap-extra.md",
+            ".CODEMAP.json",
+            "AGENTS.md",
+            "agents.md",
+            "CLAUDE.md",
+            ".GIT/hooks/pre-commit",
+            "sub/.git/state.json",
+        ):
+            _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": bad_sp}) + "\n")
+            res = self.run_codemap(repo, "--write")
+            self.assertEqual(res.returncode, 2, f"sidecar_path={bad_sp!r} must exit 2")
+        for p, orig in protected_before.items():
+            self.assertEqual((repo / p).read_bytes(), orig, f"{p} was modified!")
+
+        # 2. Case-colliding Git path (meta/state.json vs meta/STATE.json) -> exit 2 in live & staged
+        _write(
+            repo / ".codemap.json",
+            json.dumps({"mode": "sidecar", "sidecar_path": "meta/STATE.json", "include": ["meta/*.json"]}) + "\n",
+        )
+        _git(repo, "add", ".codemap.json")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 2)
+        self.assertEqual(self.run_codemap(repo, "--check", "--staged").returncode, 2)
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 2)
+
+        # 3. Existing non-sidecar file (main.gd, README.md, arbitrary JSON) -> refuse overwrite (exit 1, bytes preserved)
+        for existing_target in ("main.gd", "README.md", "meta/state.json"):
+            orig_bytes = (repo / existing_target).read_bytes()
+            _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": existing_target}) + "\n")
+            for mode in (["--write"], ["--upgrade"]):
+                r = self.run_codemap(repo, *mode)
+                self.assertEqual(r.returncode, 1, f"{mode} must refuse clobbering {existing_target}")
+                self.assertEqual((repo / existing_target).read_bytes(), orig_bytes)
+
+    def test_h2_symlinks_typechange_and_front_door_blocking(self) -> None:
+        repo = self.base / "h2-symlink"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        _write(repo / ".gitignore", "__pycache__/\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / "main.gd", 'extends Node\nconst D := "res://data.json"\nfunc ok():\n\tpass\n')
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base sidecar", env=self.env)
+
+        # 1. Replace tracked sidecar with symlink to in-repo JSON (git status T) -> pre-commit MUST block!
+        _write(repo / "docs" / "real.json", (repo / "docs" / "codemap-state.json").read_text(encoding="utf-8"))
+        (repo / "docs" / "codemap-state.json").unlink()
+        (repo / "docs" / "codemap-state.json").symlink_to("real.json")
+        _git(repo, "add", "docs/codemap-state.json")
+        self.assertEqual(self.run_codemap(repo, "--check", "--staged", "--if-needed").returncode, 2)
+        pc_t = _git(repo, "commit", "-m", "typechange sidecar to symlink", env=self.env, check=False)
+        self.assertNotEqual(pc_t.returncode, 0, "pre-commit must NOT pass on symlink typechange T")
+        (repo / "docs" / "codemap-state.json").unlink()
+        (repo / "docs" / "real.json").unlink()
+        _git(repo, "reset", "-q", "HEAD")
+        _git(repo, "checkout", "-q", "HEAD", "--", "docs/codemap-state.json")
+
+        # 2. Staged symlink linked.json pointing to out-of-repo invalid JSON -> pre-commit must NOT read target
+        outside_bad_json = self.base / "outside-bad.json"
+        outside_bad_json.write_text("{not valid json!!!", encoding="utf-8")
+        (repo / "docs" / "linked.json").symlink_to(outside_bad_json)
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": "docs/linked.json"}) + "\n")
+        _git(repo, "add", ".codemap.json", "docs/linked.json")
+        pc_ext = _git(repo, "commit", "-m", "symlink sidecar to outside bad json", env=self.env, check=False)
+        self.assertNotEqual(pc_ext.returncode, 0)
+        self.assertNotIn("[json]", pc_ext.stderr, "pre-commit must skip symlink before json.tool reads outside target!")
+        (repo / "docs" / "linked.json").unlink()
+        _git(repo, "reset", "-q", "HEAD")
+        _git(repo, "checkout", "-q", "HEAD", "--", ".codemap.json")
+
+        # 3. Symlink .codemap.json pointing outside repo -> exit 2 before reading external config
+        outside_cfg = self.base / "outside-cfg.json"
+        outside_cfg.write_text(json.dumps({"mode": "sidecar", "sidecar_path": "docs/evil.json"}) + "\n", encoding="utf-8")
+        (repo / ".codemap.json").unlink()
+        (repo / ".codemap.json").symlink_to(outside_cfg)
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 2)
+        self.assertFalse((repo / "docs" / "evil.json").exists())
+        (repo / ".codemap.json").unlink()
+        _git(repo, "checkout", "-q", "HEAD", "--", ".codemap.json")
+
+        # 4. Symlink data.json referenced by res://data.json pointing to out-of-repo 0xff bytes -> excluded:symlinks in live & staged
+        outside_bin = self.base / "outside-bytes.bin"
+        outside_bin.write_bytes(b"\xff\xfe\xfd")
+        (repo / "data.json").symlink_to(outside_bin)
+        _git(repo, "add", "data.json")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "docs/codemap-state.json")
+        live_rep = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        staged_rep = json.loads(self.run_codemap(repo, "--check", "--staged", "--json").stdout)
+        self.assertTrue(live_rep["ok"])
+        self.assertTrue(staged_rep["ok"])
+        self.assertEqual(live_rep["uncovered_count"], 0)
+        self.assertEqual(staged_rep["uncovered_count"], 0)
+        self.assertEqual(live_rep["source_count"], 1)
+        self.assertEqual(staged_rep["source_count"], 1)
+        self.assertEqual(live_rep["excluded_breakdown"].get("symlinks"), 1)
+        self.assertEqual(staged_rep["excluded_breakdown"].get("symlinks"), 1)
+        self.assertEqual(live_rep["tree_sha256"], staged_rep["tree_sha256"])
+
+    def test_h3_live_sidecar_git_tracking_and_h4_strict_sidecar_schema(self) -> None:
+        repo = self.base / "h3-h4-sidecar"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        _write(repo / ".gitignore", "__pycache__/\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / "main.gd", "extends Node\nfunc go():\n\tpass\n")
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        _git(repo, "switch", "-q", "-c", "feat/h3-h4")
+
+        # H3a: Stage bonus.gd, run --write, forget `git add docs/codemap-state.json` -> live --check, f-check, preflight ALL fail!
+        _write(repo / "bonus.gd", "extends Node\n")
+        _git(repo, "add", "bonus.gd")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        c_unstaged = self.run_codemap(repo, "--check", "--json")
+        self.assertEqual(c_unstaged.returncode, 1)
+        self.assertEqual(json.loads(c_unstaged.stdout)["state"], "unstaged-sidecar")
+        self.assertNotEqual(
+            subprocess.run(["bash", str(F_CHECK), str(repo)], env=self.env, capture_output=True, check=False).returncode, 0
+        )
+        self.assertEqual(
+            subprocess.run(
+                [sys.executable, "-B", str(PREFLIGHT), "--local-only", "--base", "main", "--skip-checks", "--repo", str(repo)],
+                env=self.env, capture_output=True, check=False,
+            ).returncode,
+            1,
+        )
+        _git(repo, "add", "docs/codemap-state.json")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+        _git(repo, "commit", "-q", "-m", "add bonus with sidecar")
+
+        # H3b: `git rm --cached docs/codemap-state.json` (valid file stays on disk) -> live --check, f-check, preflight ALL fail!
+        _git(repo, "rm", "--cached", "-q", "docs/codemap-state.json")
+        c_untracked = self.run_codemap(repo, "--check", "--json")
+        self.assertEqual(c_untracked.returncode, 1)
+        self.assertEqual(json.loads(c_untracked.stdout)["state"], "untracked-sidecar")
+        self.assertNotEqual(
+            subprocess.run(["bash", str(F_CHECK), str(repo)], env=self.env, capture_output=True, check=False).returncode, 0
+        )
+        _git(repo, "add", "docs/codemap-state.json")
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+        # H3 non-git directory stays disk-only and passes!
+        plain = self.base / "h3-nongit"
+        plain.mkdir()
+        _write(plain / "docs" / "CODEMAP.md", "# Plain map\n")
+        _write(plain / "main.gd", "extends Node\n")
+        _write(plain / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        self.assertEqual(self.run_codemap(plain, "--write").returncode, 0)
+        self.assertEqual(self.run_codemap(plain, "--check").returncode, 0)
+
+        # H4: Strict sidecar schema & invariants (negatives, unknown keys, contradictory counts, drifted breakdown)
+        valid_sc = json.loads((repo / "docs" / "codemap-state.json").read_text(encoding="utf-8"))
+        for label, mutated, expected_state in (
+            ("negative-counts", {**valid_sc, "tracked_total": -1, "excluded_count": -5, "excluded_breakdown": {"tests": -4}}, "invalid-sidecar"),
+            ("unknown-staged-key", {**valid_sc, "staged": True}, "invalid-sidecar"),
+            ("bool-count", {**valid_sc, "uncovered_count": False}, "invalid-sidecar"),
+            ("sum-mismatch", {**valid_sc, "excluded_breakdown": {"docs_and_config": 99}}, "invalid-sidecar"),
+            ("drifted-breakdown", {**valid_sc, "tracked_total": valid_sc["source_count"] + 1, "excluded_count": 1, "excluded_breakdown": {"docs_and_config": 1}}, "stale"),
+        ):
+            with self.subTest(h4_case=label):
+                _write(repo / "docs" / "codemap-state.json", json.dumps(mutated, indent=2) + "\n")
+                _git(repo, "add", "docs/codemap-state.json")
+                r_live = self.run_codemap(repo, "--check", "--json")
+                r_idx = self.run_codemap(repo, "--check", "--staged", "--json")
+                self.assertEqual(r_live.returncode, 1)
+                self.assertEqual(r_idx.returncode, 1)
+                self.assertEqual(json.loads(r_live.stdout)["state"], expected_state)
+                self.assertEqual(json.loads(r_idx.stdout)["state"], expected_state)
+
+    def test_h5_godot_carrier_modification_triggers_staged_and_pre_commit(self) -> None:
+        repo = self.base / "h5-carrier-m"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        _write(repo / ".gitignore", "__pycache__/\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        _write(repo / "campaign" / "main.gd", 'extends Node\nconst M := "res://story/missions.json"\n')
+        _write(repo / "story" / "missions.json", '{"missions": [1]}\n')
+        _write(repo / "tools" / "check.py", "def ok():\n    return True\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base", env=self.env)
+
+        # Modify ONLY campaign/main.gd to drop res://story/missions.json -> MUST fail --if-needed AND pre-commit!
+        _write(repo / "campaign" / "main.gd", "extends Node\nfunc idle():\n\tpass\n")
+        _git(repo, "add", "campaign/main.gd")
+        r_if = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+        self.assertEqual(r_if.returncode, 1)
+        self.assertEqual(json.loads(r_if.stdout)["state"], "stale")
+        self.assertNotEqual(_git(repo, "commit", "-m", "drop res ref without sidecar update", env=self.env, check=False).returncode, 0)
+        _git(repo, "reset", "-q", "HEAD")
+        _git(repo, "checkout", "-q", "HEAD", "--", "campaign/main.gd")
+
+        # Pure M on non-Godot .py still skips cleanly under --if-needed
+        _write(repo / "tools" / "check.py", "def ok():\n    return 2\n")
+        _git(repo, "add", "tools/check.py")
+        r_py = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+        self.assertEqual(r_py.returncode, 0)
+        self.assertEqual(json.loads(r_py.stdout)["state"], "skipped-irrelevant")
+
+    def test_h6_res_comments_test_seeds_bounded_include_and_non_utf8_data(self) -> None:
+        repo = self.base / "h6-res-rules"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+
+        # Inline # comment must NOT rescue unused.json; quoted # inside string MUST work; valid bad.json (non-UTF-8) -> parsed:data
+        _write(
+            repo / "app.gd",
+            'extends Node\n'
+            'var n = 0 # var unused = "res://unused.json"\n'
+            'const REAL := "res://data/real#1.json" # "res://unused.json"\n'
+            'const BAD := "res://data/bad.json"\n',
+        )
+        _write_bytes(repo / "unused.json", b"\xff\xfe invalid")
+        _write(repo / "data" / "real#1.json", '{"ok": 1}\n')
+        _write_bytes(repo / "data" / "bad.json", b"\xff\xfe non-utf8-json")
+        # Manually included test files MUST NOT act as hop-0 res:// seeds
+        _write(repo / "tests" / "check.gd", 'extends Node\nconst X := "res://tests/data.json"\n')
+        _write(repo / "test_origin.gd", 'extends Node\nconst Y := "res://only.json"\nconst Z := preload("res://test_ghost.gd")\n')
+        _write(repo / "tests" / "data.json", '{"nope": 1}\n')
+        _write(repo / "only.json", '{"nope": 2}\n')
+        _write(repo / "test_ghost.gd", "extends Node\n")
+        # Broad include: ["*.txt", "*.md", "LICENSE", "package-lock.json"] must NEVER pull them into fallback or source_count
+        _write(repo / "license.txt", "MIT\n")
+        _write(repo / "info.md", "# Docs\n")
+        _write(repo / "LICENSE", "MIT\n")
+        _write(repo / "package-lock.json", '{"lockfileVersion": 3}\n')
+        _write(
+            repo / ".codemap.json",
+            json.dumps({"include": ["tests/check.gd", "test_origin.gd", "*.txt", "*.md", "LICENSE", "package-lock.json"]}) + "\n",
+        )
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "h6 fixture")
+
+        for args in (["--check", "--json"], ["--check", "--staged", "--json"]):
+            rep = json.loads(self.run_codemap(repo, *args).stdout)
+            self.assertTrue(rep["ok"], rep)
+            self.assertEqual(rep["uncovered_count"], 0)
+            self.assertEqual(rep["fallback_count"], 0, "broad include must NEVER put .txt/.md/LICENSE into fallback")
+            # Exactly 5 parsed: app.gd, data/real#1.json, data/bad.json, tests/check.gd, test_origin.gd
+            self.assertEqual(rep["parsed_count"], 5, rep)
+            self.assertEqual(rep["source_count"], 5, rep)
+
+        # Also verify literal broad glob include: ["*"] still excludes .txt, .md, LICENSE, package-lock.json
+        _write(repo / ".codemap.json", json.dumps({"include": ["*"]}) + "\n")
+        broad_rep = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        self.assertEqual(broad_rep["fallback_count"], 0, "include=['*'] must NEVER pull .txt/.md/LICENSE into fallback")
+        self.assertEqual(broad_rep["uncovered_count"], 0)
+
+        # R6-H1: Bidirectional `;` comment stripping for BOTH .tscn and .tres (no false rescue & commenting out triggers stale)
+        for kind, fname, head_lines, body_lines in (
+            ("tscn", "main.tscn", '[gd_scene format=3]\n', '[node name="Root" type="Node"]\n'),
+            ("tres", "main.tres", '[gd_resource type="Resource" format=3]\n', '[resource]\n'),
+        ):
+            with self.subTest(godot_comment_kind=kind):
+                sub_repo = self.base / f"r6-h1-{kind}"
+                sub_repo.mkdir()
+                _git(sub_repo, "init", "-q", "-b", "main")
+                _git(sub_repo, "config", "user.name", "OSS Tester")
+                _git(sub_repo, "config", "user.email", "tester@example.com")
+                _git(sub_repo, "config", "commit.gpgsign", "false")
+                (sub_repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+                _write(sub_repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+                _write(sub_repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+                _write(sub_repo / "test_actor.gd", "extends Node\nfunc act():\n\tpass\n")
+                _write(sub_repo / fname, head_lines + "\n" + body_lines)
+                self.assertEqual(self.run_codemap(sub_repo, "--write").returncode, 0)
+                _git(sub_repo, "add", "-A")
+                self.assertEqual(_git(sub_repo, "commit", "-m", "base no ref", env=self.env, check=False).returncode, 0)
+                base_d = json.loads(self.run_codemap(sub_repo, "--check", "--json").stdout)
+                self.assertEqual(base_d["source_count"], 1)
+
+                # (a) Adding `; documentation only: "res://test_actor.gd"` MUST NOT rescue or change tree_sha256!
+                _write(sub_repo / fname, head_lines + '; documentation only: "res://test_actor.gd"\n' + body_lines)
+                _git(sub_repo, "add", fname)
+                for cargs in (["--check", "--json"], ["--check", "--staged", "--json"], ["--check", "--staged", "--if-needed", "--json"]):
+                    p = self.run_codemap(sub_repo, *cargs)
+                    self.assertEqual(p.returncode, 0, f"{kind} comment-only must not fail {cargs}: {p.stdout}{p.stderr}")
+                    d = json.loads(p.stdout)
+                    self.assertEqual(d["source_count"], 1)
+                    self.assertEqual(d["tree_sha256"], base_d["tree_sha256"])
+                self.assertEqual(_git(sub_repo, "commit", "-m", "add comment only", env=self.env, check=False).returncode, 0)
+
+                # (b) Active ext_resource rescues test_actor.gd (source_count -> 2); commenting it out with `;` drops back to 1 (stale exit 1)!
+                active_content = (
+                    head_lines
+                    + '[ext_resource type="Script" path="res://test_actor.gd" id="1"]\n'
+                    + body_lines
+                    + 'script = ExtResource("1")\n'
+                )
+                _write(sub_repo / fname, active_content)
+                self.assertEqual(self.run_codemap(sub_repo, "--write").returncode, 0)
+                _git(sub_repo, "add", "--", fname, "docs/codemap-state.json")
+                self.assertEqual(_git(sub_repo, "commit", "-m", "activate ext_resource", env=self.env, check=False).returncode, 0)
+                act_d = json.loads(self.run_codemap(sub_repo, "--check", "--json").stdout)
+                self.assertEqual(act_d["source_count"], 2)
+
+                commented_out = (
+                    head_lines
+                    + '; [ext_resource type="Script" path="res://test_actor.gd" id="1"]\n'
+                    + body_lines
+                    + '; script = ExtResource("1")\n'
+                )
+                _write(sub_repo / fname, commented_out)
+                _git(sub_repo, "add", fname)
+                for cargs in (["--check", "--json"], ["--check", "--staged", "--json"], ["--check", "--staged", "--if-needed", "--json"]):
+                    p = self.run_codemap(sub_repo, *cargs)
+                    self.assertEqual(p.returncode, 1, f"{kind} commenting out ref must fail stale {cargs}")
+                    d = json.loads(p.stdout)
+                    self.assertEqual(d["state"], "stale")
+                    self.assertEqual(d["source_count"], 1)
+                self.assertNotEqual(_git(sub_repo, "commit", "-m", "comment out ref without sidecar update", env=self.env, check=False).returncode, 0)
+
+    def test_h7_adopt_manual_strict_preconditions(self) -> None:
+        repo = self.base / "h7-adopt"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        _write(repo / "app.py", "def run():\n    return 1\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "init")
+
+        # 1. Missing docs/CODEMAP.md -> exit 1, must NOT create file
+        r_miss = self.run_codemap(repo, "--upgrade", "--adopt-manual")
+        self.assertEqual(r_miss.returncode, 1)
+        self.assertFalse((repo / "docs" / "CODEMAP.md").exists())
+
+        # 2. Existing legacy v1 map -> exit 1, bytes untouched
+        legacy_v1 = (
+            "# h7-adopt — Architecture & Helper Map (CODEMAP)\n\n"
+            "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
+            "> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).\n\n"
+            "## 1. Manual Architecture Notes\n"
+            "<!-- MANUAL_NOTES_START -->\n- Note\n<!-- MANUAL_NOTES_END -->\n\n"
+            "## 4. Module Index (Directory -> Representative Files & Symbols)\n"
+            "| Area | Files | Key Files & Symbols |\n|---|---:|---|\n| `(root)` | 1 | `app.py` (run) |\n"
+        )
+        _write(repo / "docs" / "CODEMAP.md", legacy_v1)
+        orig_v1 = (repo / "docs" / "CODEMAP.md").read_bytes()
+        self.assertEqual(self.run_codemap(repo, "--upgrade", "--adopt-manual").returncode, 1)
+        self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), orig_v1)
+
+        # 3. Existing v2 map: 0-diff rerun -> exit 0; with new source pending -> exit 1, bytes untouched
+        self.assertEqual(self.run_codemap(repo, "--upgrade").returncode, 0)
+        v2_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
+        r_idem = self.run_codemap(repo, "--upgrade", "--adopt-manual")
+        self.assertEqual(r_idem.returncode, 0, r_idem.stderr)
+        self.assertIn("0 diff", r_idem.stdout)
+
+        _write(repo / "extra.py", "def two():\n    return 2\n")
+        r_stale_v2 = self.run_codemap(repo, "--upgrade", "--adopt-manual")
+        self.assertEqual(r_stale_v2.returncode, 1)
+        self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), v2_bytes)
+
+    def test_h8_bounded_lifecycle_recursion_guard_and_m1_index_reuse(self) -> None:
+        repo = self.base / "h8-m1-repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        _write(repo / "app.py", "def run():\n    return 1\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Map\n")
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+
+        lc = load_script("f_hook_lifecycle_h8_test", LIFECYCLE)
+        # 1. Oversized padded JSON (>65,536 bytes + trailing garbage) -> rejected cleanly
+        valid_sc_str = (repo / "docs" / "codemap-state.json").read_text(encoding="utf-8")
+        _write(repo / "docs" / "codemap-state.json", valid_sc_str + (" " * 66000) + "TRAILING_GARBAGE")
+        h_over = lc.codemap_session_hint(str(repo))
+        self.assertIn("invalid", h_over)
+        self.assertNotIn("(1 sources", h_over)
+
+        # 2. Negative source_count and newline-injected langs -> rejected without echoing newlines
+        bad_sc = json.loads(valid_sc_str)
+        bad_sc["source_count"] = -1
+        bad_sc["langs"] = ["py\nINJECTED"]
+        _write(repo / "docs" / "codemap-state.json", json.dumps(bad_sc))
+        h_neg = lc.codemap_session_hint(str(repo))
+        self.assertNotIn("-1 sources", h_neg)
+        self.assertNotIn("INJECTED", h_neg)
+
+        # 3. Invalid sidecar_path with newline -> NEVER echoed into additionalContext
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": "../evil\nINJECT"}) + "\n")
+        h_bad_sp = lc.codemap_session_hint(str(repo))
+        self.assertNotIn("evil", h_bad_sp)
+        self.assertNotIn("INJECT", h_bad_sp)
+
+        # 4. M2: Whitespace-only docs/CODEMAP.md in sidecar mode -> explicit missing/empty sidecar hint
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        _write(repo / "docs" / "codemap-state.json", valid_sc_str)
+        _write(repo / "docs" / "CODEMAP.md", "   \n\t\n")
+        h_empty = lc.codemap_session_hint(str(repo))
+        self.assertIn("missing or empty", h_empty)
+        self.assertIn("informational", h_empty)
+        _write(repo / "docs" / "CODEMAP.md", "# Map\n")
+
+        # 5. Deeply nested 40KB JSON (RecursionError) -> hook keeps full reminder (exit 0), CLI exits 2/1 with zero traceback!
+        deep_json = ("[" * 20000) + ("]" * 20000)
+        _write(repo / "docs" / "codemap-state.json", deep_json)
+        proc_sc = subprocess.run(
+            [sys.executable, "-B", str(LIFECYCLE), "--runtime", "claude", "--event", "session-start"],
+            input=json.dumps({"cwd": str(repo), "session_id": "s-deep-sc"}),
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc_sc.returncode, 0)
+        ctx_sc = json.loads(proc_sc.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[F-Team factory guardrails]", ctx_sc)
+        self.assertIn("invalid", ctx_sc)
+
+        cli_deep_sc = self.run_codemap(repo, "--check", "--json")
+        self.assertEqual(cli_deep_sc.returncode, 1)
+        self.assertNotIn("Traceback", cli_deep_sc.stderr)
+        self.assertEqual(json.loads(cli_deep_sc.stdout)["state"], "invalid-sidecar")
+
+        _write(repo / ".codemap.json", deep_json)
+        proc_cfg = subprocess.run(
+            [sys.executable, "-B", str(LIFECYCLE), "--runtime", "claude", "--event", "session-start"],
+            input=json.dumps({"cwd": str(repo), "session_id": "s-deep-cfg"}),
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc_cfg.returncode, 0)
+        self.assertIn("[F-Team factory guardrails]", json.loads(proc_cfg.stdout)["hookSpecificOutput"]["additionalContext"])
+
+        cli_deep_cfg = self.run_codemap(repo, "--check")
+        self.assertEqual(cli_deep_cfg.returncode, 2)
+        self.assertNotIn("Traceback", cli_deep_cfg.stderr)
+
+        # 6. M1: `--check --staged` reuses a SINGLE `git ls-files --stage` call (not 4!)
+        _git(repo, "checkout", "-q", "HEAD", "--", ".codemap.json", "docs/codemap-state.json")
+        import importlib.machinery
+        import importlib.util
+
+        mod_name = "_f_codemap_m1_spy"
+        loader = importlib.machinery.SourceFileLoader(mod_name, str(CODEMAP))
+        spec = importlib.util.spec_from_loader(mod_name, loader)
+        assert spec is not None
+        cm_mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = cm_mod
+        ls_stage_calls = 0
+        try:
+            loader.exec_module(cm_mod)
+            real_run_git = cm_mod._run_git
+
+            def spy_git(r, *a, **kw):
+                nonlocal ls_stage_calls
+                if len(a) >= 2 and a[0] == "ls-files" and "--stage" in a:
+                    ls_stage_calls += 1
+                return real_run_git(r, *a, **kw)
+
+            import contextlib
+            import io
+
+            with mock.patch.object(cm_mod, "_run_git", side_effect=spy_git), contextlib.redirect_stdout(io.StringIO()):
+                rc = cm_mod.main([str(repo), "--check", "--staged", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(ls_stage_calls, 1, f"expected 1 ls-files --stage call, got {ls_stage_calls}")
+        finally:
+            sys.modules.pop(mod_name, None)
+
+    def test_r2_h1_h2_h3_unreadable_empty_schema3_quoted_remediation_and_uncovered_lockout(self) -> None:
+        repo = self.base / "r2-h1-h2-h3"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        _write(repo / ".gitignore", "__pycache__/\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / "other.gd", "extends Node\nfunc ok():\n\tpass\n")
+        orig_main = b"extends Node\n# precious source code\nfunc keep_me():\n\treturn 42\n"
+        _write_bytes(repo / "main.gd", orig_main)
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": "main.gd"}) + "\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "init r2", env=dict(self.env, FTEAM_SKIP_CODEMAP="1"))
+
+        # R2-H2a: Check, doctor, f-check, preflight MUST NEVER suggest `rm -f` on existing non-sidecar main.gd!
+        for args in (["--check", "--json"], ["--check", "--staged", "--json"], ["--doctor", "--json"]):
+            proc = self.run_codemap(repo, *args)
+            self.assertNotIn("rm -f", proc.stdout + proc.stderr)
+            self.assertIn("sidecar_path", proc.stdout)
+        pf_bad = subprocess.run(
+            [sys.executable, "-B", str(PREFLIGHT), "--local-only", "--base", "main", "--skip-checks", "--repo", str(repo)],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(pf_bad.returncode, 1)
+        self.assertNotIn("rm -f", pf_bad.stdout + pf_bad.stderr)
+
+        # R2-H1a: chmod 000 unreadable existing main.gd -> --write & --upgrade MUST fail closed (exit 1) & keep bytes intact!
+        (repo / "main.gd").chmod(0o000)
+        try:
+            for mode in (["--write"], ["--upgrade"]):
+                r_unr = self.run_codemap(repo, *mode)
+                self.assertEqual(r_unr.returncode, 1, f"{mode} must fail closed on unreadable existing file")
+                self.assertNotIn("rm -f", r_unr.stdout + r_unr.stderr)
+        finally:
+            (repo / "main.gd").chmod(0o644)
+        self.assertEqual((repo / "main.gd").read_bytes(), orig_main, "unreadable main.gd must stay byte-identical!")
+
+        # R2-H1b: Existing 0-byte empty file and whitespace-only file MUST NOT be overwritten!
+        for label, payload in (("empty", b""), ("whitespace", b"   \n\t\n")):
+            target = f"state_{label}.json"
+            _write_bytes(repo / target, payload)
+            _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": target}) + "\n")
+            for mode in (["--write"], ["--upgrade"]):
+                r_emp = self.run_codemap(repo, *mode)
+                self.assertEqual(r_emp.returncode, 1, f"{mode} must refuse overwriting existing {label} file")
+                self.assertEqual((repo / target).read_bytes(), payload)
+            (repo / target).unlink()
+
+        # R2-H2b: Spaced sidecar_path -> git add remediation uses `git add -- 'map metadata/generated state.json'`
+        spaced = "map metadata/generated state.json"
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": spaced}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        chk_untracked = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        self.assertEqual(chk_untracked["state"], "untracked-sidecar")
+        self.assertEqual(chk_untracked["remediation"], f"git add -- {shlex.quote(spaced)}")
+
+        # Pre-commit unstaged sidecar reminder also quotes spaced path with `--`
+        _git(repo, "add", ".codemap.json")
+        pc_sp = _git(repo, "commit", "-m", "stage cfg without spaced sidecar", env=self.env, check=False)
+        self.assertNotEqual(pc_sp.returncode, 0)
+        self.assertIn(f"git add -- {shlex.quote(spaced)}", pc_sp.stderr)
+
+        _git(repo, "add", "--", ".codemap.json", spaced)
+        self.assertEqual(_git(repo, "commit", "-m", "commit spaced sidecar", env=self.env, check=False).returncode, 0)
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+        # M1: schema=3 sidecar rejected as invalid-sidecar by CLI & hook (never silently downgraded!)
+        valid_spaced_bytes = (repo / spaced).read_bytes()
+        sc3 = json.loads(valid_spaced_bytes.decode("utf-8"))
+        sc3["schema"] = 3
+        sc3_bytes = (json.dumps(sc3, indent=2) + "\n").encode("utf-8")
+        (repo / spaced).write_bytes(sc3_bytes)
+        self.assertEqual(json.loads(self.run_codemap(repo, "--check", "--json").stdout)["state"], "invalid-sidecar")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 1)
+        self.assertEqual((repo / spaced).read_bytes(), sc3_bytes, "--write must not silently downgrade schema=3")
+        lc = load_script("f_hook_lifecycle_m1_test", LIFECYCLE)
+        self.assertIn("invalid", lc.codemap_session_hint(str(repo)))
+        (repo / spaced).write_bytes(valid_spaced_bytes)
+
+        # R2-H3: uncovered_count > 0 in sidecar mode refuses --write & --upgrade without corrupting valid sidecar!
+        _write_bytes(repo / "broken.gd", b"\xff\xfe bad utf8")
+        for mode in (["--write"], ["--upgrade"]):
+            r_unc = self.run_codemap(repo, *mode)
+            self.assertEqual(r_unc.returncode, 1, f"{mode} must fail closed on uncovered in sidecar mode")
+            self.assertEqual((repo / spaced).read_bytes(), valid_spaced_bytes, "valid sidecar must stay untouched on uncovered!")
+        # Fixing broken.gd allows normal --write & --check to recover immediately (zero self-lockout!)
+        _write(repo / "broken.gd", "extends Node\nfunc fixed():\n\tpass\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "--", "broken.gd", spaced)
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+    def test_r2_h4_h5_h6_sidecar_excluded_triggers_deep_data_and_docs_symlink_hook(self) -> None:
+        repo = self.base / "r2-h4-h5-h6"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        _write(repo / ".gitignore", "__pycache__/\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / "app.py", "def ok():\n    return 1\n")
+        _write(repo / "main.gd", 'extends Node\nconst R := "res://runtime.json"\n')
+        _write(repo / "runtime.json", '{"ok": true}\n')
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": "state.json"}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base sidecar", env=self.env)
+
+        # R2-H5: 40KB deeply nested JSON in validly referenced runtime.json -> parsed:data, zero RecursionError!
+        _write(repo / "runtime.json", ("[" * 20000) + ("]" * 20000))
+        w_deep = self.run_codemap(repo, "--write")
+        self.assertEqual(w_deep.returncode, 0, w_deep.stderr)
+        self.assertNotIn("Traceback", w_deep.stderr)
+        _git(repo, "add", "runtime.json", "state.json")
+        for args in (["--check", "--json"], ["--check", "--staged", "--json"]):
+            proc = self.run_codemap(repo, *args)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            rep = json.loads(proc.stdout)
+            self.assertTrue(rep["ok"], rep)
+            self.assertEqual(rep["source_count"], 3)  # app.py, main.gd, runtime.json
+            self.assertEqual(rep["uncovered_count"], 0)
+            self.assertIn("data:json", rep["langs"])
+        _git(repo, "reset", "-q", "HEAD")
+        _git(repo, "checkout", "-q", "HEAD", "--", "runtime.json", "state.json")
+
+        # R2-H4: In sidecar mode, adding & staging excluded files (notes.md, docs/test.txt, a.png) MUST trigger stale + block pre-commit!
+        for rel_excl, content in (
+            ("notes.md", b"# note\n"),
+            ("docs/test.txt", b"text\n"),
+            ("a.png", b"\x89PNG\r\n\x1a\n\x00\x00"),
+        ):
+            _write_bytes(repo / rel_excl, content)
+            _git(repo, "add", rel_excl)
+            r_if = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+            self.assertEqual(r_if.returncode, 1, f"adding {rel_excl} in sidecar mode must trigger stale")
+            self.assertEqual(json.loads(r_if.stdout)["state"], "stale")
+            self.assertNotEqual(_git(repo, "commit", "-m", f"add {rel_excl} without sidecar update", env=self.env, check=False).returncode, 0)
+            _git(repo, "reset", "-q", "HEAD", "--", rel_excl)
+            (repo / rel_excl).unlink()
+
+        # Pure M on app.py still skips cleanly under --if-needed & passes pre-commit
+        _write(repo / "app.py", "def ok():\n    return 2\n")
+        _git(repo, "add", "app.py")
+        r_m = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+        self.assertEqual(r_m.returncode, 0)
+        self.assertEqual(json.loads(r_m.stdout)["state"], "skipped-irrelevant")
+        self.assertEqual(_git(repo, "commit", "-m", "modify app.py only", env=self.env, check=False).returncode, 0)
+
+        # R2-H6: Parent directory `docs` replaced with symlink outside repo -> hook NEVER opens outside CODEMAP.md!
+        lc = load_script("f_hook_lifecycle_r2_h6_test", LIFECYCLE)
+        outside_docs = self.base / "outside-docs"
+        outside_docs.mkdir()
+        _write(outside_docs / "CODEMAP.md", "# Outside Secret Map\n")
+        shutil.rmtree(repo / "docs")
+        (repo / "docs").symlink_to(outside_docs)
+
+        opened_paths: list[str] = []
+        real_open = Path.open
+
+        def spy_open(self_path, *a, **kw):
+            opened_paths.append(str(self_path))
+            return real_open(self_path, *a, **kw)
+
+        with mock.patch.object(Path, "open", spy_open):
+            h_sym = lc.codemap_session_hint(str(repo))
+        self.assertIn("symlink", h_sym)
+        self.assertFalse(any("CODEMAP.md" in p for p in opened_paths), f"hook must NEVER open symlinked docs/CODEMAP.md: {opened_paths}")
+
+        # Restore real docs/ dir for M2 checks
+        (repo / "docs").unlink()
+        _write(repo / "docs" / "CODEMAP.md", ("\n" * 9000) + "# Real content after 9KB whitespace\n")
+        h_indet = lc.codemap_session_hint(str(repo))
+        self.assertIn("could not be confirmed", h_indet)
+        self.assertNotIn("missing or empty", h_indet)
+
+        # M2: Malformed / deep .codemap.json must NOT fall back to legacy-v1 on a self-managed map
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed map\n")
+        _write(repo / ".codemap.json", ("[" * 20000) + ("]" * 20000))
+        h_bad_cfg = lc.codemap_session_hint(str(repo))
+        self.assertIn(".codemap.json", h_bad_cfg)
+        self.assertNotIn("legacy-v1", h_bad_cfg)
+
+    def test_r3_h1_h2_h3_apostrophe_res_dash_sidecar_bash32_quote_zero_rm_and_m2(self) -> None:
+        repo = self.base / "r3-fixes"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        _write(repo / ".gitignore", "__pycache__/\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / "main.gd", "extends Node\nfunc boot():\n\tpass\n")
+        _write(repo / "test_hero's.gd", "extends RefCounted\nfunc greet():\n\treturn 'hi'\n")
+        _write(repo / "hero's.json", '{"hero": true}\n')
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": "-state.json"}) + "\n")
+
+        # R3-H3: --upgrade creating brand-new sidecar & AGENTS.md MUST emit zero `rm -f`
+        up_new = self.run_codemap(repo, "--upgrade", "--with-agents")
+        self.assertEqual(up_new.returncode, 0, up_new.stderr)
+        self.assertNotIn("rm -f", up_new.stdout + up_new.stderr)
+        self.assertIn("newly created", up_new.stdout)
+        (repo / "AGENTS.md").unlink()
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+
+        # R3-H2a: `-state.json` commits cleanly through real /bin/bash f-pre-commit (exit 0!)
+        _git(repo, "add", "-A")
+        c_dash = _git(repo, "commit", "-m", "commit dash-leading sidecar", env=self.env, check=False)
+        self.assertEqual(c_dash.returncode, 0, c_dash.stdout + c_dash.stderr)
+        # Also invoke /bin/bash directly on f-pre-commit when modifying -state.json
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+        self.assertEqual(self.run_codemap(repo, "--check", "--staged").returncode, 0)
+
+        # R3-H1: Adding apostrophe res:// refs in main.gd rescues test_hero's.gd & hero's.json (live + staged!)
+        base_rep = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        self.assertEqual(base_rep["source_count"], 1)  # only main.gd before refs
+        _write(
+            repo / "main.gd",
+            'extends Node\n'
+            'const HERO = preload("res://test_hero\'s.gd")\n'
+            'const DATA = "res://hero\'s.json"\n',
+        )
+        _git(repo, "add", "main.gd")
+        for check_args in (["--check", "--json"], ["--check", "--staged", "--json"], ["--check", "--staged", "--if-needed", "--json"]):
+            dr = self.run_codemap(repo, *check_args)
+            self.assertEqual(dr.returncode, 1, f"apostrophe res:// ref must trigger stale for {check_args}")
+            dr_data = json.loads(dr.stdout)
+            self.assertEqual(dr_data["state"], "stale")
+            self.assertEqual(dr_data["source_count"], 3, dr_data)
+            self.assertNotEqual(dr_data["tree_sha256"], base_rep["tree_sha256"])
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "--", "-state.json")
+        self.assertEqual(_git(repo, "commit", "-m", "rescue apostrophe res refs", env=self.env, check=False).returncode, 0)
+        self.assertEqual(self.run_codemap(repo, "--check").returncode, 0)
+
+        # R3-H2b: Apostrophe + space path `map metadata/owner's state.json` under macOS /bin/bash 3.2
+        ap_path = "map metadata/owner's state.json"
+        _git(repo, "rm", "-q", "--", "-state.json")
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar", "sidecar_path": ap_path}) + "\n")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "--", ".codemap.json", ap_path)
+        self.assertEqual(_git(repo, "commit", "-m", "switch to apostrophe sidecar", env=self.env, check=False).returncode, 0)
+        # Add trailing newline (unstaged) and trigger f-pre-commit via /bin/bash directly
+        _write(repo / "extra.gd", "extends Node\n")
+        _git(repo, "add", "extra.gd")
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "--", ap_path)
+        (repo / ap_path).write_bytes((repo / ap_path).read_bytes() + b"\n")
+        pc_ap = subprocess.run(
+            ["/bin/bash", str(PRE_COMMIT)], cwd=repo, env=self.env, capture_output=True, text=True, check=False
+        )
+        self.assertEqual(pc_ap.returncode, 1, pc_ap.stdout + pc_ap.stderr)
+        run_line = next((ln.split("Run: ", 1)[1].strip() for ln in pc_ap.stderr.splitlines() if "Run: git add -- " in ln), "")
+        self.assertTrue(run_line, f"missing quoted git add hint in:\n{pc_ap.stderr}")
+        self.assertEqual(
+            subprocess.run(["/bin/bash", "-n"], input=run_line + "\n", text=True, capture_output=True, check=False).returncode,
+            0,
+            f"/bin/bash -n rejected quoted hint: {run_line!r}",
+        )
+        self.assertEqual(shlex.split(run_line), ["git", "add", "--", ap_path])
+
+        # M2: Semantically invalid .codemap.json in hook MUST point to .codemap.json & --doctor, NEVER legacy-v1
+        lc = load_script("f_hook_lifecycle_r3_m2_test", LIFECYCLE)
+        for bad_cfg in ({"mode": "other"}, {"mode": False}, {"include": 1}, {"max_lines": True}):
+            _write(repo / ".codemap.json", json.dumps(bad_cfg) + "\n")
+            hint = lc.codemap_session_hint(str(repo))
+            self.assertIn(".codemap.json", hint, f"bad_cfg={bad_cfg!r}: {hint}")
+            self.assertIn("--doctor", hint, f"bad_cfg={bad_cfg!r}: {hint}")
+            self.assertNotIn("legacy-v1", hint, f"bad_cfg={bad_cfg!r}: {hint}")
+
+    def test_r4_h1_sidecar_gitlink_submodule_live_and_staged_parity(self) -> None:
+        # Local offline gitlink fixture (mode 160000 + .gitmodules, zero network): empty dir AND populated dir
+        sub = self.base / "r4-sub-origin"
+        sub.mkdir()
+        _git(sub, "init", "-q", "-b", "main")
+        _write(sub / "lib.gd", "extends Node\n")
+        _git(sub, "add", "lib.gd")
+        _git(sub, "commit", "-q", "-m", "sub init")
+        sub_sha = _git(sub, "rev-parse", "HEAD").stdout.strip()
+
+        repo = self.base / "r4-gitlink-repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.name", "OSS Tester")
+        _git(repo, "config", "user.email", "tester@example.com")
+        _git(repo, "config", "commit.gpgsign", "false")
+        (repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        _write(repo / ".gitignore", "__pycache__/\nbuild.log\n")
+        _write(repo / "docs" / "CODEMAP.md", "# Self-managed\n")
+        _write(repo / "main.gd", "extends Node\nfunc go():\n\tpass\n")
+        _write(repo / ".codemap.json", json.dumps({"mode": "sidecar"}) + "\n")
+        _write(repo / ".gitmodules", '[submodule "addon"]\n\tpath = addon\n\turl = ../r4-sub-origin\n')
+
+        # R5-H1: Unborn HEAD (BEFORE initial commit!) with populated submodule checkout, gitignored file, and dir symlink!
+        shutil.copytree(sub, repo / "addon")
+        _write(repo / "build.log", "ignored build output\n")
+        (repo / "alias").symlink_to("docs")
+        _git(repo, "add", "--", ".gitignore", "docs/CODEMAP.md", "main.gd", ".codemap.json", ".gitmodules", "addon", "alias")
+        self.assertTrue(_git(repo, "ls-files", "--stage", "--", "addon").stdout.startswith(f"160000 {sub_sha}"))
+        self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+        _git(repo, "add", "--", "docs/codemap-state.json")
+
+        for check_args in (["--check", "--json"], ["--check", "--staged", "--json"], ["--check", "--staged", "--if-needed", "--json"]):
+            p = self.run_codemap(repo, *check_args)
+            self.assertEqual(p.returncode, 0, f"unborn HEAD {check_args}: {p.stdout}{p.stderr}")
+            d = json.loads(p.stdout)
+            self.assertEqual(d["state"], "v2-sidecar-fresh")
+            self.assertEqual(d["source_count"], 1)  # only main.gd (NOT addon/lib.gd!)
+            self.assertEqual(d["excluded_breakdown"].get("symlinks"), 1)  # alias -> docs
+            self.assertNotIn("docs_and_config", d["excluded_breakdown"])  # build.log ignored by .gitignore!
+
+        unborn_live = json.loads(self.run_codemap(repo, "--check", "--json").stdout)
+        unborn_staged = json.loads(self.run_codemap(repo, "--check", "--staged", "--json").stdout)
+        self.assertEqual(unborn_live["tracked_total"], unborn_staged["tracked_total"])
+        self.assertEqual(unborn_live["excluded_count"], unborn_staged["excluded_count"])
+        self.assertEqual(unborn_live["excluded_breakdown"], unborn_staged["excluded_breakdown"])
+        self.assertEqual(unborn_live["tree_sha256"], unborn_staged["tree_sha256"])
+
+        pc_unborn = subprocess.run(["/bin/bash", str(PRE_COMMIT)], cwd=repo, env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(pc_unborn.returncode, 0, pc_unborn.stdout + pc_unborn.stderr)
+        fc_unborn = subprocess.run(["bash", str(F_CHECK), str(repo)], env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(fc_unborn.returncode, 0, fc_unborn.stdout + fc_unborn.stderr)
+
+        # Complete initial commit cleanly through f-pre-commit!
+        c_init = _git(repo, "commit", "-m", "init with populated gitlink, gitignore, and dir symlink", env=self.env, check=False)
+        self.assertEqual(c_init.returncode, 0, c_init.stdout + c_init.stderr)
+
+        # Now also verify with HEAD present: both empty-dir and populated-dir gitlink checkouts
+        _git(repo, "switch", "-q", "-c", "feat/gitlink-check")
+        for label, populate in (("empty-dir", False), ("populated-dir", True)):
+            with self.subTest(gitlink_dir=label):
+                if not populate:
+                    shutil.rmtree(repo / "addon")
+                    (repo / "addon").mkdir()
+                else:
+                    shutil.copytree(sub, repo / "addon", dirs_exist_ok=True)
+                self.assertEqual(self.run_codemap(repo, "--write").returncode, 0)
+                # Stage a real edit so /bin/bash f-pre-commit runs the full staged CODEMAP gate (not early-exit 0)
+                _write(repo / "main.gd", f"extends Node\nfunc go():\n\treturn {1 if populate else 0}\n")
+                _git(repo, "add", "--", "main.gd", "docs/codemap-state.json")
+                live_p = self.run_codemap(repo, "--check", "--json")
+                staged_p = self.run_codemap(repo, "--check", "--staged", "--json")
+                ifn_p = self.run_codemap(repo, "--check", "--staged", "--if-needed", "--json")
+                self.assertEqual(live_p.returncode, 0, live_p.stdout + live_p.stderr)
+                self.assertEqual(staged_p.returncode, 0, staged_p.stdout + staged_p.stderr)
+                self.assertEqual(ifn_p.returncode, 0, ifn_p.stdout + ifn_p.stderr)
+                live_d = json.loads(live_p.stdout)
+                staged_d = json.loads(staged_p.stdout)
+                self.assertEqual(live_d["state"], "v2-sidecar-fresh")
+                self.assertEqual(staged_d["state"], "v2-sidecar-fresh")
+                self.assertEqual(json.loads(ifn_p.stdout)["state"], "v2-sidecar-fresh")
+                self.assertEqual(live_d["tracked_total"], staged_d["tracked_total"])
+                self.assertEqual(live_d["excluded_count"], staged_d["excluded_count"])
+                self.assertEqual(live_d["excluded_breakdown"], staged_d["excluded_breakdown"])
+
+                pc = subprocess.run(["/bin/bash", str(PRE_COMMIT)], cwd=repo, env=self.env, capture_output=True, text=True, check=False)
+                self.assertEqual(pc.returncode, 0, pc.stdout + pc.stderr)
+                fc = subprocess.run(["bash", str(F_CHECK), str(repo)], env=self.env, capture_output=True, text=True, check=False)
+                self.assertEqual(fc.returncode, 0, fc.stdout + fc.stderr)
+                pf = subprocess.run(
+                    [sys.executable, "-B", str(PREFLIGHT), "--local-only", "--base", "main", "--repo", str(repo), "--json"],
+                    env=self.env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(pf.returncode, 0, pf.stdout + pf.stderr)
+                self.assertEqual(json.loads(pf.stdout)["codemap"]["state"], "v2-sidecar-fresh")
 
 
 if __name__ == "__main__":

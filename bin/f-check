@@ -126,7 +126,7 @@ try:
     d = json.loads(sys.stdin.read())
 except ValueError:
     sys.exit(1)
-if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") == "v2-fresh" and d.get("staged") is not True):
+if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") in ("v2-fresh", "v2-sidecar-fresh") and d.get("staged") is not True):
     sys.exit(1)
 print("[f-codemap --check] PASS (%s): %s [sources=%s uncovered=%s]" % (d["state"], d.get("reason", ""), d.get("source_count", 0), d.get("uncovered_count", 0)))
 '; then

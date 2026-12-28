@@ -159,18 +159,204 @@ def detect_project(cwd: str) -> str:
 
 
 CODEMAP_TAIL_BYTES = 8192
+CODEMAP_JSON_MAX_BYTES = 65536
+RESERVED_SIDECAR_PATHS_LOWER = frozenset({
+    "docs/codemap.md",
+    ".codemap.json",
+    "agents.md",
+    "claude.md",
+})
+
+
+def _read_bounded_json(path: Path, max_bytes: int = CODEMAP_JSON_MAX_BYTES) -> object | None:
+    """Read and parse a JSON file strictly bounded to max_bytes; degrade cleanly on oversize or deep nesting."""
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
+    except OSError:
+        return None
+    if len(raw) > max_bytes:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def _is_nonneg_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_clean_lang_token(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    )
+
+
+def _safe_repo_path(root: Path, rel_path: str) -> Path | None:
+    """Verify every component of rel_path under root is non-symlink and resolves inside root."""
+    root_res = root.resolve()
+    cur = root_res
+    for part in rel_path.split("/"):
+        cur = cur / part
+        if cur.is_symlink():
+            return None
+    try:
+        cur.resolve().relative_to(root_res)
+    except ValueError:
+        return None
+    return cur
+
+
+def _safe_sidecar_file(root: Path, rel_path: object) -> Path | None:
+    if not isinstance(rel_path, str) or not rel_path.strip() or rel_path != rel_path.strip():
+        return None
+    if rel_path.startswith("/") or "\\" in rel_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel_path):
+        return None
+    parts = rel_path.split("/")
+    if any(p in ("", ".", "..") or p.lower() == ".git" for p in parts):
+        return None
+    low = rel_path.lower()
+    if low in RESERVED_SIDECAR_PATHS_LOWER or low.startswith("docs/codemap/") or (
+        low.startswith("docs/codemap-") and low.endswith(".md")
+    ):
+        return None
+    return _safe_repo_path(root, rel_path)
+
+
+def _check_nonempty_regular_file(path: Path) -> str:
+    """Return 'nonempty', 'empty', 'indeterminate', or 'missing' via one bounded O(1) read."""
+    if path.is_symlink() or not path.is_file():
+        return "missing"
+    try:
+        with path.open("rb") as fh:
+            chunk = fh.read(CODEMAP_TAIL_BYTES + 1)
+    except OSError:
+        return "missing"
+    if chunk.strip():
+        return "nonempty"
+    if len(chunk) > CODEMAP_TAIL_BYTES:
+        return "indeterminate"
+    return "empty"
+
+
+_CFG_LIST_KEYS = (
+    "exclude",
+    "include",
+    "entrypoints",
+    "shared_globs",
+    "extra_code_extensions",
+    "ignore_unknown_extensions",
+)
+_CFG_ALLOWED_KEYS = frozenset({"max_lines", "mode", "sidecar_path", *_CFG_LIST_KEYS})
+
+
+def _is_valid_codemap_cfg(cfg: dict) -> bool:
+    if not set(cfg).issubset(_CFG_ALLOWED_KEYS):
+        return False
+    if "mode" in cfg and cfg["mode"] not in ("managed", "sidecar"):
+        return False
+    if "max_lines" in cfg:
+        ml = cfg["max_lines"]
+        if not isinstance(ml, int) or isinstance(ml, bool) or ml < 20:
+            return False
+    if "sidecar_path" in cfg:
+        sp = cfg["sidecar_path"]
+        if not isinstance(sp, str) or not sp.strip():
+            return False
+    for k in _CFG_LIST_KEYS:
+        if k in cfg:
+            val = cfg[k]
+            if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+                return False
+    return True
+
+
+def _codemap_sidecar_hint(root: Path, safe_cmap: Path) -> str | None:
+    """O(1) bounded read of .codemap.json + compact sidecar JSON when mode == 'sidecar' (zero subprocesses)."""
+    cfg_path = root / ".codemap.json"
+    if cfg_path.is_symlink():
+        return "- Code Map: .codemap.json is a symlink -> inspect and run `f-codemap . --doctor`."
+    if not cfg_path.is_file():
+        return None
+    cfg = _read_bounded_json(cfg_path)
+    if not isinstance(cfg, dict) or not _is_valid_codemap_cfg(cfg):
+        # M2: Malformed, oversized, deeply nested, or semantically invalid .codemap.json must not fall through to legacy-v1!
+        return (
+            "- Code Map: .codemap.json is unreadable, oversized, or invalid -> "
+            "inspect .codemap.json and run `f-codemap . --doctor`."
+        )
+    if cfg.get("mode") != "sidecar":
+        return None
+    cmap_state = _check_nonempty_regular_file(safe_cmap)
+    if cmap_state == "indeterminate":
+        return (
+            "- Code Map: docs/CODEMAP.md could not be confirmed within bounded read (sidecar mode) -> "
+            "inspect with `f-codemap . --doctor` (informational hint only)."
+        )
+    if cmap_state != "nonempty":
+        return (
+            "- Code Map: docs/CODEMAP.md is missing or empty (sidecar mode) -> "
+            "create/populate docs/CODEMAP.md first, then run `f-codemap . --write` (informational hint only)."
+        )
+    sp_rel = cfg.get("sidecar_path", "docs/codemap-state.json")
+    sp_path = _safe_sidecar_file(root, sp_rel)
+    if sp_path is None:
+        return (
+            "- Code Map: sidecar mode config has an invalid sidecar_path -> "
+            "inspect .codemap.json and run `f-codemap . --doctor`."
+        )
+    if not sp_path.is_file():
+        return (
+            "- Code Map: docs/CODEMAP.md is v2-sidecar (state file missing) -> "
+            "generate sidecar state with `f-codemap . --write`."
+        )
+    sc = _read_bounded_json(sp_path)
+    if not isinstance(sc, dict):
+        return (
+            "- Code Map: docs/CODEMAP.md is v2-sidecar (state file invalid/unreadable) -> "
+            "inspect .codemap.json and state file with `f-codemap . --doctor`."
+        )
+    schema = sc.get("schema")
+    sources = sc.get("source_count")
+    langs = sc.get("langs")
+    if (
+        _is_nonneg_int(schema)
+        and int(schema) == 2
+        and sc.get("mode") == "sidecar"
+        and _is_nonneg_int(sources)
+        and isinstance(langs, list)
+        and all(_is_clean_lang_token(x) for x in langs)
+    ):
+        langs_csv = ",".join(langs) if langs else "none"
+        return (
+            f"- Code Map: docs/CODEMAP.md is v{schema}-sidecar ({sources} sources, langs={langs_csv}) -> "
+            "read before editing; run `f-codemap . --check` after module add/delete/rename."
+        )
+    return (
+        "- Code Map: docs/CODEMAP.md is v2-sidecar (state file invalid) -> "
+        "inspect .codemap.json and state file with `f-codemap . --doctor`."
+    )
 
 
 def codemap_session_hint(cwd: str) -> str:
-    """O(1) single-file tail read of docs/CODEMAP.md (NEVER runs git ls-files or scans the repo)."""
+    """O(1) single-file tail read of docs/CODEMAP.md (or sidecar JSON; NEVER runs git ls-files or scans the repo)."""
     root = detect_repo_root(cwd)
     if root is None:
         return ""
-    cmap = root / "docs" / "CODEMAP.md"
-    if not cmap.is_file():
+    # R2-H6: Validate docs/ parent dir AND docs/CODEMAP.md are non-symlink inside root BEFORE reading anything!
+    safe_cmap = _safe_repo_path(root, "docs/CODEMAP.md")
+    if safe_cmap is None:
+        return "- Code Map: docs/CODEMAP.md path contains a symlink or escapes the repo -> inspect and run `f-codemap . --doctor`."
+    sidecar_hint = _codemap_sidecar_hint(root, safe_cmap)
+    if sidecar_hint is not None:
+        return sidecar_hint
+    if not safe_cmap.is_file():
         return "- Code Map: docs/CODEMAP.md is missing -> generate with `f-codemap . --write` before broad scanning."
     try:
-        with cmap.open("rb") as fh:
+        with safe_cmap.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             start = max(0, size - CODEMAP_TAIL_BYTES)

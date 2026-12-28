@@ -13,9 +13,10 @@ Preview the bootstrapper with `--dry-run`. Keep any custom prefix and runner cho
 Run `f-verify --strict` until green, following [the repair guide](AGENT-README.md). Confirm `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/installed-version` matches `VERSION` with mode `0600`.
 The marker records the last successful installer step. Check all components even if it matches. Keep existing user settings and databases. No schedule is activated.
 
-## Universal Dynamic Code Map v2 (Existing Project Upgrade)
+## Universal Dynamic Code Map v2 (New Projects, Legacy v1 Upgrade & Project-Managed Coexistence)
 
-Projects using legacy v1 `docs/CODEMAP.md` (without `CODEMAP_META schema=2`) or no code map yet can upgrade safely and reversibly without touching existing `MANUAL_NOTES` or `docs/codemap/**` sub-maps (full specification: [`docs/CODEMAP-SPEC.md`](docs/CODEMAP-SPEC.md)):
+- **New projects**: `f-new-project` automatically creates v2 `docs/CODEMAP.md`, `AGENTS.md`, and `.git/hooks/pre-commit` (`f-pre-commit`); `f-check`, `f-ship-preflight`, and installed runner `session-start` hooks (`f-hook-lifecycle`) then verify or read the map automatically when invoked. For an existing repo without a map yet, run `f-codemap . --write` and `f-codemap . --check`.
+- **Legacy v1 projects** (no `CODEMAP_META schema=2` footer): upgrade safely and reversibly without touching `MANUAL_NOTES` or `docs/codemap/**` sub-maps (full specification: [`docs/CODEMAP-SPEC.md`](docs/CODEMAP-SPEC.md)):
 
 ```bash
 f-codemap . --doctor                   # read-only diagnosis (map state, 4-bucket coverage, AGENTS.md, pre-commit)
@@ -25,7 +26,11 @@ f-codemap . --upgrade --with-agents    # opt-in: also append 2-line CODEMAP rule
 f-codemap . --check                    # verify exit 0 (0 diff, 0 uncovered)
 ```
 
-- **Zero unauthorized mutations**: `f-codemap --upgrade` runs only when invoked per repository and prints the exact restore command. Over-budget `MANUAL_NOTES`, broken/missing/reversed/duplicated markers, or custom outside-marker prose / project-managed maps fail closed (exit `1`) with the original file preserved byte-for-byte.
+- **Project-managed maps (`state="project-managed"`)**: By default `f-codemap` fails closed and leaves `docs/CODEMAP.md` byte-for-byte intact. Choose either explicit opt-in path:
+  1. **Non-destructive coexistence (`mode: "sidecar"`)**: Keep a non-empty `docs/CODEMAP.md`, add `{"mode": "sidecar"}` (and optional `"sidecar_path"`, default `"docs/codemap-state.json"`) to `.codemap.json`, then run `f-codemap . --write`, stage `.codemap.json` and the sidecar file (`git add .codemap.json docs/codemap-state.json`), and verify with `f-codemap . --check` (`v2-sidecar-fresh`). `docs/CODEMAP.md` is never edited while full `tree_sha256` and `uncovered_count == 0` gates stay active across `f-pre-commit`, `f-check`, and `f-ship-preflight` (`f-hook-lifecycle` `session-start` provides an informational O(1) hint only).
+  2. **Explicit voluntary migration (`--upgrade --adopt-manual`)**: Strictly for existing pure `MANUAL_NOTES_START..END`-wrapped maps with zero non-blank bytes outside `MANUAL_NOTES` (or a `0 diff` idempotent v2 re-run). Preview with `f-codemap . --upgrade --adopt-manual --dry-run` and apply with `f-codemap . --upgrade --adopt-manual` (out-of-tree backup + byte-exact `MANUAL_NOTES` preservation; missing maps, legacy v1 maps, stale v2 maps, outside prose, and broken markers fail closed—use `--write` for new maps and plain `--upgrade` for normal v1/v2 refreshes).
+- **Runtime code & structured data**: Active Godot `res://` references from non-test runtime files automatically rescue runtime `test_*` modules and structured data (`.json`/`.csv`/`.yaml`/`.toml`/`.xml`/`.ini`/`.cfg`) without pulling in media or license `.txt`/`.md` files; any stack can also declare explicit `"include"` globs in `.codemap.json` (user `"exclude"` always wins).
+- **Zero unauthorized mutations**: `f-codemap --upgrade` runs only when invoked per repository, printing exact `cp --` backup restore commands for modified existing files and non-destructive manual review/revert notices for newly created files (zero `rm -f` suggestions). Over-budget `MANUAL_NOTES`, broken/missing/reversed/duplicated markers, or custom outside-marker prose / project-managed maps fail closed (exit `1`) with the original file preserved byte-for-byte.
 - **Explicit non-silent opt-out**: If a repo is not ready for the default CODEMAP gate in `f-pre-commit`, `f-check`, or `f-ship-preflight`, set `FTEAM_SKIP_CODEMAP=1` (prints a visible `SKIPPED` notice).
 - **Read-only workstation + repo check**: `f-verify --repo <path>` adds a read-only `repo_codemap` doctor check without altering `f-verify --strict` defaults.
 

@@ -411,7 +411,7 @@ def collect_codemap(sh: Shell, blockers: list[dict], attention: list[dict]) -> t
         rc == 0
         and data is not None
         and data.get("ok") is True
-        and data.get("state") == "v2-fresh"
+        and data.get("state") in ("v2-fresh", "v2-sidecar-fresh")
         and data.get("staged") is not True
     )
     status = "PASS" if valid_pass else "TIMEOUT" if rc == 124 else "FAIL"
