@@ -2,6 +2,19 @@
 
 [Upgrade instructions](UPGRADE.md) give the command that applies the automatic column. Check [VERSION](VERSION) for the current release.
 
+## v0.4.1 → v0.4.2
+
+This patch release enforces paired `tracking-task` (`tt`) three-state sync (`decision` / `waiting` / `running`) so tasks awaiting Owner approval or review never stay stuck in `running` or trigger false `project_busy` blocks (Addresses #16), upgrades the Decision Card standard to a conversational 5-block full-context format with read-time normalization in `f-decide` (#13), adds the blocking R1–R5 anti-overengineering & query/ops efficiency gate to `ship-review` and `task-loop` (#12), adds the 8-stage AI video production Schema v1 blueprint and `pipeline-builder` onboarding highlights (#10, #15), documents the Windows WSL2 support policy with LF line-ending enforcement via `.gitattributes` (#14), and ignores local runner/harness overrides in `.gitignore` (#11).
+
+| Upgrade checklist | Auto-applied idempotently | Manual / opt-in |
+|---|---|---|
+| New CLIs | None (17 CLIs unchanged). `f-decide` updates its Decision Card scaffold to 5 self-contained conversational blocks and normalizes unmodified legacy built-in redline wording on read without mutating existing databases (#13). | Run `f-verify --strict` after upgrading to confirm all 17 CLIs and receipts stay green. |
+| New Skills | Refresh `task-loop` (paired `tt` three-state sync addressing #16, conversational 5-block Decision Card standard #13, C2/C3 pre-dev R1–R5 pragmatism gate #12), `ship-review` (blocking `HIGH` R1–R5 efficiency/simplicity check #12), `pipeline-builder` (8-stage AI video blueprint #10), `grill-me`, and `product-discovery` (#13) (7 skills unchanged). | Re-run `./bin/f-bootstrap --with-skills --verify` (keeping prior `--with-claude` / `--with-codex` / `--with-grok` flags) to refresh links and the version receipt. |
+| New Hooks | None | None |
+| New Rules | Enforce paired `tt` three-state sync (`decision` / `waiting` / `running` and automatic retirement of unanswered `open` decision cards when leaving `decision`, addressing #16); enforce conversational 5-block Decision Cards across rules, bot SOULs, and SRE payload templates (#13); enforce blocking R1–R5 anti-overengineering checks (#12); add `.gitattributes` LF enforcement + Windows WSL2 ext4 policy (#14), local runner `.gitignore` entries (#11), and `templates/pipelines/video-factory-8stage.json` (#10, #15). | Re-run `f-hooks install` to refresh runner guardrail blocks if you copy `RUNNER-GUARDRAILS.md` into custom overlays; Windows users should clone and store state inside WSL2 ext4 (`~/`), not `/mnt/c`. |
+| New DB Migrations | None (existing `decisions.sqlite3` and `tasks.sqlite3` work without schema migration; legacy built-in redline wording is normalized on read). | None |
+| New Config Keys | Update `installed-version` (`0600`) to `0.4.2`. Existing `config.env` stays intact. | Optionally copy or adapt `templates/pipelines/video-factory-8stage.json` via `pipeline-builder` into `~/.config/tt/pipelines.json` (paired) or `~/.config/f-team/pipelines/<id>.json` (standalone). |
+
 ## v0.4.0 → v0.4.1
 
 This patch release adds the zero-barrier post-install onboarding system (Mode A/B/C, Flow A/B playbook, vendor-neutral model-tier matrix, 4-runner parity fallbacks, Dr. Egg Four-Pillar Orca Bot SOUL template, and `factory-setup-doctor` Next-Step handoff) and upgrades `pipeline-builder` to a cross-domain 3–8 stage dynamic pipeline interviewer with bidirectional `tt` Schema v1 parity and non-software starter templates.
