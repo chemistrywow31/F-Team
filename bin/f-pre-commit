@@ -250,8 +250,12 @@ if [ "$MAYBE_CODEMAP" -eq 1 ]; then
       else
         if ! codemap_state="$(printf '%s' "$codemap_out" | python3 -B -c '
 import json, sys
-d = json.loads(sys.stdin.read())
-assert isinstance(d, dict) and d.get("ok") is True and d.get("state") in ("v2-fresh", "skipped-irrelevant")
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") in ("v2-fresh", "skipped-irrelevant")):
+    sys.exit(1)
 print(d["state"])
 ' 2>/dev/null)"; then
           ERRORS+=("[codemap] f-codemap returned invalid or empty JSON output (refusing false green): ${codemap_out:0:300}")

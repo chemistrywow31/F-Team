@@ -145,25 +145,55 @@ if [ -z "$CODEMAP_BIN" ]; then
   exit 1
 fi
 
+verify_codemap_check_json() {
+  local check_out rc=0
+  check_out="$("$@" --json 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$check_out" >&2
+    return "$rc"
+  fi
+  if ! printf '%s' "$check_out" | python3 -B -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") == "v2-fresh"):
+    sys.exit(1)
+'; then
+    echo "ERROR: f-codemap returned invalid or empty JSON output (refusing false green)." >&2
+    return 1
+  fi
+  return 0
+}
+
 IS_FRESH_EMPTY=0
 has_head=0
 git -C "$TARGET" rev-parse --verify --quiet HEAD >/dev/null 2>&1 && has_head=1
 cached_count="$(git -C "$TARGET" ls-files --cached | wc -l | tr -d '[:space:]')"
 if [ "$has_head" -eq 0 ] && [ "${cached_count:-0}" -eq 0 ]; then
   "$CODEMAP_BIN" "$TARGET" --write --allow-empty >/dev/null
-  if "$CODEMAP_BIN" "$TARGET" --check >/dev/null 2>&1; then
+  if [ ! -s "${TARGET}/docs/CODEMAP.md" ]; then
+    echo "ERROR: f-codemap did not produce a non-empty docs/CODEMAP.md." >&2
+    exit 1
+  fi
+  if verify_codemap_check_json "$CODEMAP_BIN" "$TARGET" --check 2>/dev/null; then
     IS_FRESH_EMPTY=0
   else
-    "$CODEMAP_BIN" "$TARGET" --check --allow-empty >/dev/null
+    verify_codemap_check_json "$CODEMAP_BIN" "$TARGET" --check --allow-empty
     IS_FRESH_EMPTY=1
   fi
 else
   if [ ! -f "${TARGET}/docs/CODEMAP.md" ]; then
     "$CODEMAP_BIN" "$TARGET" --write
   fi
-  "$CODEMAP_BIN" "$TARGET" --check
+  if [ ! -s "${TARGET}/docs/CODEMAP.md" ]; then
+    echo "ERROR: f-codemap did not produce a non-empty docs/CODEMAP.md." >&2
+    exit 1
+  fi
+  verify_codemap_check_json "$CODEMAP_BIN" "$TARGET" --check
   if [ "${cached_count:-0}" -gt 0 ]; then
-    "$CODEMAP_BIN" "$TARGET" --check --staged
+    verify_codemap_check_json "$CODEMAP_BIN" "$TARGET" --check --staged
   fi
 fi
 

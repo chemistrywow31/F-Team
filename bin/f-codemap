@@ -189,11 +189,16 @@ _EXC_CAT = (
     r"(?:godot_sidecars|config_excluded|ignored_dirs|tests|dotfiles|metadata|"
     r"lock_and_config|docs_and_config|media_and_binary|config_ignored_ext)"
 )
-_LANG_TOK = r"(?:\.[A-Za-z0-9_.%+-]+|make|docker|just|godot|\(noext\))"
+_LANG_TOK = r"(?:\.[A-Za-z0-9_.%+~-]+|make|docker|just|godot|\(noext\))"
 _FILES_COL = (
     rf"(?:\d+(?: \((?:{_LANG_TOK}|\d+ {_LANG_TOK}(?:, \d+ {_LANG_TOK})?(?:, \.\.\.)?)\))?)"
 )
-_SYM = r"[A-Za-z0-9_.:?!/@+-]+(?:\([A-Za-z0-9_.:+-]+\))?"
+_PLAIN_SYM = r"[\w.:?!/@+-]+(?:\([\w.:+-]+\))?"
+_PREFIXED_SPACED_SYM = (
+    r"(?:(?:main|preset|script):[\w.:/?!@+-]+(?: [\w.:/?!@+-]+)*"
+    r"|root:[\w.:@+-]+(?: [\w.:@+-]+)*\([\w.:+-]+\))"
+)
+_SYM = rf"(?:{_PREFIXED_SPACED_SYM}|{_PLAIN_SYM})"
 _FILE_ITEM = rf"`[^`|]+`(?: \({ _SYM }(?:, { _SYM })*\))?"
 
 KNOWN_TITLE_RE = re.compile(r"^# .+ — Architecture & Helper Map \(CODEMAP\)$")
@@ -233,7 +238,8 @@ FALLBACK_DATA_ROW_RE = re.compile(
     rf"^\| `[^`|]+` \| {_FILES_COL} \| `[^`|]+`(?:; `[^`|]+`)* \|$"
 )
 FALLBACK_OVERFLOW_ROW_RE = re.compile(
-    r"^\| \*\(remaining \d+ fallback files\)\* \| \d+ \| Inspect with `f-codemap \. --doctor --json` \|$"
+    r"^\| \*\(remaining \d+ fallback files\)\* \| \d+ \| "
+    r"(?:Raise `max_lines` in `\.codemap\.json` to list all|Inspect with `f-codemap \. --doctor --json`) \|$"
 )
 
 ENTRYPOINT_NAMES = frozenset({
@@ -669,9 +675,10 @@ def _dedupe(items: list[str]) -> list[str]:
 
 
 def _encode_unknown_lang(ext: str) -> str:
-    """Safely encode unknown extension for CODEMAP_META langs= (no whitespace/delimiter breakage)."""
-    raw = ext or "(noext)"
-    return f"unknown:{quote(raw, safe='.-_+()')}"
+    """Safely encode unknown extension for CODEMAP_META langs= (percent-encodes whitespace, ~ and delimiters)."""
+    if not ext:
+        return "unknown:(noext)"
+    return f"unknown:{quote(ext, safe='._-').replace('~', '%7E')}"
 
 
 def extract_py_symbols(text: str) -> list[str]:
@@ -710,7 +717,7 @@ def extract_gd_symbols(text: str) -> list[str]:
         if m := GD_CLASS_RE.match(line):
             cls.append(m.group(1))
         elif m := GD_EXTENDS_RE.match(line):
-            extends = m.group(1).strip('"')
+            extends = _norm_sym_token(m.group(1).strip('"'))
         elif m := GD_SIGNAL_RE.match(line):
             sigs.append(f"sig:{m.group(1)}")
         elif m := GD_FUNC_RE.match(line):
@@ -743,9 +750,9 @@ def extract_tres_symbols(text: str) -> list[str]:
         if m := TRES_HEAD_RE.match(line):
             attrs = dict(ATTR_RE.findall(m.group(1)))
             if attrs.get("script_class"):
-                syms.append(attrs["script_class"])
+                syms.append(_norm_sym_token(attrs["script_class"]))
             if attrs.get("type"):
-                syms.append(attrs["type"])
+                syms.append(_norm_sym_token(attrs["type"]))
             break
     return _dedupe(syms)
 
@@ -786,8 +793,8 @@ def parse_project_godot(text: str) -> tuple[list[str], str, list[tuple[str, str]
                 autoloads.append((k, clean))
     syms: list[str] = []
     if main_scene:
-        syms.append(f"main:{Path(main_scene).name}")
-    syms.extend(f"autoload:{name}" for name, _ in autoloads)
+        syms.append(f"main:{_norm_sym_token(Path(main_scene).name)}")
+    syms.extend(f"autoload:{_norm_sym_token(name)}" for name, _ in autoloads)
     return _dedupe(syms), main_scene, autoloads
 
 
@@ -1067,7 +1074,7 @@ def scan_repo(
         existing_syms = shared_map.get(auto_rel, [])
         item = indexed_by_rel.get(auto_rel)
         base_syms = list(item.symbols[:5]) if item else []
-        merged = _dedupe([f"autoload:{auto_name}", *existing_syms, *base_syms])
+        merged = _dedupe([f"autoload:{_norm_sym_token(auto_name)}", *existing_syms, *base_syms])
         shared_map[auto_rel] = merged[:6]
 
     entrypoints = _dedupe(entrypoints)
@@ -1481,7 +1488,7 @@ def _build_fallback_section(fallback_items: list[SourceItem], max_section_lines:
         if idx >= row_budget - 1 and len(rows) > row_budget:
             rest_files = sum(len(c) for _, c in rows[idx:])
             lines.append(
-                f"| *(remaining {rest_files} fallback files)* | {rest_files} | Inspect with `f-codemap . --doctor --json` |"
+                f"| *(remaining {rest_files} fallback files)* | {rest_files} | Raise `max_lines` in `.codemap.json` to list all |"
             )
             break
         paths_str = "; ".join(f"`{_sanitize_cell_token(it.rel)}`" for it in chunk)
@@ -1870,7 +1877,13 @@ def _backup_root(repo: Path) -> tuple[Path, str]:
 
 
 def _is_git_ignored(repo: Path, rel_path: str) -> bool:
+    """Return True iff enumerate_files() will apply Git ignore rules (has HEAD + non-empty index) and ignore rel_path."""
     if _run_git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return False
+    if _run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        return False
+    cached_p = _run_git(repo, "ls-files", "--cached", "-z", binary=True)
+    if cached_p.returncode != 0 or not any(cached_p.stdout.split(b"\x00")):
         return False
     return _run_git(repo, "check-ignore", "-q", "--", rel_path).returncode == 0
 

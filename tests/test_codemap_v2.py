@@ -1295,6 +1295,201 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
         ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("v2 (89 sources, langs=gd,py)", ctx)
 
+    def test_round3_h1_unicode_godot_spaced_legacy_and_tilde_ext(self) -> None:
+        # 1. Godot main_scene with space + export_presets with space + Unicode node + Unicode Python + app.py~
+        repo = self.base / "r3-h1-repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo / "project.godot", '[application]\nrun/main_scene="res://Main Menu.tscn"\n')
+        _write(repo / "Main Menu.tscn", '[gd_scene format=3]\n[node name="Main" type="Node2D"]\n')
+        _write(repo / "ui" / "start.tscn", '[gd_scene format=3]\n[node name="主選單" type="Control"]\n')
+        _write(repo / "export_presets.cfg", '[preset.0]\nname="Windows Desktop"\n')
+        _write(repo / "lib" / "tool.py", "def 查詢():\n    return 1\n")
+        _write(repo / "app.py", "def run():\n    return 0\n")
+        _write(repo / "app.py~", "# editor backup\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "unicode, spaced godot, tilde backup")
+
+        w = subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--write"], capture_output=True, text=True, check=False)
+        self.assertEqual(w.returncode, 0, w.stderr)
+        text = (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8")
+        self.assertIn("main:Main_Menu.tscn", text)
+        self.assertIn("root:主選單(Control)", text)
+        self.assertIn("`lib/tool.py` | `查詢`", text)
+        self.assertIn("unknown:.py%7E", text)
+        self.assertIn("`app.py~`", text)
+        chk = subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--check", "--json"], capture_output=True, text=True, check=False)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        self.assertEqual(json.loads(chk.stdout)["state"], "v2-fresh")
+
+        # 2. Prior-format v2 map with spaced (main:Main Menu.tscn) and (preset:Windows Desktop) MUST upgrade cleanly
+        prior_spaced = text.replace("main:Main_Menu.tscn", "main:Main Menu.tscn").replace(
+            "preset:Windows_Desktop", "preset:Windows Desktop"
+        )
+        _write(repo / "docs" / "CODEMAP.md", prior_spaced)
+        up_spaced = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(up_spaced.returncode, 0, up_spaced.stderr)
+        self.assertEqual(
+            subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--check"], capture_output=True, check=False).returncode,
+            0,
+        )
+
+        # 3. Legacy v1 map with Unicode Python Shared Modules row MUST upgrade cleanly
+        legacy_v1_unicode = (
+            "# r3-h1-repo — Architecture & Helper Map (CODEMAP)\n\n"
+            "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
+            "> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).\n\n"
+            "## 1. Manual Architecture Notes\n"
+            "<!-- MANUAL_NOTES_START -->\n"
+            "- Keep this manual note\n"
+            "<!-- MANUAL_NOTES_END -->\n\n"
+            "## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)\n"
+            "| Module | Exported Symbols |\n"
+            "|---|---|\n"
+            "| `lib/tool.py` | `查詢` |\n\n"
+            "## 4. Module Index (Directory -> Representative Files & Symbols)\n"
+            "| Area | Files | Key Files & Symbols |\n"
+            "|---|---:|---|\n"
+            "| `lib` | 1 | `tool.py` (查詢) |\n"
+        )
+        _write(repo / "docs" / "CODEMAP.md", legacy_v1_unicode)
+        up_v1 = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(up_v1.returncode, 0, up_v1.stderr)
+        self.assertIn("- Keep this manual note", (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8"))
+
+        # 4. Shared Helpers prose outside MANUAL_NOTES MUST STILL fail closed (bytes preserved)
+        bad_shared = (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8").replace(
+            "| `lib/tool.py` | `查詢` |",
+            "| `lib/tool.py` | `查詢, Do not delete` |",
+        )
+        _write(repo / "docs" / "CODEMAP.md", bad_shared)
+        bad_bytes = (repo / "docs" / "CODEMAP.md").read_bytes()
+        for flag in ("--write", "--upgrade"):
+            rej = subprocess.run(
+                [sys.executable, "-B", str(CODEMAP), str(repo), flag],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rej.returncode, 1, f"{flag} must reject Shared Helpers prose")
+            self.assertEqual((repo / "docs" / "CODEMAP.md").read_bytes(), bad_bytes)
+
+    def test_round3_h5_preflight_rejects_staged_or_stale_stubs_and_new_project_zero_byte_stub(self) -> None:
+        # 1. f-ship-preflight MUST reject exit-0 f-codemap stubs returning skipped-irrelevant/staged or stale
+        repo = self.base / "r3-h5-preflight"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _write(repo / "main.gd", "extends Node\nfunc ready():\n\tpass\n")
+        subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--write"], check=True, capture_output=True)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "initial")
+        _git(repo, "checkout", "-q", "-b", "feat/r3-h5")
+        _write(repo / "new.gd", "extends Node\n")
+
+        stub_path = repo / "bin" / "f-codemap"
+        for payload in (
+            '{"ok": true, "state": "skipped-irrelevant", "staged": true}',
+            '{"ok": true, "state": "stale"}',
+        ):
+            count_log = self.base / f"stub_count_{abs(hash(payload))}.log"
+            _write(
+                stub_path,
+                "#!/usr/bin/env python3\n"
+                "import os\n"
+                "with open(os.environ['STUB_LOG'], 'a', encoding='utf-8') as fh:\n"
+                "    fh.write('1\\n')\n"
+                f"print({payload!r})\n",
+            )
+            stub_path.chmod(0o755)
+            pf = subprocess.run(
+                [sys.executable, "-B", str(PREFLIGHT), "--repo", str(repo), "--local-only", "--base", "main", "--json"],
+                env=dict(self.env, STUB_LOG=str(count_log)),
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(pf.returncode, 1, f"preflight must reject stub payload {payload}: {pf.stdout}")
+            data = json.loads(pf.stdout)
+            self.assertEqual(data["codemap"]["status"], "FAIL")
+            self.assertTrue(any(b["id"] == "codemap" for b in data["blockers"]))
+            self.assertEqual(len(count_log.read_text(encoding="utf-8").splitlines()), 1, "must run codemap once")
+
+        # 2. f-new-project with 0-byte or blank exit-0 f-codemap stub MUST fail closed and never claim Bootstrapped
+        ws = self.base / "r3-h5-ws"
+        active = self.base / "r3-h5-active"
+        for label, stub_content in (("zero-byte", b""), ("blank-exit0", b"#!/bin/sh\nexit 0\n")):
+            partial = self.base / f"partial-{label}"
+            partial.mkdir()
+            shutil.copy2(NEW_PROJECT, partial / "f-new-project")
+            shutil.copy2(PRE_COMMIT, partial / "f-pre-commit")
+            cm_stub = partial / "f-codemap"
+            cm_stub.write_bytes(stub_content)
+            cm_stub.chmod(0o755)
+            res = subprocess.run(
+                ["bash", str(partial / "f-new-project"), f"proj-{label}", "--root", str(ws), "--stack", "godot"],
+                env=dict(clean_env(self.home), FTEAM_ACTIVE_DIR=str(active), FTEAM_CONFIG=str(self.base / "none.env")),
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(res.returncode, 0, f"f-new-project must fail closed on {label} f-codemap stub")
+            self.assertNotIn("Bootstrapped", res.stdout)
+            self.assertFalse((ws / f"proj-{label}" / "docs" / "CODEMAP.md").exists())
+
+    def test_round3_h6b_unborn_head_gitignored_agents_upgrade_idempotent_and_overflow_hint(self) -> None:
+        # 1. Unborn HEAD (fresh git init, 0 commits) with .gitignore containing AGENTS.md -> 0 diff on 2nd run
+        for mode in ("no-map", "legacy-v1"):
+            repo = self.base / f"r3-unborn-{mode}"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            _write(repo / ".gitignore", "AGENTS.md\n")
+            _write(repo / "main.gd", "extends Node2D\nfunc boot():\n\tpass\n")
+            if mode == "legacy-v1":
+                _write(
+                    repo / "docs" / "CODEMAP.md",
+                    f"# r3-unborn-{mode} — Architecture & Helper Map (CODEMAP)\n\n"
+                    "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.\n"
+                    "> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).\n\n"
+                    "## 1. Manual Architecture Notes\n"
+                    "<!-- MANUAL_NOTES_START -->\n"
+                    "- Unborn note\n"
+                    "<!-- MANUAL_NOTES_END -->\n\n"
+                    "## 4. Module Index (Directory -> Representative Files & Symbols)\n"
+                    "| Area | Files | Key Files & Symbols |\n"
+                    "|---|---:|---|\n"
+                    "| `(root)` | 1 | `main.gd` |\n",
+                )
+            up1 = subprocess.run(
+                [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade", "--with-agents"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(up1.returncode, 0, up1.stderr)
+            doc = json.loads(
+                subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--doctor", "--json"],
+                               capture_output=True, text=True, check=True).stdout
+            )
+            self.assertTrue(doc["ok"])
+            self.assertEqual(doc["excluded_count"], 2)  # .gitignore + AGENTS.md (os.walk)
+            up2 = subprocess.run(
+                [sys.executable, "-B", str(CODEMAP), str(repo), "--upgrade", "--with-agents"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("0 diff", up2.stdout, f"unborn HEAD ({mode}) must be immediately 0 diff on 2nd upgrade")
+
+        # 2. Advisory: §5 fallback overflow row points to max_lines in .codemap.json and passes --check
+        ov = self.base / "r3-overflow"
+        ov.mkdir()
+        _write(ov / ".codemap.json", json.dumps({"max_lines": 23}) + "\n")
+        for i in range(1, 14):
+            _write(ov / "proto" / f"f{i:02d}.zig", f"pub fn f{i:02d}() void {{}}\n")
+        w = subprocess.run([sys.executable, "-B", str(CODEMAP), str(ov), "--write"], capture_output=True, text=True, check=False)
+        self.assertEqual(w.returncode, 0, w.stderr)
+        ov_text = (ov / "docs" / "CODEMAP.md").read_text(encoding="utf-8")
+        self.assertIn("Raise `max_lines` in `.codemap.json` to list all", ov_text)
+        self.assertNotIn("Inspect with `f-codemap . --doctor --json`", ov_text)
+        chk = subprocess.run([sys.executable, "-B", str(CODEMAP), str(ov), "--check"], capture_output=True, text=True, check=False)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

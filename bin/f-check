@@ -122,8 +122,12 @@ else
   fi
   if ! printf '%s' "$codemap_out" | python3 -B -c '
 import json, sys
-d = json.loads(sys.stdin.read())
-assert isinstance(d, dict) and d.get("ok") is True and d.get("state") == "v2-fresh"
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+if not (isinstance(d, dict) and d.get("ok") is True and d.get("state") == "v2-fresh" and d.get("staged") is not True):
+    sys.exit(1)
 print("[f-codemap --check] PASS (%s): %s [sources=%s uncovered=%s]" % (d["state"], d.get("reason", ""), d.get("source_count", 0), d.get("uncovered_count", 0)))
 '; then
     echo "ERROR: [L2/Codemap] f-codemap returned invalid or empty JSON output (refusing false green)." >&2
