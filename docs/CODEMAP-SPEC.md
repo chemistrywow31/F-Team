@@ -28,7 +28,7 @@ Canonical specification for `docs/CODEMAP.md`, coverage & staleness gates, anti-
 - **4-Bucket Partition Invariant**:
   `tracked_total == parsed_count + fallback_count + excluded_count + uncovered_count`
   1. **Parsed (`parsed_count`)**: Python (`ast` + python shebang), Godot (`.gd`, `.tscn`, `.tres`, `.res`, `.gdshader`, `.gdshaderinc`, `project.godot` promoting `run/main_scene` and `[autoload]`, `export_presets.cfg`), compact table-driven regex languages (`.go`, `.ts/.tsx/.js/.mjs/.cjs`, `.sh/.bash/.zsh` + shebang, `.rs`, `.c/.cc/.cpp/.h/.hpp`, `.cs`, `.java/.kt`, `.swift`, `.rb`, `.php`, `.lua`, `.dart`, `.sql`), and build scripts (`Makefile`, `Dockerfile`, `Justfile`).
-  2. **Fallback (`fallback_count`)**: Non-binary files with unrecognized extensions (or `.codemap.json` `extra_code_extensions`) are classified as `unknown:<ext>`, indexed by directory + filename, and included in `tree_sha256`.
+  2. **Fallback (`fallback_count`)**: Non-binary files with unrecognized extensions (or `.codemap.json` `extra_code_extensions`) are classified as `unknown:<ext>` (safely URL-encoded in `langs=`), listed explicitly in the dedicated `## 5. Unknown-Language Files (Filename Fallback)` section without competing against parsed representative slots, and included in `tree_sha256`.
   3. **Excluded (`excluded_count` + `excluded_breakdown`)**: Godot 4 sidecars (`*.import`, `*.uid`), dotfiles, extensionless metadata (`LICENSE`, `VERSION`, `README`, etc.), docs/data/config/lock/i18n files, binary media/font/archive assets, tests/fixtures/vendor dirs, and `.codemap.json` exclusions.
   4. **Uncovered (`uncovered_count`)**: Any candidate file that fails I/O/decode/classification or fails post-scan coverage verification. Any `uncovered_count > 0` fails `--check` with exit `1`.
 
@@ -81,5 +81,5 @@ f-codemap . --upgrade                  # add --with-agents to append the 2-line 
 f-codemap . --check
 ```
 
-- Backups are stored strictly **outside the working tree**: `<gitdir>/codemap-backups/<UTC-ts>/` in git repos (including linked worktrees, leaving `git status` clean) or `${XDG_STATE_HOME:-$HOME/.local/state}/f-team/codemap-backups/<repo-hash>/<UTC-ts>/` in non-git dirs, with the exact restore command printed.
+- Backups are stored strictly **outside the working tree**: `<gitdir>/codemap-backups/<UTC-ts>/` in git repos (resolving the full path to reject symlinks escaping `<gitdir>`, leaving `git status` clean) or `${XDG_STATE_HOME:-$HOME/.local/state}/f-team/codemap-backups/<repo-hash>/<UTC-ts>/` in non-git dirs (falling back outside the repo if resolved path lies in-tree), with exact `cp` and `rm -f --` restore commands printed.
 - Re-running `f-codemap . --upgrade` and `f-codemap . --check` after upgrade is idempotent (`0` diff, exit `0`).

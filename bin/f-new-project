@@ -133,28 +133,37 @@ if [ -f "$CI_TPL" ]; then
   fi
 fi
 
-# 5. Initial docs/CODEMAP.md v2 (H7: --allow-empty ONLY for genuinely fresh 0-source scaffolds with no HEAD and no cached/staged files)
-IS_FRESH_EMPTY=0
+# 5. Initial docs/CODEMAP.md v2 (H5: fail closed if f-codemap missing; H7: --allow-empty ONLY for fresh unborn-HEAD empty-index scaffolds)
+CODEMAP_BIN=""
 if [ -x "${BIN_DIR}/f-codemap" ]; then
-  has_head=0
-  git -C "$TARGET" rev-parse --verify --quiet HEAD >/dev/null 2>&1 && has_head=1
-  cached_count="$(git -C "$TARGET" ls-files --cached 2>/dev/null | wc -l | tr -d '[:space:]')"
-  if [ "$has_head" -eq 0 ] && [ "${cached_count:-0}" -eq 0 ]; then
-    "${BIN_DIR}/f-codemap" "$TARGET" --write --allow-empty >/dev/null
-    if "${BIN_DIR}/f-codemap" "$TARGET" --check >/dev/null 2>&1; then
-      IS_FRESH_EMPTY=0
-    else
-      "${BIN_DIR}/f-codemap" "$TARGET" --check --allow-empty >/dev/null
-      IS_FRESH_EMPTY=1
-    fi
+  CODEMAP_BIN="${BIN_DIR}/f-codemap"
+elif command -v f-codemap >/dev/null 2>&1; then
+  CODEMAP_BIN="$(command -v f-codemap)"
+fi
+if [ -z "$CODEMAP_BIN" ]; then
+  echo "ERROR: f-codemap not found or not executable; run ./install.sh or ./bin/f-bootstrap from your F-Team checkout before running f-new-project." >&2
+  exit 1
+fi
+
+IS_FRESH_EMPTY=0
+has_head=0
+git -C "$TARGET" rev-parse --verify --quiet HEAD >/dev/null 2>&1 && has_head=1
+cached_count="$(git -C "$TARGET" ls-files --cached | wc -l | tr -d '[:space:]')"
+if [ "$has_head" -eq 0 ] && [ "${cached_count:-0}" -eq 0 ]; then
+  "$CODEMAP_BIN" "$TARGET" --write --allow-empty >/dev/null
+  if "$CODEMAP_BIN" "$TARGET" --check >/dev/null 2>&1; then
+    IS_FRESH_EMPTY=0
   else
-    if [ ! -f "${TARGET}/docs/CODEMAP.md" ]; then
-      "${BIN_DIR}/f-codemap" "$TARGET" --write >/dev/null
-    fi
-    "${BIN_DIR}/f-codemap" "$TARGET" --check >/dev/null
-    if [ "${cached_count:-0}" -gt 0 ]; then
-      "${BIN_DIR}/f-codemap" "$TARGET" --check --staged >/dev/null
-    fi
+    "$CODEMAP_BIN" "$TARGET" --check --allow-empty >/dev/null
+    IS_FRESH_EMPTY=1
+  fi
+else
+  if [ ! -f "${TARGET}/docs/CODEMAP.md" ]; then
+    "$CODEMAP_BIN" "$TARGET" --write
+  fi
+  "$CODEMAP_BIN" "$TARGET" --check
+  if [ "${cached_count:-0}" -gt 0 ]; then
+    "$CODEMAP_BIN" "$TARGET" --check --staged
   fi
 fi
 

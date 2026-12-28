@@ -13,7 +13,7 @@
 #       fails closed if `f-codemap` is missing; opt out via FTEAM_SKIP_CODEMAP=1)
 set -euo pipefail
 
-export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
+export PATH="${PATH:+${PATH}:}${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 resolve_self_dir() {
   local src="${BASH_SOURCE[0]}"
@@ -66,6 +66,14 @@ mark_maybe_codemap() {
   esac
 }
 
+DIFF_TMP="$(mktemp)"
+trap 'rm -f "$DIFF_TMP"' EXIT
+if ! git -c core.quotePath=false -c diff.renames=false diff --cached --name-status --diff-filter=ACDMR -z >"$DIFF_TMP"; then
+  printf '=== f-pre-commit (L2 automatic quality gate blocked commit) ===\n' >&2
+  printf '[git] git diff --cached failed; refusing to commit.\n' >&2
+  exit 1
+fi
+
 while IFS= read -r -d '' status; do
   [ -n "$status" ] || continue
   IFS= read -r -d '' path1 || break
@@ -73,8 +81,8 @@ while IFS= read -r -d '' status; do
   case "$status" in
     R*|C*)
       IFS= read -r -d '' path2 || break
+      mark_maybe_codemap "A" "$path2"
       mark_maybe_codemap "$status" "$path1"
-      mark_maybe_codemap "$status" "$path2"
       STAGED_FILES+=("$path2")
       ;;
     D*)
@@ -85,7 +93,7 @@ while IFS= read -r -d '' status; do
       STAGED_FILES+=("$path1")
       ;;
   esac
-done < <(git -c core.quotePath=false diff --cached --name-status --diff-filter=ACDMR -z 2>/dev/null || true)
+done < "$DIFF_TMP"
 
 if [ "$STAGED_ALL_COUNT" -eq 0 ]; then
   exit 0
@@ -235,14 +243,25 @@ if [ "$MAYBE_CODEMAP" -eq 1 ]; then
       ERRORS+=("[codemap] f-codemap not found or not executable. Install F-Team CLIs or set FTEAM_SKIP_CODEMAP=1 to skip explicitly.")
     else
       codemap_rc=0
-      codemap_out="$("$CODEMAP_BIN" . --check --staged --if-needed 2>&1)" || codemap_rc=$?
+      codemap_state=""
+      codemap_out="$("$CODEMAP_BIN" . --check --staged --if-needed --json 2>&1)" || codemap_rc=$?
       if [ "$codemap_rc" -ne 0 ]; then
         ERRORS+=("[codemap]\n${codemap_out:0:1200}")
+      else
+        if ! codemap_state="$(printf '%s' "$codemap_out" | python3 -B -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+assert isinstance(d, dict) and d.get("ok") is True and d.get("state") in ("v2-fresh", "skipped-irrelevant")
+print(d["state"])
+' 2>/dev/null)"; then
+          ERRORS+=("[codemap] f-codemap returned invalid or empty JSON output (refusing false green): ${codemap_out:0:300}")
+        fi
       fi
-      # Only enforce unstaged docs/CODEMAP.md guard when this commit actually triggered a CODEMAP check
-      if [ "$codemap_rc" -ne 0 ] || [ -n "$codemap_out" ]; then
-        cmap_porcelain="$(git status --porcelain -- docs/CODEMAP.md 2>/dev/null || true)"
-        if [ -n "$cmap_porcelain" ]; then
+      # Enforce unstaged docs/CODEMAP.md guard whenever commit was not explicitly skipped as irrelevant
+      if [ "$codemap_state" != "skipped-irrelevant" ]; then
+        if ! cmap_porcelain="$(git status --porcelain -- docs/CODEMAP.md 2>&1)"; then
+          ERRORS+=("[codemap] git status --porcelain failed: ${cmap_porcelain:0:300}")
+        elif [ -n "$cmap_porcelain" ]; then
           xy="${cmap_porcelain:0:2}"
           case "$xy" in
             \?\?|?M|?D|?T)

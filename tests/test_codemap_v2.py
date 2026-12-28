@@ -415,6 +415,19 @@ class TestAntiDestructionGuardrails(unittest.TestCase):
         )
         self.assert_refused_byte_identical(purpose_tampered, "project-managed")
 
+        # 3b. Round 2 H1: Similar-looking hand-written notes in Module Index & Coverage MUST be rejected
+        second_paren = valid_text.replace("`app.py` (run)", "`app.py` (run) (owner review required)")
+        self.assert_refused_byte_identical(second_paren, "project-managed")
+
+        prose_in_paren = valid_text.replace(
+            "|---|---:|---|\n",
+            "|---|---:|---|\n| `Team` | 1 | `app.py` (Do not remove this manual note) |\n",
+        )
+        self.assert_refused_byte_identical(prose_in_paren, "project-managed")
+
+        cov_prose = valid_text.replace("0 excluded,", "0 excluded [Keep this local note],")
+        self.assert_refused_byte_identical(cov_prose, "project-managed")
+
         # 4. Decoy CODEMAP_META inside MANUAL_NOTES with real footer removed MUST be legacy-v1, NEVER v2-fresh
         no_footer = "\n".join(valid_text.splitlines()[:-1]) + "\n"
         decoy = no_footer.replace(
@@ -681,21 +694,54 @@ class TestDriftGatesAndPreflightDedup(unittest.TestCase):
         _write(self.repo / ".codemap.json", json.dumps({"max_lines": 160}))
         _git(self.repo, "add", ".codemap.json")
         self.assertEqual(_git(self.repo, "commit", "-m", "add codemap json", env=self.env, check=False).returncode, 0)
-        # Corrupt docs/CODEMAP.md on disk (unstaged) and stage ONLY an excluded .txt file -> should NOT trigger
+        # Actually corrupt docs/CODEMAP.md on disk (unstaged) and stage ONLY an excluded .txt file -> should NOT trigger
+        saved_map = (self.repo / "docs" / "CODEMAP.md").read_bytes()
+        _write(self.repo / "docs" / "CODEMAP.md", "broken unstaged disk map\n")
         _write(self.repo / "notes.txt", "plain excluded note\n")
         _git(self.repo, "add", "notes.txt")
         self.assertEqual(_git(self.repo, "commit", "-m", "excluded txt only", env=self.env, check=False).returncode, 0)
+        (self.repo / "docs" / "CODEMAP.md").write_bytes(saved_map)
 
-        # 7. H5: Large Godot-only repo (1,031 .gd files, >120KB ls-files output) without CODEMAP MUST FAIL f-check (no SIGPIPE false green!)
+        # 6b. Round 2 H4: diff.renames=copies (copied source file) AND filename containing LF MUST both block stale map!
+        _git(self.repo, "config", "diff.renames", "copies")
+        (self.repo / "proto" / "b_copy.gd").write_bytes((self.repo / "proto" / "b.gd").read_bytes())
+        _write(self.repo / "proto" / "b.gd", "class_name Beta\nextends Node\nfunc go():\n\treturn 2\n")
+        _git(self.repo, "add", "proto/b.gd", "proto/b_copy.gd")
+        r_copy = _git(self.repo, "commit", "-m", "copied source under diff.renames=copies", env=self.env, check=False)
+        self.assertNotEqual(r_copy.returncode, 0, "copied source file under diff.renames=copies must trigger CODEMAP check")
+        _git(self.repo, "reset", "-q", "HEAD")
+        (self.repo / "proto" / "b_copy.gd").unlink()
+        _git(self.repo, "checkout", "-q", "HEAD", "--", "proto/b.gd")
+        _git(self.repo, "config", "--unset", "diff.renames")
+
+        lf_file = self.repo / "proto" / "z\nnew.gd"
+        _write(lf_file, "class_name LfScript\nextends Node\n")
+        _git(self.repo, "add", "proto/z\nnew.gd")
+        r_lf_stale = _git(self.repo, "commit", "-m", "lf filename without map update", env=self.env, check=False)
+        self.assertNotEqual(r_lf_stale.returncode, 0, "LF filename must NEVER be silently skipped as submodule")
+        # Refreshing map with LF filename escapes control chars cleanly and passes round-trip + staged check
+        self.assertEqual(
+            subprocess.run([sys.executable, "-B", str(CODEMAP), str(self.repo), "--write"], capture_output=True, check=False).returncode,
+            0,
+        )
+        _git(self.repo, "add", "docs/CODEMAP.md")
+        self.assertEqual(_git(self.repo, "commit", "-m", "lf filename with updated map", env=self.env, check=False).returncode, 0)
+
+        # 7. H5: Large Godot-only repo (1,031 .gd files, >120KB actual ls-files output) without CODEMAP MUST FAIL f-check (no SIGPIPE!)
         big_repo = self.base / "big-godot-1031"
         big_repo.mkdir()
         _git(big_repo, "init", "-q", "-b", "main")
         _write(big_repo / "project.godot", '[application]\nrun/main_scene="res://main.tscn"\n')
         _write(big_repo / "main.tscn", '[node name="Root" type="Node2D"]\n')
         for i in range(1031):
-            _write(big_repo / "modules" / f"dir_{i // 50:02d}" / f"script_very_long_module_name_{i:04d}.gd", "extends Node\n")
+            _write(
+                big_repo / "modules" / "gameplay_domain_area" / f"category_segment_long_dir_{i // 50:02d}" / f"subsystem_component_long_script_module_name_{i:04d}_gameplay_handler.gd",
+                "extends Node\n",
+            )
         _git(big_repo, "add", "-A")
         _git(big_repo, "commit", "-q", "-m", "1031 gd files")
+        ls_out = _git(big_repo, "ls-files", "--cached").stdout.encode("utf-8")
+        self.assertGreater(len(ls_out), 120_000, f"expected >120KB ls-files output, got {len(ls_out)}")
         big_fail = subprocess.run(["bash", str(F_CHECK), str(big_repo)], env=self.env, capture_output=True, text=True, check=False)
         self.assertNotEqual(big_fail.returncode, 0, "1,031-file Godot repo missing CODEMAP must NEVER false-green on f-check!")
         subprocess.run([sys.executable, "-B", str(CODEMAP), str(big_repo), "--write"], check=True, capture_output=True)
@@ -711,7 +757,7 @@ class TestDriftGatesAndPreflightDedup(unittest.TestCase):
         self.assertEqual(dedup_chk.returncode, 0)
         self.assertIn("FTEAM_PREFLIGHT_CODEMAP_DONE=1", dedup_chk.stdout)
 
-        # 9. H5: Missing f-codemap binary MUST fail closed across f-check, f-pre-commit, and f-ship-preflight
+        # 9. H5: Missing OR bogus (exit 0 empty / invalid JSON) f-codemap MUST fail closed across all 3 gates
         partial = self.base / "partial-bin"
         partial.mkdir()
         for tool_name in ("f-check", "f-pre-commit", "f-ship-preflight"):
@@ -739,10 +785,23 @@ class TestDriftGatesAndPreflightDedup(unittest.TestCase):
         self.assertNotEqual(hook_missing.returncode, 0, "f-pre-commit must fail closed when f-codemap is missing")
         self.assertIn("f-codemap not found", hook_missing.stderr)
 
-        # 10. H5: Failed git ls-files returns git-error (exit 1), never empty list
+        # Bogus f-codemap exiting 0 with empty stdout or garbage text MUST fail closed in f-check & f-pre-commit
+        for label, body in (("empty", "#!/bin/sh\nexit 0\n"), ("garbage", "#!/bin/sh\necho invalid result\nexit 0\n")):
+            bogus_cm = partial / "f-codemap"
+            bogus_cm.write_text(body, encoding="utf-8")
+            bogus_cm.chmod(0o755)
+            b_chk = subprocess.run(["bash", str(partial / "f-check"), str(self.repo)], env=no_cm_env, capture_output=True, text=True, check=False)
+            self.assertEqual(b_chk.returncode, 1, f"f-check must reject {label} f-codemap exit-0 stub")
+            b_hook = _git(self.repo, "commit", "-m", f"bogus {label}", env=no_cm_env, check=False)
+            self.assertNotEqual(b_hook.returncode, 0, f"f-pre-commit must reject {label} f-codemap exit-0 stub")
+        (partial / "f-codemap").unlink()
+        (self.repo / ".git" / "hooks" / "pre-commit").unlink()
+        (self.repo / ".git" / "hooks" / "pre-commit").symlink_to(PRE_COMMIT)
+
+        # 10. H5: Failed git ls-files, git diff --cached, or git status --porcelain MUST fail closed (no || true swallowing!)
+        real_git = shutil.which("git")
         bad_git_dir = self.base / "bad-git-bin"
         bad_git_dir.mkdir()
-        real_git = shutil.which("git")
         shim = bad_git_dir / "git"
         shim.write_text(
             f'#!/bin/sh\ncase " $* " in *" ls-files "*) echo "fatal: broken index" >&2; exit 128 ;; esac\nexec "{real_git}" "$@"\n',
@@ -756,6 +815,44 @@ class TestDriftGatesAndPreflightDedup(unittest.TestCase):
         )
         self.assertEqual(git_err.returncode, 1)
         self.assertEqual(json.loads(git_err.stdout)["state"], "git-error")
+
+        # Direct pre-commit run on a valid staged commit with git diff --cached exiting 128 MUST exit 1 (not 0!)
+        _git(self.repo, "reset", "-q", "HEAD", "--", "proto/need_tool.gd")
+        (self.repo / "proto" / "need_tool.gd").unlink()
+        _write(self.repo / "proto" / "status_err.gd", "extends Node\n")
+        subprocess.run([sys.executable, "-B", str(CODEMAP), str(self.repo), "--write"], check=True, capture_output=True)
+        _git(self.repo, "add", "proto/status_err.gd", "docs/CODEMAP.md")
+
+        diff_fail_dir = self.base / "diff-fail-git"
+        diff_fail_dir.mkdir()
+        (diff_fail_dir / "git").write_text(
+            f'#!/bin/sh\ncase " $* " in *" diff --cached "*) echo "fatal: diff fail" >&2; exit 128 ;; esac\nexec "{real_git}" "$@"\n',
+            encoding="utf-8",
+        )
+        (diff_fail_dir / "git").chmod(0o755)
+        hook_diff_err = subprocess.run(
+            ["bash", str(PRE_COMMIT)], cwd=self.repo,
+            env=clean_env(self.home, extra_path=diff_fail_dir),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(hook_diff_err.returncode, 1, "f-pre-commit must NOT swallow git diff --cached exit 128")
+        self.assertIn("git diff --cached failed", hook_diff_err.stderr)
+
+        # Direct pre-commit run with git status --porcelain exiting 128 MUST exit 1
+        status_fail_dir = self.base / "status-fail-git"
+        status_fail_dir.mkdir()
+        (status_fail_dir / "git").write_text(
+            f'#!/bin/sh\ncase " $* " in *" status --porcelain "*) echo "fatal: status fail" >&2; exit 128 ;; esac\nexec "{real_git}" "$@"\n',
+            encoding="utf-8",
+        )
+        (status_fail_dir / "git").chmod(0o755)
+        hook_st_err = subprocess.run(
+            ["bash", str(PRE_COMMIT)], cwd=self.repo,
+            env=clean_env(self.home, extra_path=status_fail_dir),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(hook_st_err.returncode, 1, "f-pre-commit must NOT swallow git status --porcelain exit 128")
+        self.assertIn("git status --porcelain failed", hook_st_err.stderr)
 
 
 class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
@@ -919,6 +1016,89 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
         self.assertEqual(up_unc.returncode, 1)
         self.assertIn("uncovered", up_unc.stderr)
         self.assertNotIn("CODEMAP_META schema=2", (wt2 / "docs" / "CODEMAP.md").read_text(encoding="utf-8"))
+        (wt2 / "bad.py").unlink()
+
+        # 9. Round 2 H6a: Symlinked .git/codemap-backups AND symlinked $XDG_STATE_HOME/f-team -> docs/codemap MUST NOT write into sub-map!
+        sub_protected = wt2 / "docs" / "codemap"
+        sub_protected.mkdir(parents=True, exist_ok=True)
+        wt2_gitdir = Path(_git(wt2, "rev-parse", "--git-dir").stdout.strip())
+        if not wt2_gitdir.is_absolute():
+            wt2_gitdir = (wt2 / wt2_gitdir).resolve()
+        b_link = wt2_gitdir / "codemap-backups"
+        if b_link.exists():
+            shutil.rmtree(b_link)
+        b_link.symlink_to(sub_protected)
+        up_sym_git = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(wt2), "--upgrade"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(up_sym_git.returncode, 1, "symlinked .git/codemap-backups into docs/codemap must fail closed")
+        self.assertEqual(list(sub_protected.iterdir()), [], "protected docs/codemap/ must remain empty")
+        b_link.unlink()
+
+        plain2 = self.base / "plain-symlink-state"
+        plain2.mkdir()
+        _write(plain2 / "main.py", "def ok():\n    return 1\n")
+        _write(plain2 / "docs" / "CODEMAP.md", legacy_v1.replace("legacy-proj", "plain-symlink-state"))
+        p2_sub = plain2 / "docs" / "codemap"
+        p2_sub.mkdir(parents=True, exist_ok=True)
+        ext_state = self.base / "ext-state"
+        ext_state.mkdir()
+        (ext_state / "f-team").symlink_to(p2_sub)
+        up_sym_nongit = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(plain2), "--upgrade"],
+            env=dict(self.env, XDG_STATE_HOME=str(ext_state)),
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(list(p2_sub.iterdir()), [], "symlinked XDG_STATE_HOME/f-team must NEVER write backup into docs/codemap/")
+        self.assertIn("outside working tree", up_sym_nongit.stdout)
+
+        # 10. Round 2 H6b: 0-source repo with HEAD, gitignored AGENTS.md idempotency, and AGENTS.md existing as directory
+        zero_src = self.base / "zero-src-head"
+        zero_src.mkdir()
+        _git(zero_src, "init", "-q", "-b", "main")
+        _write(zero_src / "README.md", "# Docs only\n")
+        _write(zero_src / "docs" / "CODEMAP.md", legacy_v1.replace("legacy-proj", "zero-src-head"))
+        _git(zero_src, "add", "-A")
+        _git(zero_src, "commit", "-q", "-m", "readme + v1 only")
+        up_zero = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(zero_src), "--upgrade"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(up_zero.returncode, 1, "--upgrade on 0-source repo without --allow-empty must fail closed")
+        self.assertIn("empty-source-tree", up_zero.stderr)
+
+        ign_agents = self.base / "ignored-agents"
+        ign_agents.mkdir()
+        _git(ign_agents, "init", "-q", "-b", "main")
+        _write(ign_agents / ".gitignore", "AGENTS.md\n")
+        _write(ign_agents / "app.py", "def run():\n    return 1\n")
+        _write(ign_agents / "docs" / "CODEMAP.md", legacy_v1.replace("legacy-proj", "ignored-agents"))
+        _git(ign_agents, "add", "-A")
+        _git(ign_agents, "commit", "-q", "-m", "init with gitignored AGENTS.md")
+        subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(ign_agents), "--upgrade", "--with-agents"],
+            capture_output=True, text=True, check=True,
+        )
+        up_ign_2 = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(ign_agents), "--upgrade", "--with-agents"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("0 diff", up_ign_2.stdout, "gitignored newly created AGENTS.md must be 0 diff on 2nd run")
+
+        dir_agents = self.base / "dir-agents"
+        dir_agents.mkdir()
+        _git(dir_agents, "init", "-q", "-b", "main")
+        _write(dir_agents / "app.py", "def run():\n    return 1\n")
+        _write(dir_agents / "docs" / "CODEMAP.md", legacy_v1.replace("legacy-proj", "dir-agents"))
+        (dir_agents / "AGENTS.md").mkdir()
+        orig_v1 = (dir_agents / "docs" / "CODEMAP.md").read_bytes()
+        up_dir_agents = subprocess.run(
+            [sys.executable, "-B", str(CODEMAP), str(dir_agents), "--upgrade", "--with-agents"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(up_dir_agents.returncode, 1, "existing AGENTS.md/ directory must fail before modifying CODEMAP.md")
+        self.assertEqual((dir_agents / "docs" / "CODEMAP.md").read_bytes(), orig_v1)
 
     def test_new_project_auto_and_godot_and_verify_repo(self) -> None:
         ws = self.base / "ws"
@@ -964,6 +1144,19 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
             env=env, capture_output=True, text=True, check=False,
         )
         self.assertNotEqual(rev_run.returncode, 0, "f-new-project must not --allow-empty an existing repo with staged source")
+        self.assertTrue((rev_run.stdout + rev_run.stderr).strip(), "f-new-project failure must retain diagnostic output")
+
+        # Round 2 H5: f-new-project in partial install WITHOUT f-codemap MUST fail closed (never claim CODEMAP created!)
+        partial_np = self.base / "partial-np-bin"
+        partial_np.mkdir()
+        shutil.copy2(NEW_PROJECT, partial_np / "f-new-project")
+        np_missing = subprocess.run(
+            ["bash", str(partial_np / "f-new-project"), "missing-cm-proj", "--root", str(ws), "--stack", "godot"],
+            env=dict(clean_env(self.home), FTEAM_ACTIVE_DIR=str(active), FTEAM_CONFIG=str(self.base / "none.env")),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(np_missing.returncode, 0, "f-new-project must fail when f-codemap is missing")
+        self.assertIn("f-codemap not found", np_missing.stderr)
 
         # f-verify --repo read-only check on fresh repo vs missing-codemap repo
         repo_ok = self.base / "verify-ok"
@@ -996,7 +1189,9 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
                 repo / "proto" / f"unit_{i:02d}.gd",
                 f"class_name Unit{i:02d}\nextends CharacterBody2D\nfunc step_{i:02d}():\n\tpass\n",
             )
-        # Unknown language inside same 58-.gd proto/ dir + file with space in extension
+        # Unknown languages inside same 58-.gd proto/ dir (3+ files!) + file with space in extension
+        _write(repo / "proto" / "alpha.zig", "pub fn alpha() void {}\n")
+        _write(repo / "proto" / "beta.zig", "pub fn beta() void {}\n")
         _write(repo / "proto" / "motion.zig", "pub fn step() void {}\n")
         _write(repo / "notes" / "note.weird ext", "custom dsl content\n")
         _git(repo, "add", "-A")
@@ -1005,9 +1200,12 @@ class TestUpgradeNewProjectLifecycleAndVerify(unittest.TestCase):
         w = subprocess.run([sys.executable, "-B", str(CODEMAP), str(repo), "--write"], capture_output=True, text=True, check=False)
         self.assertEqual(w.returncode, 0, w.stderr)
         text = (repo / "docs" / "CODEMAP.md").read_text(encoding="utf-8")
-        # H8: motion.zig MUST be visible in the map despite 58 symbol-rich .gd files in proto/
-        self.assertIn("`motion.zig`", text)
-        self.assertIn("`note.weird ext`", text)
+        # H8: ALL 3 unknown-language files in proto/ + space-ext file MUST be visible in dedicated fallback section!
+        self.assertIn("## 5. Unknown-Language Files (Filename Fallback)", text)
+        self.assertIn("`proto/alpha.zig`", text)
+        self.assertIn("`proto/beta.zig`", text)
+        self.assertIn("`proto/motion.zig`", text)
+        self.assertIn("`notes/note.weird ext`", text)
         self.assertIn("unknown:.weird%20ext", text)
         # L1: extends info preserved alongside class_name
         self.assertIn("extends:CharacterBody2D", text)

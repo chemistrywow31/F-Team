@@ -4,7 +4,7 @@
 # so every runner executes the same zero-guesswork quality gate before opening a PR.
 set -euo pipefail
 
-export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
+export PATH="${PATH:+${PATH}:}${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 resolve_self_dir() {
   local src="${BASH_SOURCE[0]}"
@@ -114,7 +114,21 @@ else
   fi
 
   echo "[L2/Codemap] f-codemap . --check"
-  "$CODEMAP_BIN" . --check
+  codemap_rc=0
+  codemap_out="$("$CODEMAP_BIN" . --check --json 2>&1)" || codemap_rc=$?
+  if [ "$codemap_rc" -ne 0 ]; then
+    printf '%s\n' "$codemap_out" >&2
+    exit "$codemap_rc"
+  fi
+  if ! printf '%s' "$codemap_out" | python3 -B -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+assert isinstance(d, dict) and d.get("ok") is True and d.get("state") == "v2-fresh"
+print("[f-codemap --check] PASS (%s): %s [sources=%s uncovered=%s]" % (d["state"], d.get("reason", ""), d.get("source_count", 0), d.get("uncovered_count", 0)))
+'; then
+    echo "ERROR: [L2/Codemap] f-codemap returned invalid or empty JSON output (refusing false green)." >&2
+    exit 1
+  fi
   ran=1
 fi
 
