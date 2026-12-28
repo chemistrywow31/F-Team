@@ -139,7 +139,60 @@ def check_version(marker: Path) -> dict:
     return {"id": "installed_version", "status": "PASS" if ok else "WARN", "detail": detail}
 
 
-def run_verification(prefix: Path, home_dir: Path, config_dir: Path, data_dir: Path) -> dict:
+def _detect_cwd_git_root() -> Path | None:
+    try:
+        cur = Path.cwd().resolve()
+    except OSError:
+        return None
+    for d in (cur, *cur.parents):
+        marker = d / ".git"
+        if marker.is_dir() or marker.is_file():
+            return d
+    return None
+
+
+def _check_repo_codemap(repo_path: Path, *, explicit: bool) -> dict | None:
+    codemap_bin = Path(__file__).resolve().parent / "f-codemap"
+    if not codemap_bin.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(codemap_bin), str(repo_path), "--doctor", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"id": "repo_codemap", "status": "FAIL" if explicit else "SKIP", "detail": f"f-codemap --doctor failed: {exc}"}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip().splitlines()[:1]
+        msg = err[0] if err else f"exit {proc.returncode}"
+        return {"id": "repo_codemap", "status": "FAIL" if explicit else "SKIP", "detail": f"{repo_path.name}: {msg}"}
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return {"id": "repo_codemap", "status": "FAIL" if explicit else "SKIP", "detail": "f-codemap --doctor returned invalid JSON"}
+    state = data.get("state", "unknown")
+    sources = data.get("source_count", 0)
+    langs = ",".join(data.get("langs") or []) or "none"
+    if data.get("ok"):
+        return {
+            "id": "repo_codemap",
+            "status": "PASS",
+            "detail": f"{data.get('repo', repo_path.name)}: {state} ({sources} sources, langs={langs})",
+        }
+    remediation = data.get("remediation") or "f-codemap . --upgrade --dry-run"
+    return {
+        "id": "repo_codemap",
+        "status": "WARN" if explicit else "SKIP",
+        "detail": f"{data.get('repo', repo_path.name)}: {state} ({data.get('reason', '')}); run `{remediation}`",
+    }
+
+
+def run_verification(
+    prefix: Path, home_dir: Path, config_dir: Path, data_dir: Path, repo_path: Path | None = None
+) -> dict:
     home = str(home_dir)
     bin_dir = prefix / "bin"
     cfg_file = Path(os.environ.get("FTEAM_CONFIG") or (config_dir / "f-team" / "config.env"))
@@ -319,6 +372,13 @@ def run_verification(prefix: Path, home_dir: Path, config_dir: Path, data_dir: P
     from distill_core import bg_distill_check
     checks.append(bg_distill_check(home_dir, cfg, cfg_root=config_dir / "f-team"))
 
+    # 12. Optional read-only repo CODEMAP summary (--repo explicit -> WARN/FAIL; cwd repo -> non-breaking summary)
+    target_repo = repo_path.resolve() if repo_path is not None else _detect_cwd_git_root()
+    if target_repo is not None:
+        cm_check = _check_repo_codemap(target_repo, explicit=repo_path is not None)
+        if cm_check is not None:
+            checks.append(cm_check)
+
     summary = {
         "pass": sum(1 for c in checks if c["status"] == "PASS"),
         "warn": sum(1 for c in checks if c["status"] == "WARN"),
@@ -342,12 +402,14 @@ def main() -> int:
     ap.add_argument("--prefix", default=os.path.join(os.path.expanduser("~"), ".local"), help="Install prefix (default: $HOME/.local)")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     ap.add_argument("--strict", action="store_true", help="Also exit non-zero on WARN")
+    ap.add_argument("--repo", metavar="PATH", help="Also run read-only f-codemap --doctor on PATH")
     args = ap.parse_args()
 
     home_dir = Path(os.path.expanduser("~"))
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or (home_dir / ".config"))
     data_dir = Path(os.environ.get("XDG_DATA_HOME") or (home_dir / ".local" / "share"))
-    report = run_verification(Path(args.prefix), home_dir, config_dir, data_dir)
+    repo_arg = Path(args.repo) if args.repo else None
+    report = run_verification(Path(args.prefix), home_dir, config_dir, data_dir, repo_path=repo_arg)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

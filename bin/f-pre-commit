@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# f-pre-commit — Zero-token automatic L2 lint, syntax & secret gate on git commit.
+# f-pre-commit — Zero-token automatic L2 lint, syntax, secret & CODEMAP gate on git commit.
 #
 # Install into a repo's `.git/hooks/pre-commit` (shared automatically across all worktrees).
 # Inspects STAGED files only (<2s):
@@ -8,21 +8,24 @@
 #   3. Runs `ruff check` on staged .py files (falls back to `uvx ruff` or `py_compile`)
 #   4. Runs `gofmt -l` and `go vet` on staged .go files
 #   5. Runs `node --check` on staged .js/.mjs/.cjs files
+#   6. Runs `f-codemap . --check` on staged A/D/R source changes or CODEMAP/config changes
+#      (catches pure `git rm`, renames, and unstaged/untracked `docs/CODEMAP.md`; opt out via FTEAM_SKIP_CODEMAP=1)
 set -euo pipefail
 
 export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
 
-STAGED_RAW="$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)"
-if [ -z "$STAGED_RAW" ]; then
-  exit 0
-fi
+resolve_self_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
 
-ERRORS=()
-PY_FILES=()
-GO_FILES=()
-JS_FILES=()
-JSON_FILES=()
-YAML_FILES=()
+SELF_DIR="$(resolve_self_dir)"
 
 is_secret_path() {
   local p="$1"
@@ -46,34 +49,162 @@ is_secret_path() {
   return 1
 }
 
+is_codemap_source_candidate() {
+  local p="$1"
+  local lower base
+  lower="$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
+  base="$(basename "$p")"
+  local base_lower
+  base_lower="$(basename "$lower")"
+
+  # Godot 4 sidecars are strictly excluded
+  case "$base_lower" in
+    *.import|*.uid) return 1 ;;
+  esac
+
+  # Ignored directories
+  case "/${p}" in
+    */.git/*|*/.godot/*|*/.import/*|*/node_modules/*|*/.next/*|*/dist/*|*/build/*|\
+    */__pycache__/*|*/.pytest_cache/*|*/.ruff_cache/*|*/.venv/*|*/venv/*|\
+    */.worklog/*|*/.forge/*|*/.agents/*|*/.claude/*|*/.codex/*|*/.grok/*|\
+    */vendor/*|*/coverage/*|*/backups/*|*/fixtures/*|*/examples/*|*/docs/*|\
+    */openspec/*|*/.planning/*|*/testdata/*|*/migrations/*|*/templates/*)
+      return 1
+      ;;
+  esac
+
+  # Tests / mocks / fakes / .d.ts
+  case "/${lower}" in
+    */tests/*|*/test/*|*/__tests__/*) return 1 ;;
+  esac
+  case "$base_lower" in
+    test_*|*_test.go|*_test.gd|*_test.py|*_test.rs|*.test.ts|*.test.tsx|*.test.js|*.test.mjs|*.test.cjs|\
+    *.spec.ts|*.spec.tsx|*.spec.js|fake_*|fake-*|mock_*|mock-*|*_fake.py|*-fake.py|*_mock.py|*-mock.py|\
+    *_fake.go|*_mock.go|*_fake.ts|*_mock.ts|*_fake.js|*_mock.js|*_fake.gd|*_mock.gd|*.d.ts)
+      return 1
+      ;;
+  esac
+
+  # Dotfiles are excluded
+  case "$base" in
+    .*) return 1 ;;
+  esac
+
+  # Special recognized Godot / build entrypoints are ALWAYS source candidates
+  case "$base" in
+    project.godot|export_presets.cfg|Makefile|GNUmakefile|Dockerfile|Dockerfile.*|Justfile|justfile)
+      return 0
+      ;;
+  esac
+
+  # Metadata / lockfiles / docs / data / config / media assets are excluded
+  case "$base" in
+    LICENSE|LICENCE|VERSION|COPYING|NOTICE|CODEOWNERS|AUTHORS|README|CHANGELOG|MAINTAINERS|PATENTS|CONTRIBUTORS)
+      return 1
+      ;;
+  esac
+  case "$base_lower" in
+    go.mod|go.sum|package-lock.json|pnpm-lock.yaml|yarn.lock|cargo.lock|uv.lock|poetry.lock|pipfile.lock|\
+    composer.lock|gemfile.lock|flake.lock|bun.lockb|bun.lock)
+      return 1
+      ;;
+    *.md|*.markdown|*.txt|*.rst|*.adoc|*.json|*.jsonc|*.jsonl|*.toml|*.yml|*.yaml|*.ini|*.cfg|*.conf|\
+    *.env|*.csv|*.tsv|*.xml|*.plist|*.po|*.pot|*.mo|*.xlf|*.properties|*.example|*.sample|*.template|\
+    *.dist|*.schema|*.rules|*.service|*.timer|*.sum|*.mod|*.map|*.log|*.patch|*.diff|*.lock|\
+    *.tmp|*.bak|*.orig|*.swp|*.swo|\
+    *.png|*.jpg|*.jpeg|*.webp|*.gif|*.bmp|*.tga|*.exr|*.hdr|*.svg|*.ico|*.icns|*.psd|*.ase|*.aseprite|\
+    *.mp3|*.ogg|*.wav|*.flac|*.aac|*.m4a|*.mp4|*.webm|*.ogv|*.mov|*.avi|*.ttf|*.otf|*.woff|*.woff2|\
+    *.fnt|*.pdf|*.zip|*.tar|*.gz|*.bz2|*.xz|*.7z|*.rar|*.whl|*.jar|*.class|*.pyc|*.pyo|*.so|*.dylib|\
+    *.dll|*.exe|*.bin|*.o|*.a|*.obj|*.fbx|*.glb|*.gltf|*.dae|*.blend|*.sqlite|*.sqlite3|*.db|*.wasm|*.pck)
+      return 1
+      ;;
+  esac
+
+  return 0
+}
+
+STAGED_ALL_COUNT=0
+NEED_CODEMAP_CHECK=0
+STAGED_FILES=()
+
+mark_codemap_if_needed() {
+  local st="$1"
+  local path="$2"
+  if [ "$path" = "docs/CODEMAP.md" ] || [ "$path" = ".codemap.json" ]; then
+    NEED_CODEMAP_CHECK=1
+    return 0
+  fi
+  case "$st" in
+    A*|D*|R*)
+      if [ -f ".codemap.json" ] || is_codemap_source_candidate "$path"; then
+        NEED_CODEMAP_CHECK=1
+      fi
+      ;;
+  esac
+}
+
+while IFS= read -r -d '' status; do
+  [ -n "$status" ] || continue
+  IFS= read -r -d '' path1 || break
+  STAGED_ALL_COUNT=$((STAGED_ALL_COUNT + 1))
+  case "$status" in
+    R*|C*)
+      IFS= read -r -d '' path2 || break
+      mark_codemap_if_needed "$status" "$path1"
+      mark_codemap_if_needed "$status" "$path2"
+      STAGED_FILES+=("$path2")
+      ;;
+    D*)
+      mark_codemap_if_needed "$status" "$path1"
+      ;;
+    *)
+      mark_codemap_if_needed "$status" "$path1"
+      STAGED_FILES+=("$path1")
+      ;;
+  esac
+done < <(git -c core.quotePath=false diff --cached --name-status --diff-filter=ACDMR -z 2>/dev/null || true)
+
+if [ "$STAGED_ALL_COUNT" -eq 0 ]; then
+  exit 0
+fi
+
+ERRORS=()
+PY_FILES=()
+GO_FILES=()
+JS_FILES=()
+JSON_FILES=()
+YAML_FILES=()
+
 # Build private-key header regex without embedding a literal secret header
 PK_MARKER="-----BEGIN [A-Z0-9 ]*PRIVATE"
 PK_MARKER="${PK_MARKER} KEY-----"
 
-while IFS= read -r f; do
-  [ -n "$f" ] || continue
+if [ "${#STAGED_FILES[@]}" -gt 0 ]; then
+  for f in "${STAGED_FILES[@]}"; do
+    [ -n "$f" ] || continue
 
-  if is_secret_path "$f"; then
-    ERRORS+=("[secret] Refusing to commit secret file: $f")
-    continue
-  fi
-
-  [ -f "$f" ] || continue
-
-  if grep -Iq . "$f" 2>/dev/null; then
-    if grep -Eq -e "$PK_MARKER" -- "$f" 2>/dev/null; then
-      ERRORS+=("[secret] Private key header detected in staged file: $f")
+    if is_secret_path "$f"; then
+      ERRORS+=("[secret] Refusing to commit secret file: $f")
+      continue
     fi
-  fi
 
-  case "$f" in
-    *.py) PY_FILES+=("$f") ;;
-    *.go) GO_FILES+=("$f") ;;
-    *.js|*.mjs|*.cjs) JS_FILES+=("$f") ;;
-    *.json) JSON_FILES+=("$f") ;;
-    *.yml|*.yaml) YAML_FILES+=("$f") ;;
-  esac
-done <<< "$STAGED_RAW"
+    [ -f "$f" ] || continue
+
+    if grep -Iq . "$f" 2>/dev/null; then
+      if grep -Eq -e "$PK_MARKER" -- "$f" 2>/dev/null; then
+        ERRORS+=("[secret] Private key header detected in staged file: $f")
+      fi
+    fi
+
+    case "$f" in
+      *.py) PY_FILES+=("$f") ;;
+      *.go) GO_FILES+=("$f") ;;
+      *.js|*.mjs|*.cjs) JS_FILES+=("$f") ;;
+      *.json) JSON_FILES+=("$f") ;;
+      *.yml|*.yaml) YAML_FILES+=("$f") ;;
+    esac
+  done
+fi
 
 # 2. JSON syntax guard
 if [ "${#JSON_FILES[@]}" -gt 0 ] && command -v python3 >/dev/null 2>&1; then
@@ -161,6 +292,38 @@ if [ "${#JS_FILES[@]}" -gt 0 ] && command -v node >/dev/null 2>&1; then
       ERRORS+=("[node --check] ${f}: ${out:0:300}")
     fi
   done
+fi
+
+# 7. Universal CODEMAP freshness & staging gate
+if [ "$NEED_CODEMAP_CHECK" -eq 1 ]; then
+  if [ "${FTEAM_SKIP_CODEMAP:-0}" = "1" ]; then
+    printf '[codemap] SKIPPED (FTEAM_SKIP_CODEMAP=1)\n' >&2
+  else
+    cmap_porcelain="$(git status --porcelain -- docs/CODEMAP.md 2>/dev/null || true)"
+    if [ -n "$cmap_porcelain" ]; then
+      xy="${cmap_porcelain:0:2}"
+      case "$xy" in
+        \?\?|?M|?D|?T)
+          ERRORS+=("[codemap] docs/CODEMAP.md has unstaged or untracked changes (${xy}). Run: git add docs/CODEMAP.md")
+          ;;
+      esac
+    fi
+
+    CODEMAP_BIN=""
+    if [ -x "./bin/f-codemap" ]; then
+      CODEMAP_BIN="./bin/f-codemap"
+    elif [ -x "${SELF_DIR}/f-codemap" ]; then
+      CODEMAP_BIN="${SELF_DIR}/f-codemap"
+    elif command -v f-codemap >/dev/null 2>&1; then
+      CODEMAP_BIN="$(command -v f-codemap)"
+    fi
+
+    if [ -n "$CODEMAP_BIN" ]; then
+      if ! out="$("$CODEMAP_BIN" . --check 2>&1)"; then
+        ERRORS+=("[codemap]\n${out:0:1200}")
+      fi
+    fi
+  fi
 fi
 
 if [ "${#ERRORS[@]}" -gt 0 ]; then

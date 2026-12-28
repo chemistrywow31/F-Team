@@ -68,7 +68,25 @@ class TestPreCommit(unittest.TestCase):
         r_json = self.try_commit("ok.json", '{"ok": true}\n')
         self.assertEqual(r_json.returncode, 0, r_json.stderr)
 
-        r_py = self.try_commit("good.py", "def add(a: int, b: int) -> int:\n    return a + b\n")
+        # Adding a source file without docs/CODEMAP.md is now blocked by default
+        r_missing_map = self.try_commit("good.py", "def add(a: int, b: int) -> int:\n    return a + b\n")
+        self.assertNotEqual(r_missing_map.returncode, 0)
+        self.assertIn("[codemap]", r_missing_map.stderr)
+
+        # Refreshing and staging docs/CODEMAP.md lets the clean commit pass
+        subprocess.run(
+            ["python3", "-B", str(REPO_ROOT / "bin" / "f-codemap"), str(self.repo), "--write"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(["git", "add", "docs/CODEMAP.md"], cwd=self.repo, check=True)
+        r_py = subprocess.run(
+            ["git", "commit", "-m", "test good.py with codemap"],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         self.assertEqual(r_py.returncode, 0, r_py.stderr)
 
 

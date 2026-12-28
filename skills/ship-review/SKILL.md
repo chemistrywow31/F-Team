@@ -32,7 +32,7 @@ f-ship-preflight --pr <N>          # remote PR mode; omit --pr to use the pull r
 f-ship-preflight --local-only      # local-only mode: no gh, no fetch, no push
 ```
 
-One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-base; staged / unstaged / untracked files; the diff stat and changed files; a secret and personal-path scan of the added lines and of everything the report itself prints: commit messages, changed paths and ref names (private keys, common API key prefixes, hardcoded home-directory paths, secret file names, plus a repo-local `audit-public` script and `gitleaks` when present, otherwise `NOT_INSTALLED`); the L2 checks (`f-check`); and in remote PR mode the pull request state, URL, `headRefOid` against local HEAD, mergeability and the CI checks. Findings show a rule id and a location, never the matched text; a path, ref or subject that matches a rule is printed as `[withheld: …]`.
+One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-base; staged / unstaged / untracked files; the diff stat and changed files; a secret and personal-path scan of the added lines and of everything the report itself prints: commit messages, changed paths and ref names (private keys, common API key prefixes, hardcoded home-directory paths, secret file names, plus a repo-local `audit-public` script and `gitleaks` when present, otherwise `NOT_INSTALLED`); the dedicated `codemap` gate (`f-codemap --check --json`, run once and deduped in `f-check`, with explicit non-silent opt-out `FTEAM_SKIP_CODEMAP=1`); the L2 checks (`f-check`); and in remote PR mode the pull request state, URL, `headRefOid` against local HEAD, mergeability and the CI checks. Findings show a rule id and a location, never the matched text; a path, ref or subject that matches a rule is printed as `[withheld: …]`.
 
 | Flag | Use |
 |---|---|
@@ -45,7 +45,7 @@ One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-bas
 | Exit | Meaning | What you do |
 |---|---|---|
 | `0` | Collected, no hard blocker | Review. Read the `Attention` list (dirty tree, pending CI, `NOT_RUN` checks, binary or `-diff` files the scan could not read). |
-| `1` | Hard blocker: secret or personal-path hit (added line, commit message, changed path or ref name), failed or timed-out scanner or L2 check, HEAD moved during the run, PR head != local HEAD, pull request not open, merge conflict, failed CI check | The verdict cannot be `SHIP`. Report the blocker; review the rest only if it helps the author. |
+| `1` | Hard blocker: secret or personal-path hit (added line, commit message, changed path or ref name), failed CODEMAP gate (missing, legacy v1, stale, uncovered, or broken markers), failed or timed-out scanner or L2 check, HEAD moved during the run, PR head != local HEAD, pull request not open, merge conflict, failed CI check | The verdict cannot be `SHIP`. Report the blocker; review the rest only if it helps the author. |
 | `2` | Incomplete: not a git repository, no commit yet, base not resolved, a git command failed (for example a partial clone with missing objects), `gh` missing or the pull request unreadable | Fix the invocation (`--base`, `--pr`, `gh auth status`), fetch the missing objects yourself where the mode allows it, or switch to `--local-only`; if it stays incomplete the verdict is `BLOCKED`. |
 
 - A fresh report for the same SHA that the caller already supplied may be reused; otherwise run it yourself.
@@ -74,7 +74,7 @@ Take the tier from the task or contract; if none is recorded, classify the diff 
 
 | Tier | You must check |
 |---|---|
-| **C1** | Correctness of the changed logic. Alignment with the frozen scope / contract (nothing missing, nothing extra). A bug fix has a regression test that fails without the fix. |
+| **C1** | Correctness of the changed logic. Alignment with the frozen scope / contract (nothing missing, nothing extra). Verify `docs/CODEMAP.md` (`<=160` lines) covers any added/deleted/renamed modules with `0` uncovered sources (`f-codemap . --check`). A bug fix has a regression test that fails without the fix. |
 | **C2** | + Cross-file invariants: callers, schemas, shared constants, documented commands and flags still agree. Error and edge paths are handled and tested. New or modified UI was exercised in a real browser with 0 console errors (evidence in the report, otherwise `NOT_RUN`). Run the **Anti-Overengineering / Anti-Paranoia / Query & Ops Efficiency Check (R1–R5)** below on architecture, data-access, or cross-module changes. |
 | **C3** | + Authentication and permissions, security (injection, unsafe shell, secret handling), PII, schema migrations (ordering, backfill, rollback), idempotency of retries and re-runs, cross-system contracts. Verify no **R1–R5** over-engineering, speculative defense, or query/storage/ops degradation was introduced in the name of hardening. An honest `NOT_RUN` audit: every skipped or unrun check is named, never hidden. An explicit escalation note for the final gate. |
 

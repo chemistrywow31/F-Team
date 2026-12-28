@@ -113,15 +113,16 @@ class Shell:
         if local_only:
             self.env.update(OFFLINE_ENV)
 
-    def run(self, argv: list[str], timeout: int = 60) -> tuple[int, str, str]:
+    def run(self, argv: list[str], timeout: int = 60, extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
         tool = os.path.basename(argv[0])
         if tool == "gh":
             if self.local_only:
                 raise OfflineViolation("--local-only forbids every `gh` call")
             self.gh_calls += 1
+        env = dict(self.env, **extra_env) if extra_env else self.env
         try:
             proc = subprocess.run(
-                argv, cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+                argv, cwd=self.repo, env=env, stdin=subprocess.DEVNULL,
                 capture_output=True, timeout=timeout, check=False,
             )
         except FileNotFoundError:
@@ -379,6 +380,47 @@ def collect_scan(sh: Shell, base: dict, diff: dict, head: str, refs: dict[str, s
     return {"status": overall, "builtin": builtin, "audit_public": audit, "gitleaks": gitleaks}
 
 
+def find_f_codemap(repo: str) -> tuple[str, str] | None:
+    """Repo-local `bin/f-codemap` first, then the one installed next to this tool, then PATH."""
+    for path, label in (
+        (Path(repo) / "bin" / "f-codemap", "bin/f-codemap (repo-local)"),
+        (Path(__file__).resolve().parent / "f-codemap", "f-codemap (installed with this tool)"),
+    ):
+        if path.is_file():
+            return str(path), label
+    found = shutil.which("f-codemap")
+    return (found, "f-codemap (PATH)") if found else None
+
+
+def collect_codemap(sh: Shell, blockers: list[dict], attention: list[dict]) -> tuple[dict, bool]:
+    """Run `f-codemap --check --json` once as a first-class gate (deduped in f-check via env)."""
+    if sh.env.get("FTEAM_SKIP_CODEMAP") == "1":
+        attention.append({"id": "codemap_skipped", "detail": "CODEMAP gate skipped via FTEAM_SKIP_CODEMAP=1"})
+        return {"status": "SKIPPED", "detail": "SKIPPED (FTEAM_SKIP_CODEMAP=1)"}, True
+    found = find_f_codemap(sh.repo)
+    if not found:
+        attention.append({"id": "codemap_not_installed", "detail": "f-codemap not found: verify docs/CODEMAP.md by hand"})
+        return {"status": "NOT_INSTALLED", "detail": "f-codemap not found"}, False
+    path, label = found
+    rc, out, err = sh.run([sys.executable, "-B", path, sh.repo, "--check", "--json"], timeout=60)
+    data = parse_json(out, dict)
+    status = "PASS" if rc == 0 else "TIMEOUT" if rc == 124 else "FAIL"
+    result: dict = {"status": status, "command": label, "exit_code": rc}
+    if data:
+        for key in (
+            "state", "reason", "remediation", "source_count", "parsed_count",
+            "fallback_count", "excluded_count", "uncovered_count", "tree_sha256", "langs",
+        ):
+            if key in data:
+                result[key] = data[key]
+    if status != "PASS":
+        state = str(result.get("state") or status)
+        reason = redact(str(result.get("reason") or first_line(err) or first_line(out) or "codemap check failed"))[:240]
+        rem = redact(str(result.get("remediation") or "f-codemap . --write"))[:200]
+        blockers.append({"id": "codemap", "detail": f"CODEMAP {state}: {reason} (fix: {rem})"})
+    return result, True
+
+
 def find_f_check(repo: str) -> tuple[str, str] | None:
     """Repo-local `bin/f-check` first, then the one installed next to this tool, then PATH."""
     for path, label in (
@@ -391,7 +433,8 @@ def find_f_check(repo: str) -> tuple[str, str] | None:
     return (found, "f-check (PATH)") if found else None
 
 
-def collect_checks(sh: Shell, skip: bool, timeout: int, blockers: list[dict], attention: list[dict]) -> dict:
+def collect_checks(sh: Shell, skip: bool, timeout: int, blockers: list[dict], attention: list[dict],
+                   *, codemap_done: bool = False) -> dict:
     if skip:
         attention.append({"id": "checks_not_run", "detail": "L2 checks skipped by --skip-checks: report them as NOT_RUN"})
         return {"status": "NOT_RUN", "detail": "--skip-checks"}
@@ -400,7 +443,8 @@ def collect_checks(sh: Shell, skip: bool, timeout: int, blockers: list[dict], at
         attention.append({"id": "checks_not_installed", "detail": "f-check not found: run the repository's own lint / typecheck by hand"})
         return {"status": "NOT_INSTALLED", "detail": "f-check not found"}
     path, label = found
-    rc, out, err = sh.run(["bash", path, sh.repo], timeout=timeout)
+    extra_env = {"FTEAM_PREFLIGHT_CODEMAP_DONE": "1"} if codemap_done else None
+    rc, out, err = sh.run(["bash", path, sh.repo], timeout=timeout, extra_env=extra_env)
     status = "PASS" if rc == 0 else "TIMEOUT" if rc == 124 else "FAIL"
     result = {"status": status, "command": label, "exit_code": rc}
     if status != "PASS":
@@ -567,7 +611,8 @@ def build_report(sh: Shell, args: argparse.Namespace) -> dict:
     refs = {"branch name": branch_out.strip(), "base ref name": base["ref"],
             "pull request head ref name": pr.get("head_ref", ""), "pull request base ref name": pr.get("base_ref", "")}
     scan = collect_scan(sh, base, diff, head, refs, blockers, attention)
-    checks = collect_checks(sh, args.skip_checks, args.check_timeout, blockers, attention)
+    codemap, codemap_done = collect_codemap(sh, blockers, attention)
+    checks = collect_checks(sh, args.skip_checks, args.check_timeout, blockers, attention, codemap_done=codemap_done)
     if sh.git_ok("rev-parse", "--verify", "HEAD^{commit}").strip() != head:
         blockers.append({"id": "head_moved", "detail": "HEAD changed while the preflight ran: re-run it"})
     result = "BLOCKED" if blockers else "INCOMPLETE" if incomplete else "PASS"
@@ -575,7 +620,7 @@ def build_report(sh: Shell, args: argparse.Namespace) -> dict:
         "tool": TOOL, "version": VERSION, "mode": "local-only" if sh.local_only else "remote-pr",
         "result": result, "exit_code": {"PASS": 0, "BLOCKED": 1, "INCOMPLETE": 2}[result],
         "repo": os.path.basename(sh.repo), "head_sha": head, "branch": branch_out.strip(),
-        "base": base, "worktree": worktree, "diff": diff, "secret_scan": scan, "checks": checks,
+        "base": base, "worktree": worktree, "diff": diff, "secret_scan": scan, "codemap": codemap, "checks": checks,
         "pr": pr, "ci": ci,
         "network": {"gh_calls": sh.gh_calls, "git_fetch": False, "git_push": False,
                     "policy": LOCAL_ONLY_RED_LINES if sh.local_only else "read-only `gh pr view` / `gh pr checks` only"},
@@ -617,6 +662,21 @@ def render_markdown(report: dict) -> str:
     for name, key in (("audit-public", "audit_public"), ("gitleaks", "gitleaks")):
         extra = scan[key].get("detail") or f"exit {scan[key].get('exit_code')}"
         lines.append(f"- {name}: {scan[key]['status']} ({extra})")
+    codemap = report["codemap"]
+    lines += ["", f"## Code map — {codemap['status']}"]
+    if codemap.get("detail"):
+        lines.append(f"- {codemap['detail']}")
+    else:
+        langs = ",".join(codemap.get("langs") or []) or "none"
+        lines.append(
+            f"- {codemap.get('command', 'f-codemap')}: state `{codemap.get('state', '?')}` "
+            f"({codemap.get('source_count', 0)} sources, {codemap.get('uncovered_count', 0)} uncovered, langs={langs})"
+        )
+        if codemap["status"] != "PASS":
+            if codemap.get("reason"):
+                lines.append(f"- reason: {codemap['reason']}")
+            if codemap.get("remediation"):
+                lines.append(f"- fix: `{codemap['remediation']}`")
     lines += ["", f"## L2 checks — {checks['status']}",
               f"- {checks.get('command') or checks.get('detail')}" + (f" (exit {checks['exit_code']})" if "exit_code" in checks else "")]
     lines += [f"  > {line}" for line in checks.get("output_tail", [])]

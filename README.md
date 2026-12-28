@@ -113,7 +113,7 @@ flowchart LR
 | 系統需求、從零安裝與 Windows（WSL2）指南 | [`docs/02-setup-0-to-1.md`](docs/02-setup-0-to-1.md) |
 | 交給 Agent 的完整建置與操作入口 | [`AGENT-README.md`](AGENT-README.md) |
 | 架構與設計理念 | [`docs/01-architecture.md`](docs/01-architecture.md) |
-| 工作流（7 階段、決策、C0–C3、合併） | [`docs/03-workflows.md`](docs/03-workflows.md) |
+| 工作流（7 階段、決策、C0–C3、合併）與通用 Code Map 規範 | [`docs/03-workflows.md`](docs/03-workflows.md)、[`docs/CODEMAP-SPEC.md`](docs/CODEMAP-SPEC.md) |
 | 搭配 `tracking-task` | [`docs/PAIRING-WITH-TRACKING-TASK.md`](docs/PAIRING-WITH-TRACKING-TASK.md) |
 | 用一個範例專案走完全程 | [`docs/WALKTHROUGH-E2E.md`](docs/WALKTHROUGH-E2E.md) |
 | 私有設定與跨機部署 | [`docs/04-private-overlay.md`](docs/04-private-overlay.md)、[`docs/05-sre-deployment-and-workstation.md`](docs/05-sre-deployment-and-workstation.md) |

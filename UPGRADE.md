@@ -13,6 +13,22 @@ Preview the bootstrapper with `--dry-run`. Keep any custom prefix and runner cho
 Run `f-verify --strict` until green, following [the repair guide](AGENT-README.md). Confirm `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/installed-version` matches `VERSION` with mode `0600`.
 The marker records the last successful installer step. Check all components even if it matches. Keep existing user settings and databases. No schedule is activated.
 
+## Universal Dynamic Code Map v2 (Existing Project Upgrade)
+
+Projects using legacy v1 `docs/CODEMAP.md` (without `CODEMAP_META schema=2`) or no code map yet can upgrade safely and reversibly without touching existing `MANUAL_NOTES` or `docs/codemap/**` sub-maps (full specification: [`docs/CODEMAP-SPEC.md`](docs/CODEMAP-SPEC.md)):
+
+```bash
+f-codemap . --doctor                   # read-only diagnosis (map state, 4-bucket coverage, AGENTS.md, pre-commit)
+f-codemap . --upgrade --dry-run        # unified diff preview; writes nothing
+f-codemap . --upgrade                  # out-of-tree backup (<gitdir>/codemap-backups/<ts>/) + schema=2 upgrade
+f-codemap . --upgrade --with-agents    # opt-in: also append 2-line CODEMAP rule to AGENTS.md if absent (never overwrites)
+f-codemap . --check                    # verify exit 0 (0 diff, 0 uncovered)
+```
+
+- **Zero unauthorized mutations**: `f-codemap --upgrade` runs only when invoked per repository and prints the exact restore command. Over-budget `MANUAL_NOTES`, broken/missing/reversed/duplicated markers, or custom outside-marker prose / project-managed maps fail closed (exit `1`) with the original file preserved byte-for-byte.
+- **Explicit non-silent opt-out**: If a repo is not ready for the default CODEMAP gate in `f-pre-commit`, `f-check`, or `f-ship-preflight`, set `FTEAM_SKIP_CODEMAP=1` (prints a visible `SKIPPED` notice).
+- **Read-only workstation + repo check**: `f-verify --repo <path>` adds a read-only `repo_codemap` doctor check without altering `f-verify --strict` defaults.
+
 ## v0.4.1 → v0.4.2
 
 This patch release enforces paired `tracking-task` (`tt`) three-state sync (`decision` / `waiting` / `running`) for Owner approval and waiting handoffs (Addresses #16), upgrades the Decision Card standard to a conversational 5-block format with read-time normalization in `f-decide` (#13), adds the blocking R1–R5 anti-overengineering & query/ops efficiency gate to `ship-review` and `task-loop` (#12), adds `templates/pipelines/video-factory-8stage.json` and `pipeline-builder` usage highlights (#10, #15), documents the Windows WSL2 policy with `.gitattributes` LF enforcement (#14), and ignores local runner overrides in `.gitignore` (#11).

@@ -4,8 +4,8 @@
 > Keep this file <=120 lines and 100% free of personal paths, private bot names, tokens, or internal hostnames.
 
 ## 1. Stack & Local Commands
-- **Stack**: `<python | node | go>`
-- **Architecture Map (Read First)**: `docs/CODEMAP.md` (refresh via `f-codemap . --write` when adding/moving modules; keep <=160 lines)
+- **Stack**: `<auto | python | node | go | godot | mixed>`
+- **Architecture Map (Read First)**: `docs/CODEMAP.md` (refresh via `f-codemap . --write`, verify via `f-codemap . --check` on module add/delete/rename; keep <=160 lines)
 - **Pre-PR L2 Quality Gate (0-token)**: `f-check .`
 - **Core Test Suite**: `<replace with project unit/smoke test command>`
 

@@ -92,9 +92,9 @@ cat docs/CODEMAP.md
   f-task-sync update "$PR1" done --sha <merge_sha>                                    # 輸出含 "relayed": ["<PR2>"]
   ```
 - **條件式並行**（檔案完全互斥的多模組 C2/C3）：先在契約鎖定 `File Ownership Matrix`，於 `$HOME/workspaces/<project>/` 開 2–3 條隔離 Worktree，完工後派駐唯讀 Verifier 做整合實測（最多 2 輪自動修補 `HIGH` 缺陷）。
-- **三段 0-Token L2 自動閘門**：
-  1. `f-pre-commit`（`git commit` 瞬間 <2 秒檢查 staged lint、語法、機密檔）
-  2. `f-check .`（開 PR 前全倉堆疊 Lint 與 Typecheck）
+- **三段 0-Token L2 自動閘門**（含通用動態 Code Map 覆蓋與過期檢查，詳見 [`docs/CODEMAP-SPEC.md`](CODEMAP-SPEC.md)）：
+  1. `f-pre-commit`（`git commit` 瞬間 <2 秒檢查 staged lint、語法、機密檔，並於源碼增／刪／改名時以 `f-codemap . --check` 驗證且擋下未 stage 的 `docs/CODEMAP.md`）
+  2. `f-check .`（開 PR 前全倉堆疊 Lint、Typecheck 與 `f-codemap . --check`；跨語言倉絕不假綠）
   3. `.github/workflows/ci.yml`（遠端乾淨環境最終 L2 守門）
 - **誠實測試**：依 C0–C3 跑必測範圍（主流程 + 高危異常 + Bug 回歸 + 新 UI 真瀏覽器 0 console errors），未執行項目明確標註 `NOT_RUN`。
 
@@ -137,7 +137,7 @@ f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則
 2. Owner 單次拍板 GO 與 MVP 邊界（**拍板前不寫正式碼**）。
 3. 一鍵開案並進入 7 階段 Flow A：
    ```bash
-   f-new-project <slug> --stack python --gh-repo <owner>/<slug>
+   f-new-project <slug> --stack auto --gh-repo <owner>/<slug>   # 支援 auto|python|node|go|godot|mixed
    f-task-sync add <slug> "PR-1: Walking skeleton + CI" --stage spec --complexity C1 --repo <owner>/<slug>
    ```
 

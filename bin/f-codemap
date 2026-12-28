@@ -1,163 +1,371 @@
 #!/usr/bin/env python3
-"""f-codemap — Zero-token compact Architecture & Shared-Helper Map generator (<=160 lines).
+"""f-codemap — Zero-token universal dynamic Code Map generator, verifier & safe upgrader (<=160 lines).
 
-Scans a repository (Python / Go / TS / JS / Shell, including extensionless executable
-scripts with python/sh shebangs) and produces a concise `docs/CODEMAP.md` so any LLM
-locates modules, entrypoints, and reusable helpers in 1 read instead of brute-force grepping.
+Scans a repository across Python (stdlib AST), Godot (.gd/.tscn/.tres/.res/.gdshader/
+.gdshaderinc/project.godot/export_presets.cfg), common languages (table-driven regex),
+build scripts, and unknown-language text fallbacks with a strict 4-bucket partition
+invariant:
 
-Preserves an optional `<!-- MANUAL_NOTES_START --> ... <!-- MANUAL_NOTES_END -->` block
-for architectural notes.
+  tracked_total == parsed_count + fallback_count + excluded_count + uncovered_count
+
+Emits a deterministic `<!-- CODEMAP_META schema=2 ... -->` fingerprint footer, enforces
+anti-destruction guardrails around `<!-- MANUAL_NOTES_START --> ... <!-- MANUAL_NOTES_END -->`,
+and provides `--check`, `--doctor`, and out-of-tree-backup reversible `--upgrade`.
+
+Exit codes (for `--check`):
+  0  map exists, <=max_lines, schema>=2 matches source tree, uncovered_count == 0, markers intact
+  1  blocking failure: missing, legacy-v1, stale, uncovered > 0, broken markers, project-managed,
+     empty HEAD without --allow-empty, or over-budget
+  2  invalid CLI usage or malformed .codemap.json
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import difflib
+import fnmatch
+import hashlib
+import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
-IGNORE_DIRS = {
-    ".git", "node_modules", ".next", "dist", "build", "__pycache__", ".pytest_cache",
-    ".venv", "venv", ".worklog", ".forge", ".agents", ".claude", ".codex", ".grok",
-    "vendor", "coverage", "backups", "fixtures", "examples", "docs", "openspec",
-    ".planning", "testdata", "migrations", "templates",
-}
+SCHEMA_VERSION = 2
+DEFAULT_MAX_LINES = 160
+MANUAL_START = "<!-- MANUAL_NOTES_START -->"
+MANUAL_END = "<!-- MANUAL_NOTES_END -->"
+DEFAULT_MANUAL_BLOCK = (
+    f"{MANUAL_START}\n"
+    "- (Optional: add key data flows, ownership boundaries, or dependency rules here; "
+    "`f-codemap --write` preserves this block verbatim.)\n"
+    f"{MANUAL_END}"
+)
+
+AGENTS_SNIPPET = (
+    "\n## Code Map (F-Team)\n"
+    "- Read `docs/CODEMAP.md` before scanning the repo (`<=160` lines); refresh with "
+    "`f-codemap . --write` and verify with `f-codemap . --check` on module add/delete/rename.\n"
+)
+
+IGNORE_DIRS = frozenset({
+    ".git", ".godot", ".import", "node_modules", ".next", "dist", "build", "__pycache__",
+    ".pytest_cache", ".ruff_cache", ".venv", "venv", ".worklog", ".forge", ".agents",
+    ".claude", ".codex", ".grok", "vendor", "coverage", "backups", "fixtures", "examples",
+    "docs", "openspec", ".planning", "testdata", "migrations", "templates",
+})
+WALK_PRUNE_DIRS = frozenset({
+    ".git", ".godot", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "venv",
+})
+
 TEST_RE = re.compile(
-    r"(^test_|_test\.go$|\.test\.(ts|tsx|js|mjs|cjs)$|\.spec\.(ts|tsx|js)$|^tests?/"
-    r"|(^|/)__tests__/|(^|/)(fake|mock)[_-]|[_-](fake|mock)\.(py|go|ts|js)$|\.d\.ts$)",
+    r"(^test_|_test\.(go|gd|py|rs)$|\.test\.(ts|tsx|js|mjs|cjs)$|\.spec\.(ts|tsx|js)$"
+    r"|^tests?/|/tests?/|(^|/)__tests__/|(^|/)(fake|mock)[_-]|[_-](fake|mock)\.(py|go|ts|js|gd)$|\.d\.ts$)",
     re.IGNORECASE,
 )
-GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Z][A-Za-z0-9_]*)\s*\(")
-JS_EXPORT_RE = re.compile(
-    r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|type|interface)\s+([A-Za-z_][A-Za-z0-9_]*)"
+
+METADATA_NAMES = frozenset({
+    "LICENSE", "LICENCE", "VERSION", "COPYING", "NOTICE", "CODEOWNERS", "AUTHORS",
+    "README", "CHANGELOG", "MAINTAINERS", "PATENTS", "CONTRIBUTORS",
+})
+LOCK_NAMES = frozenset({
+    "go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+    "cargo.lock", "uv.lock", "poetry.lock", "pipfile.lock", "composer.lock",
+    "gemfile.lock", "flake.lock", "bun.lockb", "bun.lock",
+})
+DOCS_AND_CONFIG_EXTS = frozenset({
+    ".md", ".markdown", ".txt", ".rst", ".adoc", ".json", ".jsonc", ".jsonl", ".toml",
+    ".yml", ".yaml", ".ini", ".cfg", ".conf", ".env", ".csv", ".tsv", ".xml", ".plist",
+    ".po", ".pot", ".mo", ".xlf", ".properties", ".example", ".sample", ".template",
+    ".dist", ".schema", ".rules", ".service", ".timer", ".sum", ".mod", ".map", ".log",
+    ".patch", ".diff", ".lock", ".tmp", ".bak", ".orig", ".swp", ".swo",
+})
+MEDIA_AND_BINARY_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tga", ".exr", ".hdr", ".svg",
+    ".ico", ".icns", ".psd", ".ase", ".aseprite", ".mp3", ".ogg", ".wav", ".flac",
+    ".aac", ".m4a", ".mp4", ".webm", ".ogv", ".mov", ".avi", ".ttf", ".otf", ".woff",
+    ".woff2", ".fnt", ".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
+    ".whl", ".jar", ".class", ".pyc", ".pyo", ".so", ".dylib", ".dll", ".exe", ".bin",
+    ".o", ".a", ".obj", ".fbx", ".glb", ".gltf", ".dae", ".blend", ".sqlite", ".sqlite3",
+    ".db", ".wasm", ".pck",
+})
+
+# Compact table-driven regex registry: ext -> (lang_id, tuple of compiled regexes)
+_REGEX_SPECS: tuple[tuple[tuple[str, ...], str, tuple[re.Pattern[str], ...]], ...] = (
+    ((".go",), "go", (
+        re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Z][A-Za-z0-9_]*)\s*\("),
+        re.compile(r"^type\s+([A-Z][A-Za-z0-9_]*)\s+(?:struct|interface)\b"),
+    )),
+    ((".ts", ".tsx"), "ts", (
+        re.compile(r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|type|interface)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".js", ".mjs", ".cjs"), "js", (
+        re.compile(r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".sh", ".bash", ".zsh"), "sh", (
+        re.compile(r"^(?:function\s+([A-Za-z][A-Za-z0-9_]*)\s*(?:\(\))?|([A-Za-z][A-Za-z0-9_]*)\s*\(\)\s*\{)"),
+    )),
+    ((".rs",), "rs", (
+        re.compile(r"^pub(?:\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|mod)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".c", ".h"), "c", (
+        re.compile(r"^(?:typedef\s+)?(?:struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        re.compile(r"^[A-Za-z_][A-Za-z0-9_*\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*\)\s*\{"),
+    )),
+    ((".cc", ".cpp", ".cxx", ".hpp", ".hh"), "cpp", (
+        re.compile(r"^\s*(?:class|struct|enum\s+class|namespace)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".cs",), "cs", (
+        re.compile(r"^\s*public\s+(?:static\s+|abstract\s+|sealed\s+|partial\s+|async\s+)*(?:class|struct|interface|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".java",), "java", (
+        re.compile(r"^\s*public\s+(?:final\s+|abstract\s+|static\s+)*(?:class|interface|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".kt", ".kts"), "kt", (
+        re.compile(r"^\s*(?:data\s+|sealed\s+|open\s+|abstract\s+)?(?:class|interface|object|fun)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".swift",), "swift", (
+        re.compile(r"^\s*(?:public\s+|open\s+|internal\s+)?(?:final\s+)?(?:class|struct|enum|protocol|actor|func)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".rb",), "rb", (
+        re.compile(r"^\s*(?:class|module|def)\s+([A-Za-z_][A-Za-z0-9_?!:]*)"),
+    )),
+    ((".php",), "php", (
+        re.compile(r"^\s*(?:final\s+|abstract\s+)?(?:class|interface|trait|function)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".lua",), "lua", (
+        re.compile(r"^(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]*)\s*\("),
+    )),
+    ((".dart",), "dart", (
+        re.compile(r"^\s*(?:abstract\s+)?(?:class|mixin|enum|extension)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    )),
+    ((".sql",), "sql", (
+        re.compile(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|INDEX|FUNCTION|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`']?([A-Za-z_][A-Za-z0-9_.]*)", re.IGNORECASE),
+    )),
 )
-SH_FUNC_RE = re.compile(
-    r"^(?:function\s+([A-Za-z][A-Za-z0-9_]*)\s*(?:\(\))?|([A-Za-z][A-Za-z0-9_]*)\s*\(\)\s*\{)"
+
+EXT_REGISTRY: dict[str, tuple[str, tuple[re.Pattern[str], ...]]] = {
+    ext: (lang, patterns) for exts, lang, patterns in _REGEX_SPECS for ext in exts
+}
+SH_PATTERNS = EXT_REGISTRY[".sh"][1]
+BUILD_SPECS: dict[str, tuple[str, tuple[re.Pattern[str], ...]]] = {
+    "Makefile": ("make", (re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)"),)),
+    "GNUmakefile": ("make", (re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)"),)),
+    "Dockerfile": ("docker", (re.compile(r"^FROM\s+\S+(?:\s+AS\s+([A-Za-z0-9_.-]+))?", re.IGNORECASE),)),
+    "Justfile": ("just", (re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*(?:[^:=]*):(?!=)"),)),
+    "justfile": ("just", (re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*(?:[^:=]*):(?!=)"),)),
+}
+GODOT_EXTS = frozenset({".gd", ".tscn", ".tres", ".res", ".gdshader", ".gdshaderinc"})
+KNOWN_SOURCE_EXTS = frozenset({".py", *GODOT_EXTS, *EXT_REGISTRY.keys()})
+
+# Godot regexes
+GD_CLASS_RE = re.compile(r"^class_name\s+([A-Za-z_][A-Za-z0-9_]*)")
+GD_EXTENDS_RE = re.compile(r"^extends\s+([^\s#]+)")
+GD_SIGNAL_RE = re.compile(r"^signal\s+([A-Za-z_][A-Za-z0-9_]*)")
+GD_FUNC_RE = re.compile(r"^(?:static\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+TSCN_ROOT_RE = re.compile(r'^\[node\s+name="([^"]+)"(?:\s+type="([^"]+)")?(?!.*\bparent=)')
+TSCN_EXT_GD_RE = re.compile(r'^\[ext_resource\b[^\]]*\bpath="res://([^"]+\.gd)"')
+TRES_HEAD_RE = re.compile(r'^\[gd_resource\b([^\]]*)\]')
+ATTR_RE = re.compile(r'([A-Za-z_]+)="([^"]+)"')
+SHADER_TYPE_RE = re.compile(r"^\s*shader_type\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+SHADER_UNIFORM_RE = re.compile(r"^\s*uniform\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)")
+SHADER_FUNC_RE = re.compile(r"^(?:void|float|int|uint|bool|vec[234]|ivec[234]|mat[234])\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+EXPORT_PRESET_NAME_RE = re.compile(r'^name="([^"]+)"')
+
+# Existing CODEMAP inspection patterns
+KNOWN_TITLE_RE = re.compile(r"^# .+ — Architecture & Helper Map \(CODEMAP\)$")
+META_RE = re.compile(
+    r"^<!-- CODEMAP_META schema=(\d+) source_count=(\d+) parsed_count=(\d+) "
+    r"fallback_count=(\d+) excluded_count=(\d+) uncovered_count=(\d+) "
+    r"tree_sha256=([0-9a-f]{16}) langs=([^\s]+) -->$"
 )
-MANUAL_RE = re.compile(r"(<!-- MANUAL_NOTES_START -->.*?<!-- MANUAL_NOTES_END -->)", re.DOTALL)
+KNOWN_SECTION_HEADERS = frozenset({
+    "## 1. Manual Architecture Notes",
+    "## 2. Entrypoints",
+    "## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)",
+    "## 4. Module Index (Directory -> Representative Files & Symbols)",
+})
+ENTRYPOINT_NAMES = frozenset({
+    "main.py", "__main__.py", "app.py", "server.py", "main.go", "cli.py",
+    "index.ts", "index.js", "layout.tsx", "install.sh", "main.rs", "Program.cs",
+})
+SHARED_HINTS = ("util", "helper", "common", "shared", "lib/", "core_", "guard", "client", "store", "db", "autoload")
+SHARED_EXCLUDE_HINTS = ("fake", "mock", "memory", "stub")
 
 
-def git_tracked_files(repo: Path) -> list[Path]:
-    p = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True, text=True, check=False)
-    if p.returncode == 0 and p.stdout.strip():
-        return [repo / line.strip() for line in p.stdout.splitlines() if line.strip()]
-    out: list[Path] = []
-    for root, dirs, files in os.walk(repo):
-        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
-        for f in files:
-            out.append(Path(root) / f)
-    return out
+class ConfigError(Exception):
+    """Malformed .codemap.json or invalid CLI usage (exit 2)."""
 
 
-def detect_script_kind(path: Path) -> str | None:
-    ext = path.suffix.lower()
-    if ext == ".py":
-        return "py"
-    if ext == ".go":
-        return "go"
-    if ext in (".ts", ".tsx", ".js", ".mjs", ".cjs"):
-        return "js"
-    if ext in (".sh", ".bash"):
-        return "sh"
-    if ext != "":
-        return None
-    # Inspect shebang on extensionless scripts (e.g., bin/f-codemap, bin/f-check)
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            first = fh.readline(160).strip()
-    except OSError:
-        return None
-    if not first.startswith("#!"):
-        return None
-    if "python" in first:
-        return "py"
-    if any(sh in first for sh in ("bash", "/sh", " sh", "zsh")):
-        return "sh"
-    return None
+class GuardError(Exception):
+    """Anti-destruction guard refused a write/upgrade (exit 1)."""
+
+    def __init__(self, state: str, detail: str) -> None:
+        super().__init__(detail)
+        self.state = state
+        self.detail = detail
 
 
-def extract_py_symbols(path: Path) -> list[str]:
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-    except (SyntaxError, ValueError, OSError):
-        return []
-    syms: list[str] = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not node.name.startswith("_"):
-            syms.append(node.name)
-    return list(dict.fromkeys(syms))
+@dataclass
+class CodemapConfig:
+    max_lines: int = DEFAULT_MAX_LINES
+    exclude: tuple[str, ...] = ()
+    entrypoints: tuple[str, ...] = ()
+    shared_globs: tuple[str, ...] = ()
+    extra_code_extensions: frozenset[str] = frozenset()
+    ignore_unknown_extensions: frozenset[str] = frozenset()
 
 
-def extract_go_symbols(path: Path) -> list[str]:
-    syms: list[str] = []
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = GO_FUNC_RE.match(line)
-            if m:
-                syms.append(m.group(1))
-    except OSError:
-        pass
-    return list(dict.fromkeys(syms))
+@dataclass
+class SourceItem:
+    rel: str
+    lang: str
+    bucket: str  # "parsed" or "fallback"
+    classification: str
+    symbols: list[str] = field(default_factory=list)
 
 
-def extract_js_symbols(path: Path) -> list[str]:
-    syms: list[str] = []
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = JS_EXPORT_RE.match(line.strip())
-            if m:
-                syms.append(m.group(1))
-    except OSError:
-        pass
-    return list(dict.fromkeys(syms))
+@dataclass
+class ScanResult:
+    repo: Path
+    name: str
+    is_git: bool
+    has_head: bool
+    empty_head_root: bool
+    sibling_worktrees: list[dict[str, str]]
+    tracked_total: int
+    parsed: list[SourceItem]
+    fallback: list[SourceItem]
+    excluded_breakdown: dict[str, int]
+    uncovered: list[dict[str, str]]
+    entrypoints: list[str]
+    shared_helpers: list[tuple[str, list[str]]]
+    tree_sha256: str
+    langs: list[str]
+
+    @property
+    def parsed_count(self) -> int:
+        return len(self.parsed)
+
+    @property
+    def fallback_count(self) -> int:
+        return len(self.fallback)
+
+    @property
+    def excluded_count(self) -> int:
+        return sum(self.excluded_breakdown.values())
+
+    @property
+    def uncovered_count(self) -> int:
+        return len(self.uncovered)
+
+    @property
+    def source_count(self) -> int:
+        return self.parsed_count + self.fallback_count
+
+    @property
+    def langs_csv(self) -> str:
+        return ",".join(self.langs) if self.langs else "none"
 
 
-def extract_sh_symbols(path: Path) -> list[str]:
-    syms: list[str] = []
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = SH_FUNC_RE.match(line.strip())
-            if m:
-                name = m.group(1) or m.group(2)
-                if name and not name.startswith("_"):
-                    syms.append(name)
-    except OSError:
-        pass
-    return list(dict.fromkeys(syms))
+@dataclass
+class ExistingMapInfo:
+    exists: bool
+    raw_text: str = ""
+    line_count: int = 0
+    manual_block: str = DEFAULT_MANUAL_BLOCK
+    guard_state: str = "ok"  # ok | missing | broken-markers | project-managed
+    guard_detail: str = ""
+    meta: dict[str, object] | None = None
 
 
-def group_key(rel: Path) -> str:
-    parts = rel.parts
-    if len(parts) == 1:
-        return "(root)"
-    if parts[0] == "src" and len(parts) >= 4:
-        return "/".join(parts[:3])
-    if parts[0] in ("src", "internal", "cmd", "pkg", "admin", "frontend", "web", "agent", "tools", "scripts"):
-        if len(parts) >= 3:
-            if parts[1] == "src" and len(parts) >= 4:
-                return "/".join(parts[:3])
-            return "/".join(parts[:2])
-        return parts[0]
-    return parts[0]
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+
+def _norm_exts(values: object, key: str) -> frozenset[str]:
+    if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+        raise ConfigError(f".codemap.json: '{key}' must be a list of non-empty extension strings")
+    out = set()
+    for raw in values:
+        ext = raw.strip().lower()
+        out.add(ext if ext.startswith(".") else f".{ext}")
+    return frozenset(out)
+
+
+def _norm_str_list(values: object, key: str) -> tuple[str, ...]:
+    if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+        raise ConfigError(f".codemap.json: '{key}' must be a list of non-empty strings")
+    return tuple(v.strip() for v in values)
+
+
+def load_config(repo: Path, cli_max_lines: int | None) -> CodemapConfig:
+    cfg_path = repo / ".codemap.json"
+    cfg = CodemapConfig()
+    if cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"failed to parse {cfg_path.name}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ConfigError(".codemap.json must contain a JSON object")
+        allowed = {
+            "max_lines", "exclude", "entrypoints", "shared_globs",
+            "extra_code_extensions", "ignore_unknown_extensions",
+        }
+        unknown = sorted(set(data) - allowed)
+        if unknown:
+            raise ConfigError(f".codemap.json: unsupported key(s): {', '.join(unknown)}")
+        if "max_lines" in data:
+            val = data["max_lines"]
+            if not isinstance(val, int) or isinstance(val, bool) or val < 20:
+                raise ConfigError(".codemap.json: 'max_lines' must be an integer >= 20")
+            cfg.max_lines = val
+        if "exclude" in data:
+            cfg.exclude = _norm_str_list(data["exclude"], "exclude")
+        if "entrypoints" in data:
+            cfg.entrypoints = _norm_str_list(data["entrypoints"], "entrypoints")
+        if "shared_globs" in data:
+            cfg.shared_globs = _norm_str_list(data["shared_globs"], "shared_globs")
+        if "extra_code_extensions" in data:
+            cfg.extra_code_extensions = _norm_exts(data["extra_code_extensions"], "extra_code_extensions")
+        if "ignore_unknown_extensions" in data:
+            cfg.ignore_unknown_extensions = _norm_exts(data["ignore_unknown_extensions"], "ignore_unknown_extensions")
+    if cli_max_lines is not None:
+        if cli_max_lines < 20:
+            raise ConfigError("--max-lines must be >= 20")
+        cfg.max_lines = cli_max_lines
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Git & Enumeration (Strict, Null-Safe, Zero False-Green)
+# ---------------------------------------------------------------------------
+
+
+def _run_git(repo: Path, *args: str, binary: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=not binary,
+        check=False,
+    )
 
 
 def project_name(repo: Path) -> str:
-    """Project name for the map title.
-
-    In a linked worktree the folder name is a local scratch name, not the project: resolve the shared
-    git dir back to the primary checkout so a map refreshed from a worktree never publishes that name.
-    A primary checkout, a plain directory or a sub-directory keeps its own name.
-    """
+    """Resolve primary repo name (linked child worktree safe)."""
     if not (repo / ".git").is_file():
         return repo.name
-    p = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False
-    )
-    raw = p.stdout.strip()
+    p = _run_git(repo, "rev-parse", "--git-common-dir")
+    raw = (p.stdout or "").strip()
     if p.returncode != 0 or not raw:
         return repo.name
     common = Path(raw)
@@ -168,143 +376,1152 @@ def project_name(repo: Path) -> str:
     return common.name.removesuffix(".git") or repo.name
 
 
-def generate_codemap(repo: Path, max_lines: int = 160) -> str:
+def list_sibling_worktrees(repo: Path) -> list[dict[str, str]]:
+    p = _run_git(repo, "worktree", "list", "--porcelain")
+    if p.returncode != 0 or not p.stdout:
+        return []
+    resolved_self = repo.resolve()
+    siblings: list[dict[str, str]] = []
+    cur: dict[str, str] = {}
+    for line in p.stdout.splitlines() + [""]:
+        if not line.strip():
+            if cur.get("worktree"):
+                try:
+                    wt_path = Path(cur["worktree"]).resolve()
+                except OSError:
+                    wt_path = Path(cur["worktree"])
+                if wt_path != resolved_self:
+                    siblings.append({
+                        "name": wt_path.name,
+                        "branch": cur.get("branch", cur.get("HEAD", "")[:12]),
+                    })
+            cur = {}
+            continue
+        k, _, v = line.partition(" ")
+        cur[k] = v.strip()
+    return siblings
+
+
+def enumerate_files(repo: Path) -> tuple[list[Path], bool, bool, bool, list[dict[str, str]]]:
+    """Return (files, is_git, has_head, empty_head_root, sibling_worktrees)."""
+    in_git = _run_git(repo, "rev-parse", "--is-inside-work-tree").returncode == 0
+    if in_git:
+        has_head = _run_git(repo, "rev-parse", "--verify", "--quiet", "HEAD").returncode == 0
+        if has_head:
+            cached_p = _run_git(repo, "ls-files", "--cached", "-z", binary=True)
+            cached = [b.decode("utf-8", "surrogateescape") for b in cached_p.stdout.split(b"\x00") if b]
+            if not cached:
+                # NEVER fall back to os.walk on a git repo with an empty HEAD!
+                return [], True, True, True, list_sibling_worktrees(repo)
+            all_p = _run_git(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z", binary=True)
+            raw_paths = [b.decode("utf-8", "surrogateescape") for b in all_p.stdout.split(b"\x00") if b]
+            seen: set[str] = set()
+            out: list[Path] = []
+            for rel_str in sorted(raw_paths):
+                if rel_str in seen or rel_str == "docs/CODEMAP.md":
+                    continue
+                seen.add(rel_str)
+                cand = repo / rel_str
+                # Filter out worktree-deleted files and directories/submodules
+                if cand.is_file():
+                    out.append(cand)
+            return out, True, True, False, []
+    # Non-git directory or unborn HEAD (fresh git init with 0 commits)
+    out = []
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = sorted(d for d in dirs if d not in WALK_PRUNE_DIRS)
+        for fn in sorted(files):
+            if fn == ".git":
+                continue
+            cand = Path(root) / fn
+            try:
+                if cand.relative_to(repo).as_posix() == "docs/CODEMAP.md":
+                    continue
+            except ValueError:
+                continue
+            if cand.is_file():
+                out.append(cand)
+    return out, in_git, False, False, []
+
+
+# ---------------------------------------------------------------------------
+# Extractors (Python AST, Godot Dedicated, Table-Driven Regex)
+# ---------------------------------------------------------------------------
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(x for x in items if x))
+
+
+def extract_py_symbols(text: str) -> list[str]:
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    syms = [
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not node.name.startswith("_")
+    ]
+    return _dedupe(syms)
+
+
+def extract_regex_symbols(text: str, patterns: tuple[re.Pattern[str], ...], skip_private: bool = True) -> list[str]:
+    syms: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        for pat in patterns:
+            m = pat.match(line) or pat.match(stripped)
+            if m:
+                name = next((g for g in m.groups() if g), "")
+                if name and (not skip_private or not name.startswith("_")) and not name.startswith("."):
+                    syms.append(name)
+                    break
+    return _dedupe(syms)
+
+
+def extract_gd_symbols(text: str) -> list[str]:
+    cls: list[str] = []
+    sigs: list[str] = []
+    funcs: list[str] = []
+    extends = ""
+    for line in text.splitlines():
+        if m := GD_CLASS_RE.match(line):
+            cls.append(m.group(1))
+        elif m := GD_EXTENDS_RE.match(line):
+            extends = m.group(1).strip('"')
+        elif m := GD_SIGNAL_RE.match(line):
+            sigs.append(f"sig:{m.group(1)}")
+        elif m := GD_FUNC_RE.match(line):
+            fn = m.group(1)
+            if not fn.startswith("_"):
+                funcs.append(fn)
+    out = cls + funcs + sigs
+    if not out and extends:
+        out = [f"extends:{extends}"]
+    return _dedupe(out)
+
+
+def extract_tscn_symbols(text: str) -> list[str]:
+    syms: list[str] = []
+    for line in text.splitlines():
+        if m := TSCN_ROOT_RE.match(line):
+            root_name, root_type = m.group(1), m.group(2) or "Node"
+            syms.append(f"root:{root_name}({root_type})")
+        elif m := TSCN_EXT_GD_RE.match(line):
+            syms.append(f"script:{Path(m.group(1)).name}")
+    return _dedupe(syms)
+
+
+def extract_tres_symbols(text: str) -> list[str]:
+    syms: list[str] = []
+    for line in text.splitlines()[:10]:
+        if m := TRES_HEAD_RE.match(line):
+            attrs = dict(ATTR_RE.findall(m.group(1)))
+            if attrs.get("script_class"):
+                syms.append(attrs["script_class"])
+            if attrs.get("type"):
+                syms.append(attrs["type"])
+            break
+    return _dedupe(syms)
+
+
+def extract_gdshader_symbols(text: str) -> list[str]:
+    syms: list[str] = []
+    for line in text.splitlines():
+        if m := SHADER_TYPE_RE.match(line):
+            syms.append(f"shader:{m.group(1)}")
+        elif m := SHADER_UNIFORM_RE.match(line):
+            syms.append(f"u:{m.group(1)}")
+        elif m := SHADER_FUNC_RE.match(line.strip()):
+            syms.append(m.group(1))
+    return _dedupe(syms)
+
+
+def parse_project_godot(text: str) -> tuple[list[str], str, list[tuple[str, str]]]:
+    """Return (symbols, main_scene_rel, [(autoload_name, autoload_rel_path), ...])."""
+    section = ""
+    main_scene = ""
+    autoloads: list[tuple[str, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if "=" not in line:
+            continue
+        k, v = (p.strip() for p in line.split("=", 1))
+        val = v.strip('"')
+        if section == "application" and k == "run/main_scene":
+            main_scene = val.removeprefix("res://")
+        elif section == "autoload":
+            clean = val.lstrip("*").removeprefix("res://")
+            if k and clean:
+                autoloads.append((k, clean))
+    syms: list[str] = []
+    if main_scene:
+        syms.append(f"main:{Path(main_scene).name}")
+    syms.extend(f"autoload:{name}" for name, _ in autoloads)
+    return _dedupe(syms), main_scene, autoloads
+
+
+def parse_export_presets(text: str) -> list[str]:
+    syms: list[str] = []
+    for line in text.splitlines():
+        if m := EXPORT_PRESET_NAME_RE.match(line.strip()):
+            syms.append(f"preset:{m.group(1)}")
+    return _dedupe(syms) or ["export-presets"]
+
+
+def _detect_shebang(path: Path) -> str | None:
+    """Return 'py', 'sh', or None. Raises OSError on unreadable files."""
+    with path.open("rb") as fh:
+        raw = fh.readline(180)
+    if b"\x00" in raw or not raw.startswith(b"#!"):
+        return None
+    first = raw.decode("utf-8", errors="replace").strip()
+    if "python" in first:
+        return "py"
+    if any(sh in first for sh in ("bash", "/sh", " sh", "zsh")):
+        return "sh"
+    return None
+
+
+def _matches_any_glob(rel_str: str, name: str, globs: tuple[str, ...]) -> bool:
+    for pat in globs:
+        clean = pat.rstrip("/")
+        if fnmatch.fnmatch(rel_str, pat) or fnmatch.fnmatch(name, pat):
+            return True
+        if rel_str == clean or rel_str.startswith(clean + "/"):
+            return True
+        if pat.endswith("/**"):
+            prefix = pat[:-3].rstrip("/")
+            if rel_str == prefix or rel_str.startswith(prefix + "/"):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 4-Bucket Scanner & Invariant Enforcement
+# ---------------------------------------------------------------------------
+
+
+def _build_spec_for_name(name: str) -> tuple[str, tuple[re.Pattern[str], ...]] | None:
+    if name in BUILD_SPECS:
+        return BUILD_SPECS[name]
+    if name.startswith("Dockerfile."):
+        return BUILD_SPECS["Dockerfile"]
+    return None
+
+
+def scan_repo(repo: Path, config: CodemapConfig) -> ScanResult:
     repo = repo.resolve()
     name = project_name(repo)
-    files = git_tracked_files(repo)
+    files, is_git, has_head, empty_head_root, sibling_worktrees = enumerate_files(repo)
 
-    groups: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
-    shared_helpers: list[tuple[str, list[str]]] = []
+    parsed: list[SourceItem] = []
+    fallback: list[SourceItem] = []
+    excluded: Counter[str] = Counter()
+    uncovered: list[dict[str, str]] = []
     entrypoints: list[str] = []
+    shared_map: dict[str, list[str]] = {}
+    godot_main_scenes: list[str] = []
+    godot_autoloads: list[tuple[str, str]] = []
+    expected_source_paths: set[str] = set()
 
-    for f in sorted(files):
-        if not f.is_file():
-            continue
+    for path in files:
         try:
-            rel = f.relative_to(repo)
+            rel = path.relative_to(repo)
         except ValueError:
             continue
-        if any(part in IGNORE_DIRS for part in rel.parts[:-1]):
-            continue
         rel_str = rel.as_posix()
-        if TEST_RE.search(rel_str) or TEST_RE.search(rel.name):
+        fname = rel.name
+        lower_name = fname.lower()
+        ext = rel.suffix.lower()
+
+        # --- Bucket 3: High-priority structural exclusions ---
+        if lower_name.endswith(".import") or lower_name.endswith(".uid"):
+            excluded["godot_sidecars"] += 1
+            continue
+        if config.exclude and _matches_any_glob(rel_str, fname, config.exclude):
+            excluded["config_excluded"] += 1
+            continue
+        if any(part in IGNORE_DIRS for part in rel.parts[:-1]):
+            excluded["ignored_dirs"] += 1
+            continue
+        if TEST_RE.search(rel_str) or TEST_RE.search(fname):
+            excluded["tests"] += 1
+            continue
+        if fname.startswith("."):
+            excluded["dotfiles"] += 1
             continue
 
-        kind = detect_script_kind(f)
-        if kind == "py":
-            syms = extract_py_symbols(f)
-        elif kind == "go":
-            syms = extract_go_symbols(f)
-        elif kind == "js":
-            syms = extract_js_symbols(f)
-        elif kind == "sh":
-            syms = extract_sh_symbols(f)
-        else:
-            continue
+        # --- Check recognized source / build files BEFORE general docs/metadata exclusions ---
+        build_spec = _build_spec_for_name(fname)
+        is_special_godot = lower_name in ("project.godot", "export_presets.cfg")
+        is_known_source = (
+            is_special_godot
+            or build_spec is not None
+            or ext in KNOWN_SOURCE_EXTS
+            or ext in config.extra_code_extensions
+        )
 
-        low = rel_str.lower()
-        if rel.name in (
-            "main.py", "__main__.py", "app.py", "server.py", "main.go",
-            "cli.py", "index.ts", "layout.tsx", "install.sh",
-        ):
-            entrypoints.append(rel_str)
-        if (
-            syms
-            and any(
-                k in low
-                for k in ("util", "helper", "common", "shared", "lib/", "core_", "guard", "client", "store", "db")
+        if not is_known_source:
+            if fname in METADATA_NAMES or (ext == "" and fname.upper() in METADATA_NAMES):
+                excluded["metadata"] += 1
+                continue
+            if lower_name in LOCK_NAMES:
+                excluded["lock_and_config"] += 1
+                continue
+            if ext in DOCS_AND_CONFIG_EXTS:
+                excluded["docs_and_config"] += 1
+                continue
+            if ext in MEDIA_AND_BINARY_EXTS:
+                excluded["media_and_binary"] += 1
+                continue
+            if ext in config.ignore_unknown_extensions:
+                excluded["config_ignored_ext"] += 1
+                continue
+
+        # --- Bucket 1 (Parsed) or Bucket 2 (Fallback) or Bucket 4 (Uncovered on error) ---
+        try:
+            if lower_name == "project.godot":
+                expected_source_paths.add(rel_str)
+                text = path.read_text(encoding="utf-8")
+                syms, main_scene, autoloads = parse_project_godot(text)
+                entrypoints.append(rel_str)
+                if main_scene:
+                    godot_main_scenes.append(main_scene)
+                godot_autoloads.extend(autoloads)
+                parsed.append(SourceItem(rel_str, "godot", "parsed", "parsed:godot", syms))
+                continue
+
+            if lower_name == "export_presets.cfg":
+                expected_source_paths.add(rel_str)
+                text = path.read_text(encoding="utf-8")
+                syms = parse_export_presets(text)
+                entrypoints.append(rel_str)
+                parsed.append(SourceItem(rel_str, "godot", "parsed", "parsed:godot", syms))
+                continue
+
+            if ext == ".res":
+                expected_source_paths.add(rel_str)
+                with path.open("rb") as fh:
+                    hdr = fh.read(64)
+                syms = ["RSRC"] if hdr.startswith((b"RSRC", b"RSCC")) else ["binary-res"]
+                parsed.append(SourceItem(rel_str, "res", "parsed", "parsed:res", syms))
+                continue
+
+            if ext == ".py":
+                expected_source_paths.add(rel_str)
+                text = path.read_text(encoding="utf-8")
+                syms = extract_py_symbols(text)
+                parsed.append(SourceItem(rel_str, "py", "parsed", "parsed:py", syms))
+                continue
+
+            if ext in (".gd", ".tscn", ".tres", ".gdshader", ".gdshaderinc"):
+                expected_source_paths.add(rel_str)
+                text = path.read_text(encoding="utf-8")
+                if ext == ".gd":
+                    lang, syms = "gd", extract_gd_symbols(text)
+                elif ext == ".tscn":
+                    lang, syms = "tscn", extract_tscn_symbols(text)
+                elif ext == ".tres":
+                    lang, syms = "tres", extract_tres_symbols(text)
+                else:
+                    lang, syms = "gdshader", extract_gdshader_symbols(text)
+                parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", syms))
+                continue
+
+            if ext in EXT_REGISTRY:
+                expected_source_paths.add(rel_str)
+                lang, patterns = EXT_REGISTRY[ext]
+                text = path.read_text(encoding="utf-8")
+                syms = extract_regex_symbols(text, patterns)
+                parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", syms))
+                continue
+
+            if build_spec is not None:
+                expected_source_paths.add(rel_str)
+                lang, patterns = build_spec
+                text = path.read_text(encoding="utf-8")
+                syms = extract_regex_symbols(text, patterns, skip_private=False)
+                parsed.append(SourceItem(rel_str, lang, "parsed", f"parsed:{lang}", syms))
+                continue
+
+            # Extensionless shebang check (e.g. bin/f-codemap, bin/f-check)
+            if ext == "":
+                shebang_lang = _detect_shebang(path)
+                if shebang_lang == "py":
+                    expected_source_paths.add(rel_str)
+                    text = path.read_text(encoding="utf-8")
+                    parsed.append(SourceItem(rel_str, "py", "parsed", "parsed:py", extract_py_symbols(text)))
+                    continue
+                if shebang_lang == "sh":
+                    expected_source_paths.add(rel_str)
+                    text = path.read_text(encoding="utf-8")
+                    parsed.append(SourceItem(rel_str, "sh", "parsed", "parsed:sh", extract_regex_symbols(text, SH_PATTERNS)))
+                    continue
+
+            # Unknown extension / extra_code_extensions -> binary sniff vs Bucket 2 fallback
+            with path.open("rb") as fh:
+                sample = fh.read(4096)
+            if b"\x00" in sample and ext not in config.extra_code_extensions:
+                excluded["media_and_binary"] += 1
+                continue
+            if ext in config.extra_code_extensions:
+                expected_source_paths.add(rel_str)
+            tag = f"unknown:{ext or '(noext)'}"
+            fallback.append(SourceItem(rel_str, tag, "fallback", f"fallback:{tag}", []))
+        except (OSError, UnicodeDecodeError) as exc:
+            uncovered.append({"path": rel_str, "reason": f"{type(exc).__name__}: {exc}"})
+
+    # Post-scan invariant check: every expected source file must enter indexed set
+    indexed = parsed + fallback
+    indexed_by_rel = {item.rel: item for item in indexed}
+    uncovered_paths = {u["path"] for u in uncovered}
+    for exp_rel in sorted(expected_source_paths):
+        if exp_rel not in indexed_by_rel and exp_rel not in uncovered_paths:
+            uncovered.append({"path": exp_rel, "reason": "candidate source failed to enter indexed set"})
+
+    # Promote entrypoints & shared helpers
+    for main_sc in godot_main_scenes:
+        if main_sc in indexed_by_rel:
+            entrypoints.append(main_sc)
+        elif main_sc:
+            entrypoints.append(main_sc)
+    for item in indexed:
+        low = item.rel.lower()
+        fname = Path(item.rel).name
+        if fname in ENTRYPOINT_NAMES or (config.entrypoints and _matches_any_glob(item.rel, fname, config.entrypoints)):
+            entrypoints.append(item.rel)
+        is_shared = (
+            (
+                item.symbols
+                and any(k in low for k in SHARED_HINTS)
+                and not any(bad in fname.lower() for bad in SHARED_EXCLUDE_HINTS)
             )
-            and not any(bad in rel.name.lower() for bad in ("fake", "mock", "memory", "stub"))
-        ):
-            shared_helpers.append((rel_str, syms[:6]))
+            or (config.shared_globs and _matches_any_glob(item.rel, fname, config.shared_globs))
+        )
+        if is_shared:
+            shared_map[item.rel] = list(item.symbols[:6])
 
-        groups[group_key(rel)].append((rel_str, syms))
+    for auto_name, auto_rel in godot_autoloads:
+        existing_syms = shared_map.get(auto_rel, [])
+        item = indexed_by_rel.get(auto_rel)
+        base_syms = list(item.symbols[:5]) if item else []
+        merged = _dedupe([f"autoload:{auto_name}", *existing_syms, *base_syms])
+        shared_map[auto_rel] = merged[:6]
 
-    # Preserve existing manual notes if docs/CODEMAP.md already exists
-    existing_manual = (
-        "<!-- MANUAL_NOTES_START -->\n"
-        "- (Optional: add key data flows, ownership boundaries, or dependency rules here; "
-        "`f-codemap --write` preserves this block verbatim.)\n"
-        "<!-- MANUAL_NOTES_END -->"
+    entrypoints = _dedupe(entrypoints)
+    shared_helpers = sorted(shared_map.items(), key=lambda kv: kv[0])
+
+    # Compute deterministic tree_sha256 over sorted (rel_path, classification)
+    sorted_fp = sorted((item.rel, item.classification) for item in indexed)
+    fp_payload = "\n".join(f"{r}\t{c}" for r, c in sorted_fp).encode("utf-8")
+    tree_sha256 = hashlib.sha256(fp_payload).hexdigest()[:16]
+    langs = sorted({item.lang for item in indexed})
+
+    tracked_total = len(files)
+    # Enforce strict 4-bucket partition invariant
+    bucket_sum = len(parsed) + len(fallback) + sum(excluded.values()) + len(uncovered)
+    if bucket_sum != tracked_total:
+        raise RuntimeError(
+            f"partition invariant violated: tracked_total={tracked_total} != "
+            f"parsed({len(parsed)})+fallback({len(fallback)})+excluded({sum(excluded.values())})+uncovered({len(uncovered)})"
+        )
+
+    return ScanResult(
+        repo=repo,
+        name=name,
+        is_git=is_git,
+        has_head=has_head,
+        empty_head_root=empty_head_root,
+        sibling_worktrees=sibling_worktrees,
+        tracked_total=tracked_total,
+        parsed=parsed,
+        fallback=fallback,
+        excluded_breakdown=dict(sorted(excluded.items())),
+        uncovered=uncovered,
+        entrypoints=entrypoints,
+        shared_helpers=shared_helpers,
+        tree_sha256=tree_sha256,
+        langs=langs,
     )
-    out_file = repo / "docs" / "CODEMAP.md"
-    if out_file.exists():
-        m = MANUAL_RE.search(out_file.read_text(encoding="utf-8", errors="replace"))
-        if m:
-            existing_manual = m.group(1)
 
-    lines: list[str] = [
-        f"# {name} — Architecture & Helper Map (CODEMAP)",
+
+# ---------------------------------------------------------------------------
+# Anti-Destruction Inspection of Existing docs/CODEMAP.md
+# ---------------------------------------------------------------------------
+
+
+def parse_meta_line(line: str) -> dict[str, object] | None:
+    m = META_RE.match(line.strip())
+    if not m:
+        return None
+    return {
+        "schema": int(m.group(1)),
+        "source_count": int(m.group(2)),
+        "parsed_count": int(m.group(3)),
+        "fallback_count": int(m.group(4)),
+        "excluded_count": int(m.group(5)),
+        "uncovered_count": int(m.group(6)),
+        "tree_sha256": m.group(7),
+        "langs": m.group(8),
+    }
+
+
+def inspect_existing_codemap(path: Path) -> ExistingMapInfo:
+    if not path.is_file():
+        return ExistingMapInfo(exists=False, guard_state="missing", guard_detail="docs/CODEMAP.md does not exist")
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    info = ExistingMapInfo(exists=True, raw_text=raw, line_count=len(lines))
+
+    # Extract meta comment if present anywhere outside manual block
+    for line in reversed(lines):
+        parsed_meta = parse_meta_line(line)
+        if parsed_meta is not None:
+            info.meta = parsed_meta
+            break
+
+    # 1. Strict marker integrity check
+    raw_start_hits = raw.count(MANUAL_START)
+    raw_end_hits = raw.count(MANUAL_END)
+    start_lines = [i for i, ln in enumerate(lines) if ln.strip() == MANUAL_START]
+    end_lines = [i for i, ln in enumerate(lines) if ln.strip() == MANUAL_END]
+
+    if raw_start_hits == 0 and raw_end_hits == 0:
+        if any("<!-- INDEX_START -->" in ln or ln.startswith("## ") for ln in lines):
+            info.guard_state = "project-managed"
+            info.guard_detail = (
+                "existing docs/CODEMAP.md has no MANUAL_NOTES markers (appears custom/project-managed); "
+                "refusing to overwrite"
+            )
+        else:
+            info.guard_state = "broken-markers"
+            info.guard_detail = "missing MANUAL_NOTES_START and MANUAL_NOTES_END markers; refusing to overwrite"
+        return info
+
+    if (
+        raw_start_hits != 1
+        or raw_end_hits != 1
+        or len(start_lines) != 1
+        or len(end_lines) != 1
+    ):
+        info.guard_state = "broken-markers"
+        info.guard_detail = (
+            f"invalid MANUAL_NOTES markers (start={raw_start_hits}/standalone={len(start_lines)}, "
+            f"end={raw_end_hits}/standalone={len(end_lines)}); each marker must appear once on its own line"
+        )
+        return info
+
+    s_idx, e_idx = start_lines[0], end_lines[0]
+    if s_idx >= e_idx:
+        info.guard_state = "broken-markers"
+        info.guard_detail = f"reversed MANUAL_NOTES markers (END at line {e_idx + 1} before START at line {s_idx + 1})"
+        return info
+
+    # Preserve MANUAL_NOTES byte-for-byte (exact slice between standalone marker lines)
+    info.manual_block = "\n".join(lines[s_idx : e_idx + 1])
+
+    # 2. Outside-marker user prose / project-managed map guard
+    section = "header"
+    saw_title = False
+    for idx, ln in enumerate(lines):
+        if s_idx <= idx <= e_idx:
+            continue
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        if stripped in KNOWN_SECTION_HEADERS:
+            section = stripped
+            continue
+        if META_RE.match(stripped):
+            section = "after_meta"
+            continue
+        if section == "header":
+            if not saw_title and KNOWN_TITLE_RE.match(stripped):
+                saw_title = True
+                continue
+            if stripped.startswith(("> **Purpose**:", "> **Refresh**:", "> **Coverage**:")):
+                continue
+        elif section == "## 2. Entrypoints":
+            if stripped.startswith("- `") or stripped.startswith("- *("):
+                continue
+        elif section in (
+            "## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)",
+            "## 4. Module Index (Directory -> Representative Files & Symbols)",
+        ):
+            if stripped.startswith("|"):
+                continue
+        # Anything else outside MANUAL_NOTES is user-owned prose or a project-managed map!
+        info.guard_state = "project-managed"
+        info.guard_detail = (
+            f"unrecognized outside-marker content at line {idx + 1} ({stripped[:80]!r}); "
+            "move custom notes inside MANUAL_NOTES_START..END or docs/codemap/ before running f-codemap"
+        )
+        return info
+
+    if not saw_title:
+        info.guard_state = "project-managed"
+        info.guard_detail = "existing docs/CODEMAP.md does not match f-codemap title format; refusing to overwrite"
+        return info
+
+    info.guard_state = "ok"
+    return info
+
+
+# ---------------------------------------------------------------------------
+# Adaptive Grouping & Budget-Safe Renderer (NEVER Truncates MANUAL_NOTES)
+# ---------------------------------------------------------------------------
+
+
+def compute_groups(items: list[SourceItem]) -> dict[str, list[SourceItem]]:
+    top_counts: Counter[str] = Counter()
+    top_has_subdirs: set[str] = set()
+    for item in items:
+        parts = Path(item.rel).parts
+        if len(parts) >= 2:
+            top_counts[parts[0]] += 1
+        if len(parts) >= 3:
+            top_has_subdirs.add(parts[0])
+
+    common_two_level = {"src", "internal", "cmd", "pkg", "admin", "frontend", "web", "agent", "tools", "scripts"}
+    groups: dict[str, list[SourceItem]] = defaultdict(list)
+    for item in items:
+        parts = Path(item.rel).parts
+        if len(parts) == 1:
+            key = "(root)"
+        elif parts[0] == "src" and len(parts) >= 4:
+            key = "/".join(parts[:3])
+        elif parts[0] in common_two_level and len(parts) >= 3:
+            key = "/".join(parts[:3]) if (parts[1] == "src" and len(parts) >= 4) else "/".join(parts[:2])
+        elif parts[0] in top_has_subdirs and top_counts[parts[0]] > 12 and len(parts) >= 3:
+            key = "/".join(parts[:2])
+        else:
+            key = parts[0]
+        groups[key].append(item)
+    return groups
+
+
+def _format_area_count(items: list[SourceItem]) -> str:
+    label_counts: Counter[str] = Counter()
+    build_langs = {"make", "docker", "just", "godot"}
+    for item in items:
+        if item.lang.startswith("unknown:"):
+            lbl = item.lang.removeprefix("unknown:")
+        elif item.lang in build_langs:
+            lbl = item.lang
+        else:
+            lbl = f".{item.lang}"
+        label_counts[lbl] += 1
+    if len(label_counts) == 1:
+        lbl, cnt = next(iter(label_counts.items()))
+        return f"{cnt} ({lbl})"
+    top = ", ".join(f"{c} {e}" for e, c in label_counts.most_common(2))
+    if len(label_counts) > 2:
+        top += ", ..."
+    return f"{len(items)} ({top})"
+
+
+def _format_coverage_line(scan: ScanResult) -> str:
+    if scan.excluded_breakdown:
+        top_exc = ", ".join(
+            f"{k}={v}" for k, v in sorted(scan.excluded_breakdown.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        )
+        if len(scan.excluded_breakdown) > 4:
+            top_exc += ", ..."
+        exc_part = f"{scan.excluded_count} excluded [{top_exc}]"
+    else:
+        exc_part = "0 excluded"
+    return (
+        f"> **Coverage**: {scan.source_count} source(s) "
+        f"({scan.parsed_count} parsed, {scan.fallback_count} fallback, {exc_part}, {scan.uncovered_count} uncovered) "
+        f"· langs: {scan.langs_csv}"
+    )
+
+
+def _format_meta_footer(scan: ScanResult) -> str:
+    return (
+        f"<!-- CODEMAP_META schema={SCHEMA_VERSION} source_count={scan.source_count} "
+        f"parsed_count={scan.parsed_count} fallback_count={scan.fallback_count} "
+        f"excluded_count={scan.excluded_count} uncovered_count={scan.uncovered_count} "
+        f"tree_sha256={scan.tree_sha256} langs={scan.langs_csv} -->"
+    )
+
+
+def render_codemap(scan: ScanResult, manual_block: str, max_lines: int) -> str:
+    manual_lines = manual_block.splitlines()
+    header = [
+        f"# {scan.name} — Architecture & Helper Map (CODEMAP)",
         "",
         "> **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.",
-        "> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).",
+        f"> **Refresh**: `f-codemap . --write` (verify with `f-codemap . --check`; strict <={max_lines} lines).",
+        _format_coverage_line(scan),
         "",
         "## 1. Manual Architecture Notes",
-        *existing_manual.splitlines(),
+        *manual_lines,
         "",
     ]
+    index_header = [
+        "## 4. Module Index (Directory -> Representative Files & Symbols)",
+        "| Area | Files | Key Files & Symbols |",
+        "|---|---:|---|",
+    ]
+    footer = ["", _format_meta_footer(scan)]
 
-    if entrypoints:
-        lines.append("## 2. Entrypoints")
-        for ep in entrypoints[:12]:
-            lines.append(f"- `{ep}`")
-        lines.append("")
+    # Minimum mandatory lines: header (incl. full MANUAL_NOTES) + index header + 1 index row + footer
+    min_required = len(header) + len(index_header) + 1 + len(footer)
+    if min_required > max_lines:
+        raise GuardError(
+            "over-budget",
+            f"MANUAL_NOTES ({len(manual_lines)} lines) plus mandatory headers/footer require at least "
+            f"{min_required} lines, exceeding max_lines={max_lines}; refusing to truncate MANUAL_NOTES. "
+            "Move deep notes to docs/codemap/ or raise max_lines in .codemap.json.",
+        )
 
-    if shared_helpers:
-        lines.append("## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)")
-        lines.append("| Module | Exported Symbols |")
-        lines.append("|---|---|")
-        for p, syms in shared_helpers[:18]:
-            lines.append(f"| `{p}` | `{', '.join(syms)}` |")
-        lines.append("")
-
-    lines.append("## 4. Module Index (Directory -> Representative Files & Symbols)")
-    lines.append("| Area | Files | Key Files & Symbols |")
-    lines.append("|---|---:|---|")
-
-    budget = max(5, max_lines - len(lines) - 1)
+    indexed = scan.parsed + scan.fallback
+    groups = compute_groups(indexed)
     sorted_groups = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-    for idx, (g, items) in enumerate(sorted_groups):
-        if idx >= budget - 1 and len(sorted_groups) > budget:
-            rest = len(sorted_groups) - idx
-            lines.append(f"| *(remaining {rest} smaller dirs)* | — | Inspect with `ls` / `rg` as needed |")
-            break
-        top_files = sorted(items, key=lambda x: (-len(x[1]), x[0]))[:4]
-        parts = []
-        for fpath, syms in top_files:
-            short = Path(fpath).name
-            if syms:
-                parts.append(f"`{short}` ({', '.join(syms[:4])})")
-            else:
-                parts.append(f"`{short}`")
-        lines.append(f"| `{g}` | {len(items)} | {'; '.join(parts)} |")
 
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-    return "\n".join(lines) + "\n"
+    # Budget allocation: reserve at least min(len(sorted_groups) or 1, 6) rows for Module Index
+    remaining = max_lines - (len(header) + len(index_header) + len(footer))
+    min_index_rows = min(max(len(sorted_groups), 1), 6)
+    avail_for_optional = max(0, remaining - min_index_rows)
+
+    ep_lines: list[str] = []
+    if scan.entrypoints and avail_for_optional >= 3:
+        cap = min(len(scan.entrypoints), 12, avail_for_optional - 2)
+        if cap > 0:
+            ep_lines.append("## 2. Entrypoints")
+            for ep in scan.entrypoints[:cap]:
+                ep_lines.append(f"- `{ep}`")
+            ep_lines.append("")
+            avail_for_optional -= len(ep_lines)
+
+    sh_lines: list[str] = []
+    if scan.shared_helpers and avail_for_optional >= 5:
+        cap = min(len(scan.shared_helpers), 18, avail_for_optional - 4)
+        if cap > 0:
+            sh_lines.append("## 3. Shared Modules & Reusable Helpers (Check Before Writing New Helpers)")
+            sh_lines.append("| Module | Exported Symbols |")
+            sh_lines.append("|---|---|")
+            for rel_p, syms in scan.shared_helpers[:cap]:
+                sh_lines.append(f"| `{rel_p}` | `{', '.join(syms)}` |")
+            sh_lines.append("")
+            avail_for_optional -= len(sh_lines)
+
+    index_budget = max_lines - (len(header) + len(ep_lines) + len(sh_lines) + len(index_header) + len(footer))
+    index_rows: list[str] = []
+    if not sorted_groups:
+        index_rows.append("| *(no source files yet)* | 0 | Add source files and re-run `f-codemap . --write` |")
+    else:
+        for idx, (g, items) in enumerate(sorted_groups):
+            if idx >= index_budget - 1 and len(sorted_groups) > index_budget:
+                rest = len(sorted_groups) - idx
+                rest_files = sum(len(v) for _, v in sorted_groups[idx:])
+                index_rows.append(
+                    f"| *(remaining {rest} smaller dirs)* | {rest_files} | Inspect with `ls` / `rg` as needed |"
+                )
+                break
+            top_files = sorted(items, key=lambda it: (-len(it.symbols), it.rel))[:4]
+            parts = []
+            for item in top_files:
+                short = Path(item.rel).name
+                if item.symbols:
+                    parts.append(f"`{short}` ({', '.join(item.symbols[:4])})")
+                else:
+                    parts.append(f"`{short}`")
+            index_rows.append(f"| `{g}` | {_format_area_count(items)} | {'; '.join(parts)} |")
+
+    lines = header + ep_lines + sh_lines + index_header + index_rows + footer
+    assert len(lines) <= max_lines, f"rendered {len(lines)} lines > {max_lines}"
+    rendered = "\n".join(lines) + "\n"
+    assert manual_block in rendered, "MANUAL_NOTES must survive rendering byte-for-byte"
+    return rendered
 
 
-def main() -> int:
+# ---------------------------------------------------------------------------
+# Check, Doctor & Reversible Out-of-Tree Upgrade
+# ---------------------------------------------------------------------------
+
+
+def evaluate_codemap(
+    repo: Path, config: CodemapConfig, *, allow_empty: bool = False
+) -> tuple[ScanResult, ExistingMapInfo, dict[str, object]]:
+    scan = scan_repo(repo, config)
+    map_path = repo / "docs" / "CODEMAP.md"
+    existing = inspect_existing_codemap(map_path)
+
+    state = "v2-fresh"
+    ok = True
+    reason = "docs/CODEMAP.md is v2 and matches the current source tree"
+    remediation = ""
+
+    if scan.empty_head_root and not allow_empty:
+        ok = False
+        state = "empty-head-root"
+        wt_hint = ""
+        if scan.sibling_worktrees:
+            names = ", ".join(f"{w['name']} ({w['branch']})" for w in scan.sibling_worktrees)
+            wt_hint = f"; active sibling worktree(s): {names}"
+        reason = f"git HEAD has 0 tracked files (refusing os.walk fallback){wt_hint}"
+        remediation = "run f-codemap inside an active worktree, or pass --allow-empty for an intentionally empty repo"
+    elif not existing.exists:
+        ok = False
+        state = "missing"
+        reason = "docs/CODEMAP.md is missing"
+        remediation = "f-codemap . --write --allow-empty" if scan.source_count == 0 else "f-codemap . --write"
+    elif existing.guard_state != "ok":
+        ok = False
+        state = existing.guard_state
+        reason = existing.guard_detail
+        remediation = "fix MANUAL_NOTES markers or move custom outside prose into MANUAL_NOTES / docs/codemap/"
+    elif existing.line_count > config.max_lines:
+        ok = False
+        state = "over-budget"
+        reason = f"docs/CODEMAP.md has {existing.line_count} lines (budget <= {config.max_lines})"
+        remediation = "f-codemap . --write (or move deep notes to docs/codemap/ / raise max_lines in .codemap.json)"
+    elif existing.meta is None or int(existing.meta["schema"]) < SCHEMA_VERSION:
+        ok = False
+        state = "legacy-v1"
+        reason = "docs/CODEMAP.md is legacy v1 (missing CODEMAP_META schema=2 footer)"
+        remediation = "f-codemap . --upgrade --dry-run && f-codemap . --upgrade"
+    elif scan.uncovered_count > 0:
+        ok = False
+        state = "uncovered"
+        offending = ", ".join(u["path"] for u in scan.uncovered[:5])
+        reason = f"{scan.uncovered_count} uncovered candidate source file(s): {offending}"
+        remediation = "fix unreadable/invalid source files or exclude non-source files in .codemap.json"
+    elif scan.source_count == 0 and not allow_empty:
+        ok = False
+        state = "empty-source-tree"
+        reason = "0 source files detected (pass --allow-empty for a brand-new 0-source scaffold)"
+        remediation = "f-codemap . --check --allow-empty (until first source file is added)"
+    elif (
+        existing.meta["tree_sha256"] != scan.tree_sha256
+        or int(existing.meta["source_count"]) != scan.source_count
+        or int(existing.meta["uncovered_count"]) != 0
+    ):
+        ok = False
+        state = "stale"
+        reason = (
+            f"source tree drifted (map={existing.meta['tree_sha256']}/{existing.meta['source_count']} "
+            f"vs live={scan.tree_sha256}/{scan.source_count})"
+        )
+        remediation = "f-codemap . --write"
+
+    report: dict[str, object] = {
+        "ok": ok,
+        "state": state,
+        "reason": reason,
+        "remediation": remediation,
+        "repo": scan.name,
+        "schema": SCHEMA_VERSION,
+        "max_lines": config.max_lines,
+        "line_count": existing.line_count,
+        "tracked_total": scan.tracked_total,
+        "source_count": scan.source_count,
+        "parsed_count": scan.parsed_count,
+        "fallback_count": scan.fallback_count,
+        "excluded_count": scan.excluded_count,
+        "excluded_breakdown": scan.excluded_breakdown,
+        "uncovered_count": scan.uncovered_count,
+        "uncovered": scan.uncovered[:20],
+        "tree_sha256": scan.tree_sha256,
+        "langs": scan.langs,
+        "empty_head_root": scan.empty_head_root,
+        "sibling_worktrees": scan.sibling_worktrees,
+    }
+    return scan, existing, report
+
+
+def _check_repo_wiring(repo: Path) -> dict[str, object]:
+    agents = repo / "AGENTS.md"
+    agents_state = "missing"
+    if agents.is_file():
+        text = agents.read_text(encoding="utf-8", errors="replace")
+        has_map = "CODEMAP.md" in text and "f-codemap" in text
+        agents_state = "configured" if has_map else "missing-codemap-rule"
+
+    hook_state = "not-git"
+    p = _run_git(repo, "rev-parse", "--git-common-dir")
+    if p.returncode == 0 and p.stdout.strip():
+        common = Path(p.stdout.strip())
+        if not common.is_absolute():
+            common = (repo / common).resolve()
+        hook = common / "hooks" / "pre-commit"
+        if hook.is_symlink():
+            target = os.readlink(hook)
+            hook_state = "f-pre-commit" if "f-pre-commit" in target and hook.exists() else "custom-symlink"
+        elif hook.is_file():
+            hook_text = hook.read_text(encoding="utf-8", errors="replace")
+            hook_state = "f-pre-commit" if "f-pre-commit" in hook_text else "custom-hook"
+        else:
+            hook_state = "missing"
+
+    return {
+        "agents_md": agents_state,
+        "pre_commit_hook": hook_state,
+        "f_codemap_bin": shutil.which("f-codemap") is not None or (Path(__file__).resolve().is_file()),
+    }
+
+
+def _backup_root(repo: Path) -> Path:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    p = _run_git(repo, "rev-parse", "--git-dir")
+    if p.returncode == 0 and p.stdout.strip():
+        gitdir = Path(p.stdout.strip())
+        if not gitdir.is_absolute():
+            gitdir = (repo / gitdir).resolve()
+        base = gitdir / "codemap-backups"
+    else:
+        state_home = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+        repo_hash = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[:12]
+        base = state_home / "f-team" / "codemap-backups" / repo_hash
+    cand = base / ts
+    suffix = 1
+    while cand.exists():
+        cand = base / f"{ts}-{suffix}"
+        suffix += 1
+    return cand
+
+
+def _agents_needs_codemap_rule(agents_path: Path) -> tuple[bool, str, str]:
+    if not agents_path.is_file():
+        new_text = "# AGENTS.md\n" + AGENTS_SNIPPET
+        return True, "", new_text
+    old_text = agents_path.read_text(encoding="utf-8", errors="replace")
+    if "CODEMAP.md" in old_text and "f-codemap" in old_text:
+        return False, old_text, old_text
+    sep = "" if old_text.endswith("\n") else "\n"
+    return True, old_text, old_text + sep + AGENTS_SNIPPET
+
+
+def run_write_or_upgrade(
+    repo: Path,
+    config: CodemapConfig,
+    *,
+    is_upgrade: bool,
+    dry_run: bool,
+    with_agents: bool,
+    allow_empty: bool,
+) -> int:
+    scan = scan_repo(repo, config)
+    if scan.empty_head_root and not allow_empty:
+        wt_msg = ""
+        if scan.sibling_worktrees:
+            names = ", ".join(f"{w['name']} ({w['branch']})" for w in scan.sibling_worktrees)
+            wt_msg = f" Active sibling worktree(s): {names}."
+        print(
+            f"ERROR [empty-head-root]: git HEAD has 0 tracked files (refusing os.walk fallback).{wt_msg} "
+            "Run inside an active worktree or pass --allow-empty.",
+            file=sys.stderr,
+        )
+        return 1
+
+    dst = repo / "docs" / "CODEMAP.md"
+    existing = inspect_existing_codemap(dst)
+    if existing.exists and existing.guard_state != "ok":
+        print(f"ERROR [{existing.guard_state}]: {existing.guard_detail}", file=sys.stderr)
+        print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+        return 1
+
+    try:
+        new_content = render_codemap(scan, existing.manual_block, config.max_lines)
+    except GuardError as exc:
+        print(f"ERROR [{exc.state}]: {exc.detail}", file=sys.stderr)
+        print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+        return 1
+
+    map_changed = (not existing.exists) or (existing.raw_text != new_content)
+    agents_path = repo / "AGENTS.md"
+    agents_changed, agents_old, agents_new = (False, "", "")
+    if is_upgrade and with_agents:
+        agents_changed, agents_old, agents_new = _agents_needs_codemap_rule(agents_path)
+
+    if dry_run:
+        if not map_changed and not agents_changed:
+            print("No changes needed (0 diff).")
+            return 0
+        if map_changed:
+            diff = difflib.unified_diff(
+                existing.raw_text.splitlines(keepends=True),
+                new_content.splitlines(keepends=True),
+                fromfile="a/docs/CODEMAP.md" if existing.exists else "/dev/null",
+                tofile="b/docs/CODEMAP.md",
+            )
+            sys.stdout.writelines(diff)
+        if agents_changed:
+            diff = difflib.unified_diff(
+                agents_old.splitlines(keepends=True),
+                agents_new.splitlines(keepends=True),
+                fromfile="a/AGENTS.md" if agents_path.is_file() else "/dev/null",
+                tofile="b/AGENTS.md",
+            )
+            sys.stdout.writelines(diff)
+        return 0
+
+    if not is_upgrade:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(new_content, encoding="utf-8")
+        line_count = len(new_content.splitlines())
+        print(f"Wrote {dst} ({line_count} lines, {len(new_content.encode('utf-8'))} bytes)")
+        return 0
+
+    # --upgrade apply: idempotent if nothing changed
+    if not map_changed and not agents_changed:
+        print("Already up to date (0 diff).")
+        return 0
+
+    backup_dir: Path | None = None
+    restore_cmds: list[str] = []
+    if (map_changed and existing.exists) or (agents_changed and agents_path.is_file()):
+        backup_dir = _backup_root(repo)
+        if map_changed and existing.exists:
+            b_map = backup_dir / "docs" / "CODEMAP.md"
+            b_map.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst, b_map)
+            restore_cmds.append(f"cp {shlex.quote(str(b_map))} {shlex.quote(str(dst))}")
+        if agents_changed and agents_path.is_file():
+            b_agents = backup_dir / "AGENTS.md"
+            b_agents.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(agents_path, b_agents)
+            restore_cmds.append(f"cp {shlex.quote(str(b_agents))} {shlex.quote(str(agents_path))}")
+
+    if map_changed:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(new_content, encoding="utf-8")
+    if agents_changed:
+        agents_path.write_text(agents_new, encoding="utf-8")
+
+    line_count = len(new_content.splitlines())
+    print(f"Upgraded {dst} ({line_count} lines, schema={SCHEMA_VERSION}, {scan.source_count} sources)")
+    if agents_changed:
+        print(f"Updated {agents_path} (appended minimal CODEMAP rule)")
+    if backup_dir is not None:
+        print(f"Backup dir (out-of-tree): {backup_dir}")
+        for cmd in restore_cmds:
+            print(f"Restore: {cmd}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI Entrypoint
+# ---------------------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="f-codemap",
-        description="Generate compact docs/CODEMAP.md (<=160 lines)",
+        description="Universal dynamic docs/CODEMAP.md generator, verifier & reversible upgrader (<=160 lines).",
     )
-    ap.add_argument("repo", nargs="?", default=".", help="Repository path")
-    ap.add_argument("--write", action="store_true", help="Write directly to <repo>/docs/CODEMAP.md")
-    ap.add_argument("--max-lines", type=int, default=160)
-    args = ap.parse_args()
+    ap.add_argument("repo", nargs="?", default=".", help="Repository path (default: .)")
+    ap.add_argument("--write", action="store_true", help="Write <repo>/docs/CODEMAP.md (with anti-destruction guards)")
+    ap.add_argument("--check", action="store_true", help="Verify docs/CODEMAP.md freshness, coverage and invariants")
+    ap.add_argument("--doctor", action="store_true", help="Read-only diagnostic of map status, coverage and repo wiring")
+    ap.add_argument("--upgrade", action="store_true", help="Safely upgrade docs/CODEMAP.md with out-of-tree backup")
+    ap.add_argument("--dry-run", action="store_true", help="Preview unified diff for --upgrade without writing")
+    ap.add_argument("--with-agents", action="store_true", help="With --upgrade, append minimal CODEMAP rule to AGENTS.md if absent")
+    ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON for --check or --doctor")
+    ap.add_argument("--allow-empty", action="store_true", help="Allow 0-source / empty-HEAD repos in --check or --write")
+    ap.add_argument("--max-lines", type=int, default=None, help="Maximum line budget (default: .codemap.json or 160)")
+    args = ap.parse_args(argv)
 
+    modes = sum(bool(x) for x in (args.write, args.check, args.doctor, args.upgrade))
+    if modes > 1:
+        ap.error("choose at most one of --write, --check, --doctor, --upgrade")
+    if (args.dry_run or args.with_agents) and not args.upgrade:
+        ap.error("--dry-run and --with-agents require --upgrade")
+    if args.json and not (args.check or args.doctor):
+        ap.error("--json requires --check or --doctor")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     repo = Path(args.repo).resolve()
-    content = generate_codemap(repo, max_lines=args.max_lines)
-    line_count = len(content.splitlines())
+    if not repo.is_dir():
+        print(f"f-codemap: not a directory: {args.repo}", file=sys.stderr)
+        return 2
+    try:
+        config = load_config(repo, args.max_lines)
+    except ConfigError as exc:
+        print(f"f-codemap: {exc}", file=sys.stderr)
+        return 2
 
-    if args.write:
-        dst = repo / "docs" / "CODEMAP.md"
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(content, encoding="utf-8")
-        print(f"Wrote {dst} ({line_count} lines, {len(content.encode('utf-8'))} bytes)")
-    else:
-        sys.stdout.write(content)
+    if args.check:
+        _, _, report = evaluate_codemap(repo, config, allow_empty=args.allow_empty)
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            status = "PASS" if report["ok"] else "FAIL"
+            print(
+                f"[f-codemap --check] {status} ({report['state']}): {report['reason']} "
+                f"[tracked={report['tracked_total']} parsed={report['parsed_count']} "
+                f"fallback={report['fallback_count']} excluded={report['excluded_count']} "
+                f"uncovered={report['uncovered_count']}]"
+            )
+            if report["remediation"]:
+                print(f"Remediation: {report['remediation']}")
+        return 0 if report["ok"] else 1
+
+    if args.doctor:
+        _, _, report = evaluate_codemap(repo, config, allow_empty=args.allow_empty)
+        wiring = _check_repo_wiring(repo)
+        recommendations: list[str] = []
+        if not report["ok"] and report["remediation"]:
+            recommendations.append(str(report["remediation"]))
+        if wiring["agents_md"] != "configured":
+            recommendations.append("f-codemap . --upgrade --with-agents (or add docs/CODEMAP.md rule to AGENTS.md)")
+        if wiring["pre_commit_hook"] not in ("f-pre-commit", "not-git"):
+            recommendations.append("f-hooks install --repo . (installs f-pre-commit hook)")
+        doctor_report = {**report, "wiring": wiring, "recommendations": recommendations}
+        if args.json:
+            print(json.dumps(doctor_report, indent=2, ensure_ascii=False))
+        else:
+            print(f"=== f-codemap --doctor ({report['repo']}) ===")
+            print(f"  Map state:  {report['state']} ({'OK' if report['ok'] else 'NEEDS_ACTION'}) — {report['reason']}")
+            print(
+                f"  Coverage:   tracked={report['tracked_total']} | parsed={report['parsed_count']} | "
+                f"fallback={report['fallback_count']} | excluded={report['excluded_count']} | "
+                f"uncovered={report['uncovered_count']}"
+            )
+            if report["excluded_breakdown"]:
+                parts = ", ".join(f"{k}={v}" for k, v in report["excluded_breakdown"].items())
+                print(f"  Excluded:   {parts}")
+            print(f"  Languages:  {', '.join(report['langs']) if report['langs'] else 'none'}")
+            print(f"  AGENTS.md:  {wiring['agents_md']}")
+            print(f"  pre-commit: {wiring['pre_commit_hook']}")
+            if recommendations:
+                print("  Suggested:")
+                for rec in recommendations:
+                    print(f"    - {rec}")
+        return 0
+
+    if args.write or args.upgrade:
+        return run_write_or_upgrade(
+            repo,
+            config,
+            is_upgrade=args.upgrade,
+            dry_run=args.dry_run,
+            with_agents=args.with_agents,
+            allow_empty=args.allow_empty,
+        )
+
+    # Default mode: print generated map to stdout (no writes)
+    scan = scan_repo(repo, config)
+    existing = inspect_existing_codemap(repo / "docs" / "CODEMAP.md")
+    manual_block = existing.manual_block if existing.guard_state == "ok" else DEFAULT_MANUAL_BLOCK
+    try:
+        content = render_codemap(scan, manual_block, config.max_lines)
+    except GuardError as exc:
+        print(f"ERROR [{exc.state}]: {exc.detail}", file=sys.stderr)
+        return 1
+    sys.stdout.write(content)
     return 0
 
 

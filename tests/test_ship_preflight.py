@@ -85,7 +85,14 @@ class PreflightCase(unittest.TestCase):
         self.env = dict(clean_env(self.home, extra_path=self.stubs), GH_STUB_DIR=str(self.gh_dir))
 
         self.git("init", "-q", "-b", "main")
-        self.commit({"README.md": "# demo\n", "run.sh": "#!/bin/sh\necho ok\n"}, "initial commit")
+        (self.repo / "README.md").write_text("# demo\n", encoding="utf-8")
+        (self.repo / "run.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-B", str(REPO_ROOT / "bin" / "f-codemap"), str(self.repo), "--write"],
+            cwd=self.repo, env=self.setup_env, check=True, capture_output=True,
+        )
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "initial commit")
         self.main_sha = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", self.main_sha)  # a remote-tracking ref without any network
         self.git("switch", "-q", "-c", "feat/demo")
@@ -405,6 +412,10 @@ class SecretScanTests(PreflightCase):
 
     def test_repo_local_audit_public_and_gitleaks_failures_block(self) -> None:
         write_exe(self.repo / "scripts" / "audit-public", "#!/bin/sh\nexit 1\n")
+        subprocess.run(
+            [sys.executable, "-B", str(REPO_ROOT / "bin" / "f-codemap"), str(self.repo), "--write"],
+            cwd=self.repo, env=self.setup_env, check=True, capture_output=True,
+        )
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "add audit script")
         write_exe(self.stubs / "gitleaks", "#!/bin/sh\nexit 1\n")
@@ -648,7 +659,13 @@ class GitFailureTests(PreflightCase):
 
 class L2ChecksTests(PreflightCase):
     def test_failing_l2_check_blocks_with_a_redacted_output_tail(self) -> None:
-        self.commit({"broken.sh": "#!/bin/sh\nif then\n"}, "break the shell syntax")
+        (self.repo / "broken.sh").write_text("#!/bin/sh\nif then\n", encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-B", str(REPO_ROOT / "bin" / "f-codemap"), str(self.repo), "--write"],
+            cwd=self.repo, env=self.setup_env, check=True, capture_output=True,
+        )
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "break the shell syntax")
         data = self.report("--local-only", expect=1)
         self.assertEqual(data["checks"]["status"], "FAIL")
         self.assertIn("f-check", data["checks"]["command"])
@@ -717,13 +734,17 @@ class InstallSmokeTests(unittest.TestCase):
             repo.mkdir()
             identity = dict(env, GIT_AUTHOR_NAME="Smoke", GIT_AUTHOR_EMAIL="smoke@localhost",
                             GIT_COMMITTER_NAME="Smoke", GIT_COMMITTER_EMAIL="smoke@localhost")
-            for argv in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "initial"],
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=identity, check=True)
+            (repo / "run.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            subprocess.run(["f-codemap", str(repo), "--write"], cwd=repo, env=identity, check=True, capture_output=True)
+            for argv in (["add", "-A"], ["commit", "-q", "-m", "initial"],
                          ["switch", "-q", "-c", "feat/smoke"], ["commit", "-q", "--allow-empty", "-m", "work"]):
                 subprocess.run(["git", *argv], cwd=repo, env=identity, capture_output=True, text=True, check=True)
             smoke = cli("--local-only", "--repo", str(repo), "--json")
             self.assertEqual(smoke.returncode, 0, smoke.stdout + smoke.stderr)
             data = json.loads(smoke.stdout)
             self.assertEqual((data["mode"], data["result"], data["base"]["ref"], data["base"]["ahead"]), ("local-only", "PASS", "main", 1))
+            self.assertEqual(data["codemap"]["status"], "PASS")
             self.assertEqual(data["checks"]["status"], "PASS", "the installed f-check sits next to the installed preflight")
 
             doctor = json.loads(subprocess.run(["f-verify", "--json"], env=env, cwd=home, capture_output=True, text=True, check=False).stdout)

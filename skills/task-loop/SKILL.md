@@ -72,7 +72,7 @@ Whenever an agent pauses for human approval or a decision, write like a **real c
 > **Scope**: Applies to **Online Store** — reply if you want this saved as a standing policy (`f-decide put`).
 
 ## 3. Scope Lock, Engineering Craft & Root Hygiene (`spec` -> `dev`)
-- **Codemap First**: Read `docs/CODEMAP.md` (<=160 lines; refresh via `f-codemap . --write` only when adding/moving modules) before grepping blindly.
+- **Codemap First**: Read `docs/CODEMAP.md` (<=160 lines; refresh via `f-codemap . --write` and verify via `f-codemap . --check` when adding/deleting/renaming modules; spec in [`docs/CODEMAP-SPEC.md`](../../docs/CODEMAP-SPEC.md)) before grepping blindly.
 - **Reuse First & Rule of Three**: Check `docs/CODEMAP.md` and adjacent helpers before writing new utilities. Keep 1–2 repetitions simple; extract a shared abstraction on the 3rd repetition or for critical invariants.
 - **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); SSOT schemas/enums; Boy Scout dead-code cleanup.
 - **Root Hygiene & Pattern B**: Work inside isolated child worktrees (`$HOME/workspaces/<project>/`); place scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute `FTEAM_PROTECTED_ROOTS`; never leak machine-local paths/names into Git repos.
@@ -107,10 +107,10 @@ Whenever an agent pauses for human approval or a decision, write like a **real c
 
 ## 5. 3-Stage 0-Token L2, Same-SHA Direct Squash Merge & Closure Loop
 - **3-Stage 0-Token L2**:
-  1. `f-pre-commit` (<2s on commit: staged lint, syntax, secret guard)
-  2. `f-check <dir>` (full stack lint + typecheck before opening PR)
+  1. `f-pre-commit` (<2s on commit: staged lint, syntax, secret guard, and `f-codemap . --check` on source A/D/R + staged `docs/CODEMAP.md`)
+  2. `f-check <dir>` (full stack lint, typecheck, and `f-codemap . --check` before opening PR; set `FTEAM_SKIP_CODEMAP=1` only as an explicit visible opt-out)
   3. `.github/workflows/ci.yml` (clean-room remote CI gate)
-- **0-Token Review Preflight**: before any review reasoning, `f-ship-preflight --pr <N>` (or `f-ship-preflight --local-only`) pins the `HEAD SHA`, diff stat, dirty state, secret / personal-path scan, L2 result and, in remote PR mode, the PR head and CI checks.
+- **0-Token Review Preflight**: before any review reasoning, `f-ship-preflight --pr <N>` (or `f-ship-preflight --local-only`) pins the `HEAD SHA`, diff stat, dirty state, secret / personal-path scan, dedicated `codemap` gate (`f-codemap --check --json`, deduped in `f-check`), L2 result and, in remote PR mode, the PR head and CI checks.
 - **Auto-Relay Chains**: Queue later slices behind earlier ones with `f-task-sync add <project> "PR-2: <title>" --after <pr1_id>`; closing the parent relays the waiting child automatically.
 - **Default Sequential Slicing**: `C0 / C1 / overlapping-file C2` run sequentially; multi-module `C2/C3` with mutually exclusive files lock `File Ownership Matrix` -> 2–3 isolated worktrees -> read-only Verifier (max 2 fix loops on `HIGH` defects).
 - **Same-SHA Approval & Direct Squash Merge**: Once the **exact same `head SHA`** has Independent Review `SHIP` + applicable final gate (`Architect` / `UI-Director`) + CI green:

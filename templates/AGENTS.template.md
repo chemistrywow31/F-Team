@@ -5,7 +5,7 @@
 
 ## 1. Stack & Local Commands
 - Stack: `{{STACK}}`
-- Architecture map (read first; refresh on module changes): `docs/CODEMAP.md` (`f-codemap . --write`, <=160 lines)
+- Architecture map (read first; refresh on module add/delete/rename): `docs/CODEMAP.md` (`f-codemap . --write` & `f-codemap . --check`, <=160 lines)
 - Pre-PR L2 lint / typecheck: `f-check .`
 - Core smoke test (happy path + high-risk failures): `<replace with project test command>`
 

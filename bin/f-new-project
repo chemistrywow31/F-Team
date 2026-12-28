@@ -6,7 +6,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: f-new-project <project-name> [--root DIR] [--stack python|node|go] [--gh-repo owner/repo]" >&2
+  echo "Usage: f-new-project <project-name> [--root DIR] [--stack auto|python|node|go|godot|mixed] [--gh-repo owner/repo]" >&2
   exit 2
 }
 
@@ -54,7 +54,7 @@ if ! printf '%s' "$NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
 fi
 
 ROOT="${FTEAM_WORKSPACE_ROOT:-${HOME}/workspace}"
-STACK="python"
+STACK="auto"
 GH_REPO=""
 
 while [ $# -gt 0 ]; do
@@ -77,8 +77,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$STACK" in
-  python|node|go) ;;
-  *) echo "ERROR: unsupported --stack '$STACK' (choose python, node, or go)" >&2; exit 2 ;;
+  auto|python|node|go|godot|mixed) ;;
+  *) echo "ERROR: unsupported --stack '$STACK' (choose auto, python, node, go, godot, or mixed)" >&2; exit 2 ;;
 esac
 
 BIN_DIR="$(resolve_self_dir)"
@@ -110,7 +110,7 @@ Canonical instructions for all AI agents and contributors (\`CLAUDE.md\` imports
 
 - Stack: \`${STACK}\`
 - Pre-PR check: \`f-check .\`
-- Refresh architecture map: \`f-codemap . --write\`
+- Architecture map (read first; <=160 lines): \`docs/CODEMAP.md\` (refresh: \`f-codemap . --write\`, verify: \`f-codemap . --check\`)
 EOF
   fi
 fi
@@ -124,18 +124,19 @@ if [ ! -f "${TARGET}/CLAUDE.md" ]; then
   fi
 fi
 
-# 4. Starter GitHub Actions CI
-mkdir -p "${TARGET}/.github/workflows"
-if [ ! -f "${TARGET}/.github/workflows/ci.yml" ]; then
-  CI_TPL="${FTEAM_ROOT}/templates/ci-${STACK}.yml"
-  if [ -f "$CI_TPL" ]; then
+# 4. Starter GitHub Actions CI (when a stack-specific template exists)
+CI_TPL="${FTEAM_ROOT}/templates/ci-${STACK}.yml"
+if [ -f "$CI_TPL" ]; then
+  mkdir -p "${TARGET}/.github/workflows"
+  if [ ! -f "${TARGET}/.github/workflows/ci.yml" ]; then
     cp "$CI_TPL" "${TARGET}/.github/workflows/ci.yml"
   fi
 fi
 
-# 5. Initial docs/CODEMAP.md
+# 5. Initial docs/CODEMAP.md v2 + 0-source scaffold check (--allow-empty)
 if [ -x "${BIN_DIR}/f-codemap" ]; then
-  "${BIN_DIR}/f-codemap" "$TARGET" --write >/dev/null || true
+  "${BIN_DIR}/f-codemap" "$TARGET" --write --allow-empty >/dev/null
+  "${BIN_DIR}/f-codemap" "$TARGET" --check --allow-empty >/dev/null
 fi
 
 # 6. Active contract scaffold
@@ -154,4 +155,5 @@ if [ -n "$GH_REPO" ] && command -v gh >/dev/null 2>&1; then
   gh repo edit "$GH_REPO" --delete-branch-on-merge=true || true
 fi
 
-echo "Bootstrapped ${TARGET} (stack=${STACK}, AGENTS.md, CLAUDE.md, CI, docs/CODEMAP.md, ${CONTRACT_FILE})"
+echo "Bootstrapped ${TARGET} (stack=${STACK}, AGENTS.md, CLAUDE.md, docs/CODEMAP.md, ${CONTRACT_FILE})"
+echo "Note: 0-source scaffold verified with 'f-codemap . --check --allow-empty'; once you add your first source file, run 'f-codemap . --write' and 'f-codemap . --check'."

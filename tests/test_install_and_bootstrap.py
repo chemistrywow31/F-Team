@@ -137,11 +137,16 @@ class TestInstallAndBootstrap(unittest.TestCase):
             git("config", "user.email", "dev@example.com")
             git("config", "user.name", "F-Team Test")
             (repo / "app.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            subprocess.run(
+                [sys.executable, "-B", str(REPO_ROOT / "bin" / "f-codemap"), str(repo), "--write"],
+                check=True,
+                capture_output=True,
+            )
             git("add", ".")
             git("commit", "-m", "initial commit")
             main_sha = git("rev-parse", "HEAD")
 
-            # Verify f-check passes on clean python repo
+            # Verify f-check passes on clean python repo with fresh CODEMAP
             chk = subprocess.run(["bash", str(F_CHECK), str(repo)], capture_output=True, text=True, check=True)
             self.assertIn("f-check PASS", chk.stdout)
 

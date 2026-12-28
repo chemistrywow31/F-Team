@@ -1,7 +1,8 @@
 # F-Team — Architecture & Helper Map (CODEMAP)
 
 > **Purpose**: Read this map before editing to locate modules and reusable helpers in one pass.
-> **Refresh**: `f-codemap . --write` (run only when adding/moving modules or helpers; strict <=160 lines).
+> **Refresh**: `f-codemap . --write` (verify with `f-codemap . --check`; strict <=160 lines).
+> **Coverage**: 19 source(s) (19 parsed, 0 fallback, 96 excluded [ignored_dirs=49, docs_and_config=23, tests=20, dotfiles=2, ...], 0 uncovered) · langs: py,sh
 
 ## 1. Manual Architecture Notes
 <!-- MANUAL_NOTES_START -->
@@ -32,6 +33,8 @@
 ## 4. Module Index (Directory -> Representative Files & Symbols)
 | Area | Files | Key Files & Symbols |
 |---|---:|---|
-| `bin` | 17 | `f-hooks` (repo_root, config_home, state_home, default_pointer); `f-hook-lifecycle` (config_path, read_config_env, get_setting, readonly_mode); `f-ship-preflight` (PreflightError, OfflineViolation, Shell, first_line); `f-memory-distill-bg` (DecideValidationError, load_worker_state, save_worker_state, record_audit) |
-| `(root)` | 1 | `install.sh` (record_version, usage, run_step, link_item) |
-| `lib` | 1 | `distill_core.py` (repo_root, read_version, home_dir, config_root) |
+| `bin` | 17 (12 .py, 5 .sh) | `f-hooks` (repo_root, config_home, state_home, default_pointer); `f-hook-lifecycle` (config_path, read_config_env, get_setting, readonly_mode); `f-ship-preflight` (PreflightError, OfflineViolation, Shell, first_line); `f-codemap` (ConfigError, GuardError, CodemapConfig, SourceItem) |
+| `(root)` | 1 (.sh) | `install.sh` (record_version, usage, run_step, link_item) |
+| `lib` | 1 (.py) | `distill_core.py` (repo_root, read_version, home_dir, config_root) |
+
+<!-- CODEMAP_META schema=2 source_count=19 parsed_count=19 fallback_count=0 excluded_count=96 uncovered_count=0 tree_sha256=c38b09e4ad5612a4 langs=py,sh -->

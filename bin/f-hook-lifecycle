@@ -80,6 +80,9 @@ DEFAULT_HANDOFF_PCT = 40
 TAIL_BYTES = 512 * 1024
 POST_TOOL_THROTTLE_SEC = 20
 OPEN_STATES = ("running", "review", "decision", "ready", "waiting", "blocked", "draft")
+CODEMAP_META_RE = re.compile(
+    r"^<!-- CODEMAP_META schema=(\d+) source_count=(\d+)\b.*?\blangs=([^\s]+) -->$"
+)
 
 
 def config_path() -> str:
@@ -119,30 +122,68 @@ def state_root() -> Path:
     return Path(STATE_DIR) / "f-team" / "hooks"
 
 
-def detect_project(cwd: str) -> str:
-    """Project slug = basename of the primary checkout (works inside linked worktrees)."""
+def detect_repo_root(cwd: str) -> Path | None:
+    """Locate the enclosing git worktree root in O(1) stat steps (zero subprocesses)."""
     try:
         cur = Path(cwd).resolve()
     except OSError:
-        return ""
+        return None
     for d in (cur, *cur.parents):
         marker = d / ".git"
-        if marker.is_dir():
-            return d.name
-        if marker.is_file():
-            try:
-                text = marker.read_text(encoding="utf-8", errors="replace").strip()
-            except OSError:
-                return d.name
-            if text.startswith("gitdir:"):
-                gitdir = text.split(":", 1)[1].strip()
-                parts = Path(gitdir).parts
-                if ".git" in parts:
-                    idx = len(parts) - 1 - parts[::-1].index(".git")
-                    if idx >= 1:
-                        return parts[idx - 1]
-            return d.name
-    return ""
+        if marker.is_dir() or marker.is_file():
+            return d
+    return None
+
+
+def detect_project(cwd: str) -> str:
+    """Project slug = basename of the primary checkout (works inside linked worktrees)."""
+    root = detect_repo_root(cwd)
+    if root is None:
+        return ""
+    marker = root / ".git"
+    if marker.is_dir():
+        return root.name
+    if marker.is_file():
+        try:
+            text = marker.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return root.name
+        if text.startswith("gitdir:"):
+            gitdir = text.split(":", 1)[1].strip()
+            parts = Path(gitdir).parts
+            if ".git" in parts:
+                idx = len(parts) - 1 - parts[::-1].index(".git")
+                if idx >= 1:
+                    return parts[idx - 1]
+    return root.name
+
+
+def codemap_session_hint(cwd: str) -> str:
+    """O(1) single-file CODEMAP status peek (<5ms; NEVER runs git ls-files or scans the repo)."""
+    root = detect_repo_root(cwd)
+    if root is None:
+        return ""
+    cmap = root / "docs" / "CODEMAP.md"
+    if not cmap.is_file():
+        return "- Code Map: docs/CODEMAP.md is missing -> generate with `f-codemap . --write` before broad scanning."
+    try:
+        with cmap.open("rb") as fh:
+            raw = fh.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        return "- Code Map: docs/CODEMAP.md is unreadable -> inspect and run `f-codemap . --doctor`."
+    for line in reversed(raw.splitlines()):
+        m = CODEMAP_META_RE.match(line.strip())
+        if m:
+            schema, sources, langs = int(m.group(1)), m.group(2), m.group(3)
+            if schema >= 2:
+                return (
+                    f"- Code Map: docs/CODEMAP.md is v{schema} ({sources} sources, langs={langs}) -> "
+                    "read before editing; run `f-codemap . --check` after module add/delete/rename."
+                )
+    return (
+        "- Code Map: docs/CODEMAP.md is legacy-v1 (no schema=2 fingerprint) -> "
+        "read before editing; preview upgrade with `f-codemap . --upgrade --dry-run`."
+    )
 
 
 def open_backlog(db_path: Path, project: str, limit: int = 3) -> tuple[int, list[tuple[str, str, str]]]:
@@ -206,6 +247,9 @@ def build_session_reminder(cwd: str, cfg: dict[str, str]) -> str:
     )
     if roots:
         lines.append(f"- Protected roots (no stray files, scratch dirs or manual worktrees): {roots}")
+    cmap_hint = codemap_session_hint(cwd)
+    if cmap_hint:
+        lines.append(cmap_hint)
     if session_start_distill_reminder is not None:
         try:
             lines.extend(session_start_distill_reminder(Path(HOME), cfg, cfg_root=Path(CONFIG_DIR) / "f-team"))

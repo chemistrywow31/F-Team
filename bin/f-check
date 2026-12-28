@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
-# f-check — Unified pre-PR L2 lint/typecheck wrapper for any repository or worktree.
-# Auto-detects Go, Python, Node/Frontend, and Shell scripts so every runner executes
-# the same zero-guesswork quality gate before opening a PR.
+# f-check — Unified pre-PR L2 lint/typecheck/codemap wrapper for any repository or worktree.
+# Auto-detects Go, Python, Node/Frontend, Shell scripts, and Universal Code Map (f-codemap)
+# so every runner executes the same zero-guesswork quality gate before opening a PR.
 set -euo pipefail
 
 export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
+
+resolve_self_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+SELF_DIR="$(resolve_self_dir)"
 
 TARGET="${1:-.}"
 cd "$TARGET"
@@ -77,6 +90,43 @@ if [ "${#sh_files[@]}" -gt 0 ]; then
   echo "[L2/Shell] bash -n (${#sh_files[@]} script(s))"
   bash -n "${sh_files[@]}"
   ran=1
+fi
+
+# 5. Universal Code Map freshness & coverage gate (zero false green on non-standard stacks)
+if [ "${FTEAM_PREFLIGHT_CODEMAP_DONE:-0}" = "1" ]; then
+  ran=1
+elif [ "${FTEAM_SKIP_CODEMAP:-0}" = "1" ]; then
+  echo "[L2/Codemap] SKIPPED (FTEAM_SKIP_CODEMAP=1)"
+else
+  CODEMAP_BIN=""
+  if [ -x "./bin/f-codemap" ]; then
+    CODEMAP_BIN="./bin/f-codemap"
+  elif [ -x "${SELF_DIR}/f-codemap" ]; then
+    CODEMAP_BIN="${SELF_DIR}/f-codemap"
+  elif command -v f-codemap >/dev/null 2>&1; then
+    CODEMAP_BIN="$(command -v f-codemap)"
+  fi
+
+  if [ -n "$CODEMAP_BIN" ]; then
+    should_check_codemap=0
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      if git ls-files --cached --others --exclude-standard 2>/dev/null | head -n 1 | grep -q .; then
+        should_check_codemap=1
+      elif [ -f docs/CODEMAP.md ]; then
+        should_check_codemap=1
+      elif [ "$(git worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)" -gt 1 ]; then
+        should_check_codemap=1
+      fi
+    elif find . -maxdepth 3 -type f -not -path '*/.git/*' 2>/dev/null | head -n 1 | grep -q .; then
+      should_check_codemap=1
+    fi
+
+    if [ "$should_check_codemap" = "1" ]; then
+      echo "[L2/Codemap] f-codemap . --check"
+      "$CODEMAP_BIN" . --check
+      ran=1
+    fi
+  fi
 fi
 
 if [ "$ran" = "0" ]; then
