@@ -127,13 +127,16 @@ Quota fallback order when a runner or tier is exhausted:
 2. **Same model, lower effort** — building C0/C1 only; never for review, never for C3.
 3. **Park the task**: `update <id> waiting --wait-for "quota reset <time>" --next "<resume step>"` and move to the next ready task.
 
-Never review with a weaker tier than the builder, and never silently downgrade. Use `xhigh` effort only when a task is stuck after normal effort. Paired: record and read quota and per-task model plans with `tt-track quota set <harness> --state <ok|low|exhausted|unknown> --until <time>`, `tt-track quota check`, `tt-track model show <id>` and `tt-track model set <id> <spec|dev|ship> --harness <h> --model <m> --effort <e>`.
+When quota is tight or unknown, shed optional background inference, non-essential schedules, and parallel multi-attempt runs first — set `FTEAM_BG_DISTILL=0` to disable background distillation (distinct from `FTEAM_MEMORY_DISTILL_NUDGE=0`, which only silences the handoff prompt) and use existing switches rather than assuming cross-provider live cost metering or automatic load-shedding; if remaining capacity cannot cover required work, explicitly park the task in `waiting`.
+
+**Independent review is never downgraded**: never review with a weaker tier than the builder, and never silently downgrade. Use `xhigh` effort only when a task is stuck after normal effort. Paired: record and read quota and per-task model plans with `tt-track quota set <harness> --state <ok|low|exhausted|unknown> --until <time>`, `tt-track quota check`, `tt-track model show <id>` and `tt-track model set <id> <spec|dev|ship> --harness <h> --model <m> --effort <e>`.
 
 ## 5. 40% Context Handoff
 
 1. Freeze scope in a contract of at most 60 lines at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` ([template](../templates/pattern-b/active/CONTRACT-TEMPLATE.md)).
-2. At about 40% context (the lifecycle hook reminds you on runners that expose transcript usage to hooks — Claude Code, and Codex when its hook input carries the transcript path; elsewhere follow guardrail rule 4): commit to the feature branch and update `Handoff State` — `Last Runner`, `Branch / Head SHA`, `Checks Run`, `NOT_RUN`, `Next Exact Step`, `Blocker`.
-3. `f-task-sync update <id> --next "<next exact step>"`.
+2. After a safe stopping point, open a fresh session with a short handoff whenever you switch to an unrelated topic, hand off (the next runner does not need prior verbose output), or approach ~40% context — a session-window indicator unrelated to subscription quota; the lifecycle hook only reminds (on runners exposing transcript usage: Claude Code, and Codex when hook input carries the transcript path; elsewhere follow guardrail rule 4) and never resets the chat automatically. Commit to the feature branch and update only the tail `Handoff State` of the existing contract (keep <=60 lines; never create a second handoff file or weekly digest) — `Last Runner`, `Branch / Head SHA`, `Checks Run`, `NOT_RUN`, `Next Exact Step`, `Blocker` — recording results and unverified (`NOT_RUN`) status in place.
+3. Point the tracker to the contract and next exact step only, e.g. `f-task-sync update T1 --contract "active/demo/export.md" --next "只核對跨日日期"` (paired: `tt-sync update` with the same flags; the example assumes both sides share one workspace root — in practice pass a path resolvable by both sides).
+   Keep long specs, verified results, and unverified status in the contract; append only short in-place notes (`--append-note`) and never paste full specs or test logs into `--note` / `--append-note`.
 4. The next session reads only `AGENTS.md` + `docs/CODEMAP.md` + the contract + `git log -n 5`. When the contract and Git disagree, Git wins.
 
 At handoff and task close, use [`memory-distill`](../skills/memory-distill/SKILL.md) for durable, verified decisions and lessons. The first handoff reminder includes one prompt unless `FTEAM_MEMORY_DISTILL_NUDGE=0`. Preview recent transcripts with `f-memory-distill --dry-run`.
@@ -157,6 +160,8 @@ Claude-format transcripts do not record the window, so an unconfigured extended-
 - Default to sequential vertical PR slices. Register all slices up front and chain them: `add ... --after <previous_id>`. Queued slices sit in `waiting` and become `ready` automatically when their prerequisite closes — by `update <id> done`, by `reconcile` (PR merged) or by `archive-stale`; each of those prints the woken ids as `"relayed"`, and a slice is woken once. A slice woken because its prerequisite was archived says so in its next action: confirm it is still needed before starting.
 - Parallelise only disjoint modules: lock a `File Ownership Matrix` in the contract, fan out 2–3 isolated worktrees, then run one read-only verifier.
 - After each merge: `f-verify-merge` -> `f-gc` -> `update <id> done --sha <merge_sha>` -> start the slice that was just relayed. Do not wait for a prompt.
+- **Lean scripting & repeat-fix habit**: on a second identical correction, eliminate the root cause first (fix the error source, add a failing check, or add one line to an existing skill if judgment is still required); only on a third repetition of a deterministic operation (fixed input, rules, and output) evaluate an existing command or small script, recording which manual step it replaces and when to retire/remove it.
+- **Honest script failures**: when a script fails, report the failure with the reproducible input; never silently re-run an LLM to patch around it or claim success.
 
 ## 7. Multi-Agent Dispatch, Review and SRE
 
