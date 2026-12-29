@@ -5,7 +5,7 @@ description: Lean Flow B market research and product planning for personal softw
 
 # Product Discovery (Lean Flow B)
 
-Token-budgeted zero-to-one discovery designed for solo builders and small teams (~$200/month single-account AI budget). Produces concrete engineering decisions rather than bloated slide decks.
+Token-budgeted zero-to-one discovery designed for solo builders and small teams (disciplined quota usage without tying you to any single AI subscription plan). Produces concrete engineering decisions rather than bloated slide decks.
 
 ## Steps
 
@@ -35,7 +35,7 @@ Token-budgeted zero-to-one discovery designed for solo builders and small teams 
    - Present the 1-page brief for the Owner to approve scope once (`GO` / MVP boundary).
    - Distill any durable architectural preferences into `f-decide put`.
    - Once approved:
-     1. Bootstrap a Pattern B portable repo via `f-new-project <project-slug> --stack <python|node|go> [--gh-repo <owner>/<slug>]`.
+     1. Bootstrap a Pattern B portable repo locally via `f-new-project <project-slug> --stack <python|node|go|auto|godot|mixed>` (only `python`, `node`, and `go` generate language CI templates; `auto`, `godot`, and `mixed` omit language-specific CI templates). If the remote GitHub repository already exists, optionally append `--gh-repo <owner>/<slug>` to enable auto-delete-branch-on-merge via `gh` (it does not create the remote repo).
      2. Freeze the <=60-line active contract (`active/<project-slug>/mvp.md`).
      3. Register the vertical PR slices via `f-task-sync add <project-slug> "<title>" --stage spec --complexity <C1|C2|C3>` (chain later slices with `--after <previous_id>`; refine an already-registered unstarted slice with `f-task-sync update <id> --append-note "..."` instead of adding a duplicate).
      4. Hand off to `<project-slug>-Lead` to run `spec -> dev -> test -> review -> deploy -> done` autonomously.

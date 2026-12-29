@@ -1,6 +1,6 @@
 ---
 name: ship-review
-description: Portable, runner-agnostic pull request review and safe-ship gate for Claude Code, Codex, Antigravity and Grok CLI. Runs the 0-token f-ship-preflight first, reviews one pinned 40-char HEAD SHA in an independent read-only session by C1/C2/C3 tier, answers VERDICT SHIP, NEEDS_WORK or BLOCKED (only HIGH findings, failed required CI, leaks or faked tests block; everything else is ADVISORY) and prints the exact same-SHA squash merge, merge verification and cleanup commands. Its --local-only mode for confidential or no-push repositories uses zero network, zero gh and zero push. Use when asked to review a pull request or a local branch, to ship a change, or when a task reaches the review stage.
+description: Portable, runner-agnostic pull request review and safe-ship gate for Claude Code, Codex, Antigravity and Grok CLI. Runs the 0-token f-ship-preflight first, reviews one pinned 40-char HEAD SHA in an independent read-only session by C1/C2/C3 tier, answers VERDICT SHIP, NEEDS_WORK or BLOCKED (only HIGH findings, failed required CI, leaks or faked tests block; everything else is ADVISORY) and prints the exact same-SHA squash merge, merge verification and cleanup commands. Its --local-only mode keeps the preflight tool itself offline (zero git network, zero gh, zero push; not an OS sandbox for repo scripts). Use when asked to review a pull request or a local branch, to ship a change, or when a task reaches the review stage.
 ---
 
 # Ship Review
@@ -29,8 +29,10 @@ Before reading any diff, collect the facts deterministically:
 
 ```bash
 f-ship-preflight --pr <N>          # remote PR mode; omit --pr to use the pull request of the current branch
-f-ship-preflight --local-only      # local-only mode: no gh, no fetch, no push
+f-ship-preflight --local-only      # local-only mode: tool-level offline (no gh, no fetch, no push)
 ```
+
+> **Boundary of `--local-only`**: `f-ship-preflight --local-only` enforces tool-level offline guardrails inside the preflight tool itself (disables Git network protocols via `GIT_ALLOW_PROTOCOL=none` / `GIT_NO_LAZY_FETCH=1`, sets offline package-tool env vars, and blocks direct `gh` calls). It does **not** apply an OS-level network or filesystem sandbox to arbitrary repository scripts executed during checks (such as `f-check` or a repo-local `audit-public`). Confidential or untrusted repositories still require external read-only and network isolation (or `--skip-checks` when repo scripts must not run).
 
 One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-base; staged / unstaged / untracked files; the diff stat and changed files; a secret and personal-path scan of the added lines and of everything the report itself prints: commit messages, changed paths and ref names (private keys, common API key prefixes, hardcoded home-directory paths, secret file names, plus a repo-local `audit-public` script and `gitleaks` when present, otherwise `NOT_INSTALLED`); the dedicated `codemap` gate (`f-codemap --check --json`, run once and deduped in `f-check`, with explicit non-silent opt-out `FTEAM_SKIP_CODEMAP=1`); the L2 checks (`f-check`); and in remote PR mode the pull request state, URL, `headRefOid` against local HEAD, mergeability and the CI checks. Findings show a rule id and a location, never the matched text; a path, ref or subject that matches a rule is printed as `[withheld: …]`.
 
@@ -63,7 +65,7 @@ One read-only pass prints: the pinned `HEAD SHA`, branch, base ref and merge-bas
 
 **`--local-only` mode**
 
-- **Zero network, zero `gh`, zero `git push`, zero `gh pr create`, zero `gh pr merge`.** Also no `git fetch` or `git pull`, no web lookups about the code, and no pasting of the diff into any external service.
+- **Zero network from the preflight & review workflow, zero `gh`, zero `git push`, zero `gh pr create`, zero `gh pr merge`.** Also no `git fetch` or `git pull`, no web lookups about the code, and no pasting of the diff into any external service. Note that `--local-only` constrains `f-ship-preflight` itself rather than OS-sandboxing arbitrary repository check/test scripts (`f-check` / `audit-public`); keep confidential or untrusted repos inside an external read-only / network-isolated environment.
 - Review `git diff <merge-base>..<HEAD SHA>` against the local base branch only.
 - The report must say `MODE: local-only` and `CI: LOCAL_ONLY_SKIPPED`. Local L2 checks and tests replace remote CI.
 - Never switch to remote PR mode to "get CI"; if a check cannot run locally it is `NOT_RUN`.

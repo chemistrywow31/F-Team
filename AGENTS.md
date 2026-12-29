@@ -27,8 +27,8 @@ Classify every change before editing (any matching criterion upgrades tier):
 ## 3. Verification Commands
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py' -v
-ruff check bin tests templates/sre-webhook/sre-webhook-pusher.py.example templates/sre-webhook/sre-mailbox-enqueue.py.example
-bash -n install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project templates/workstation/backup-workstation.sh.example
+ruff check lib/distill_core.py bin/f-guard-safety.py bin/f-codemap bin/f-gc bin/f-notify bin/f-task-sync bin/f-decide bin/f-memory-distill bin/f-memory-distill-bg bin/f-verify bin/f-hooks bin/f-hook-lifecycle bin/f-ship-preflight templates/sre-webhook/sre-webhook-pusher.py.example templates/sre-webhook/sre-mailbox-enqueue.py.example tests
+for f in install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project templates/workstation/backup-workstation.sh.example; do bash -n "$f"; done
 ./install.sh --dry-run --with-hooks
 ./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
 gitleaks detect --no-git --source . --redact

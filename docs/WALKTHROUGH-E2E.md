@@ -122,7 +122,7 @@ git -C "$HOME/repos/acme-shop" worktree add \
   "$HOME/workspaces/acme-shop/feat-refund-webhook" -b feat/refund-webhook origin/main
 
 cd "$HOME/workspaces/acme-shop/feat-refund-webhook"
-# ... 實作完成後提交：.git/hooks/pre-commit 自動觸發 0-Token f-pre-commit (<2s 掃描 lint、語法與機密檔)
+# ... 實作完成後提交：.git/hooks/pre-commit 自動觸發 0-Token f-pre-commit（快速掃描 lint、語法與機密檔）
 git add src/webhooks/refund.py migrations/004_refund_events.sql tests/test_refund_webhook.py docs/CODEMAP.md
 git commit -m "feat(refund): add HMAC-verified idempotent refund webhook"
 ```
@@ -150,12 +150,12 @@ gh pr create --title "feat(refund): verified idempotent refund webhook" --body "
 
 ---
 
-## Stage 5 — `review`：CC `/ship` + C3 `bot:architect` 終審 → Same-SHA 直接 Squash 合併與清理
+## Stage 5 — `review`：`ship-review`（`f-ship-preflight`）+ C3 `bot:architect` 終審 → Same-SHA 直接 Squash 合併與清理
 
 ```bash
 HEAD_SHA="$(git rev-parse --short HEAD)"   # 例: 8f3c21a9
 f-task-sync update acme-shop-0501-a1b2c3 review --pr 48 --sha "$HEAD_SHA" \
-  --next "Run CC /ship (high) + bot:architect C3 final gate on SHA $HEAD_SHA"
+  --next "Run ship-review (f-ship-preflight, high) + bot:architect C3 final gate on SHA $HEAD_SHA"
 ```
 
 1. **獨立 PR Review**：

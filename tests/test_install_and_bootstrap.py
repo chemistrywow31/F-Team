@@ -207,6 +207,17 @@ class TestInstallAndBootstrap(unittest.TestCase):
             self.assertTrue(wt_dirty.exists(), "dirty worktree must be preserved")
             self.assertIn("feat/unmerged", git("branch", "--list"))
 
+    def test_f_check_catches_syntax_error_in_second_shell_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "a_good.sh").write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
+            (repo / "b_broken.sh").write_text("#!/usr/bin/env bash\nif true; then\n  echo missing_fi\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["FTEAM_SKIP_CODEMAP"] = "1"
+            res = subprocess.run(["bash", str(F_CHECK), str(repo)], env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(res.returncode, 0, "f-check must fail when the 2nd shell script has a syntax error")
+            self.assertIn("b_broken.sh", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,7 +88,9 @@ done < <(find . -maxdepth 2 -name '*.sh' -not -path '*/.git/*' -not -path '*/nod
 
 if [ "${#sh_files[@]}" -gt 0 ]; then
   echo "[L2/Shell] bash -n (${#sh_files[@]} script(s))"
-  bash -n "${sh_files[@]}"
+  for sf in "${sh_files[@]}"; do
+    bash -n "$sf"
+  done
   ran=1
 fi
 

@@ -36,9 +36,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -77,12 +77,14 @@ DEFAULT_MANUAL_BYTES = (
     "- (Optional: add key data flows, ownership boundaries, or dependency rules here; "
     "`f-codemap --write` preserves this block verbatim.)\n"
     f"{MANUAL_END}\n"
-).encode("utf-8")
+).encode()
 
 AGENTS_SNIPPET_LINES = (
     "## Code Map (F-Team)",
-    "- Read `docs/CODEMAP.md` before scanning the repo (`<=160` lines); refresh with "
-    "`f-codemap . --write` and verify with `f-codemap . --check` on module add/delete/rename.",
+    (
+        "- Read `docs/CODEMAP.md` before scanning the repo (`<=160` lines); refresh with "
+        "`f-codemap . --write` and verify with `f-codemap . --check` on module add/delete/rename."
+    ),
 )
 
 IGNORE_DIRS = frozenset({
@@ -694,7 +696,7 @@ def git_read_blobs(repo: Path, specs: list[str]) -> dict[str, bytes | None]:
             raise GitEnumError(f"git cat-file --batch truncated while reading {spec}")
         header = out[pos:nl].decode("utf-8", "replace")
         pos = nl + 1
-        if header.endswith(" missing") or header.endswith(" ambiguous"):
+        if header.endswith((" missing", " ambiguous")):
             result[spec] = None
             continue
         parts = header.rsplit(" ", 2)
@@ -961,7 +963,7 @@ def extract_res_refs(text: str, *, comment_prefix: str = "") -> list[str]:
             if not raw or "\\" in raw or raw.startswith("/"):
                 continue
             norm = posixpath.normpath(raw)
-            if norm in ("", ".") or norm == ".." or norm.startswith("../") or norm.startswith("/"):
+            if norm in ("", ".") or norm == ".." or norm.startswith(("../", "/")):
                 continue
             refs.append(norm)
     return _dedupe(refs)
@@ -1022,19 +1024,17 @@ def _is_res_rescuable_path(rel_str: str, config: CodemapConfig) -> bool:
     fname = rel.name
     lower_name = fname.lower()
     ext = rel.suffix.lower()
-    if lower_name.endswith(".import") or lower_name.endswith(".uid"):
+    if lower_name.endswith((".import", ".uid")):
         return False
     if ext in MEDIA_AND_BINARY_EXTS:
         return False
-    if (
+    return (
         lower_name in ("project.godot", "export_presets.cfg")
         or _build_spec_for_name(fname) is not None
         or ext in KNOWN_SOURCE_EXTS
         or ext in config.extra_code_extensions
         or ext in STRUCTURED_DATA_EXTS
-    ):
-        return True
-    return False
+    )
 
 
 def classify_exclusion_by_path(rel_str: str, config: CodemapConfig) -> str | None:
@@ -1044,7 +1044,7 @@ def classify_exclusion_by_path(rel_str: str, config: CodemapConfig) -> str | Non
     lower_name = fname.lower()
     ext = rel.suffix.lower()
 
-    if lower_name.endswith(".import") or lower_name.endswith(".uid"):
+    if lower_name.endswith((".import", ".uid")):
         return "godot_sidecars"
     if config.exclude and _matches_any_glob(rel_str, fname, config.exclude):
         return "config_excluded"
@@ -2533,7 +2533,7 @@ def _check_repo_wiring(repo: Path) -> dict[str, object]:
 def _backup_root(repo: Path) -> tuple[Path, str]:
     """Return (backup_dir, note) guaranteed strictly inside real gitdir or outside repo working tree (H6a)."""
     repo_res = repo.resolve()
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     note = ""
     p = _run_git(repo, "rev-parse", "--git-dir")
     if p.returncode == 0 and p.stdout.strip():
@@ -2670,20 +2670,19 @@ def run_write_or_upgrade(
             return 1
         # R2-H1: Only allow creating when truly absent (not lexists); any existing file MUST be verified
         # as a valid schema=2 sidecar JSON (unreadable, empty, whitespace-only, code, or unknown schema fail closed!)
-        if os.path.lexists(dst) or sc_exists:
-            if sc_state != "ok":
-                print(
-                    f"ERROR [non-sidecar-target]: {config.sidecar_path} already exists and cannot be verified as a "
-                    f"valid schema={SCHEMA_VERSION} sidecar state file ({sc_detail}).",
-                    file=sys.stderr,
-                )
-                print(
-                    f"Refused to overwrite {config.sidecar_path} (original file preserved byte-for-byte). "
-                    "Inspect .codemap.json and point sidecar_path to a dedicated state file "
-                    "(for example docs/codemap-state.json).",
-                    file=sys.stderr,
-                )
-                return 1
+        if (os.path.lexists(dst) or sc_exists) and sc_state != "ok":
+            print(
+                f"ERROR [non-sidecar-target]: {config.sidecar_path} already exists and cannot be verified as a "
+                f"valid schema={SCHEMA_VERSION} sidecar state file ({sc_detail}).",
+                file=sys.stderr,
+            )
+            print(
+                f"Refused to overwrite {config.sidecar_path} (original file preserved byte-for-byte). "
+                "Inspect .codemap.json and point sidecar_path to a dedicated state file "
+                "(for example docs/codemap-state.json).",
+                file=sys.stderr,
+            )
+            return 1
         old_bytes = sc_raw if sc_exists else b""
         new_bytes = render_sidecar_bytes(scan)
         target_existed = sc_exists
@@ -2732,15 +2731,16 @@ def run_write_or_upgrade(
             return 1
 
         # H7 (b): Existing managed v2 map with --adopt-manual is only allowed when strictly 0 diff (idempotent rerun)
-        if is_upgrade and adopt_manual and existing.guard_state == "ok":
-            if existing.raw_bytes != new_bytes or agents_changed:
-                print(
-                    "ERROR [not-adopt-target]: docs/CODEMAP.md is already a managed v2 map with pending updates; "
-                    "refresh it with `f-codemap . --upgrade` or `f-codemap . --write` (without --adopt-manual).",
-                    file=sys.stderr,
-                )
-                print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
-                return 1
+        if is_upgrade and adopt_manual and existing.guard_state == "ok" and (
+            existing.raw_bytes != new_bytes or agents_changed
+        ):
+            print(
+                "ERROR [not-adopt-target]: docs/CODEMAP.md is already a managed v2 map with pending updates; "
+                "refresh it with `f-codemap . --upgrade` or `f-codemap . --write` (without --adopt-manual).",
+                file=sys.stderr,
+            )
+            print("Refused to modify docs/CODEMAP.md (original file preserved byte-for-byte).", file=sys.stderr)
+            return 1
 
         old_bytes = existing.raw_bytes
         target_existed = existing.exists

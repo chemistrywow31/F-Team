@@ -1,4 +1,4 @@
-# Dr. Egg Four-Pillar Orca Bot SOUL Template
+# Four-Pillar Orca Bot SOUL Template
 
 > **Purpose**: A portable, role-agnostic template for authoring any Orca Bot `SOUL.md` under **Mode C (Orca Multi-Bot Factory)**.
 > **Start minimal**: You do **not** need all 6 roles on day one. Begin with **1 Coordinator (`dispatcher`) + 1 Project Lead (`<project>-lead`)** and add optional specialist bots (`architect`, `ui-director`, `helpdesk`, `sre`) only when your workload needs them.

@@ -1,6 +1,6 @@
 # F-Team — 個人 AI 軟體工廠（Open-Source Edition）
 
-**v0.4.2** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md) · [零門檻起步手冊](docs/GETTING-STARTED.md)
+**v0.5.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md) · [零門檻起步手冊](docs/GETTING-STARTED.md)
 
 更新原本的 repo 後，執行 `./bin/f-verify` 比對安裝版本，或請 `factory-setup-doctor` 進入 Upgrade Mode，檢查缺少的元件並重跑健檢。
 
@@ -28,9 +28,9 @@
 |---|---|---|
 | **Mode A｜單一 Agent** | 任 1 種執行器（Claude Code / Codex / Antigravity / Grok CLI） | 本機 Hook + Skills + `f-task-sync` 跑完整 7 階段；另開唯讀終端跑 `ship-review` 獨立審查。 |
 | **Mode B｜多執行器混搭** | 任 2 種以上執行器（免 Orca、免 Claude / Antigravity 訂閱） | 例如 Codex / Antigravity / Grok 開發，再由另一高階執行器跑 `f-ship-preflight` + `ship-review` 跨模型審查。 |
-| **Mode C｜Orca 多 Bot 工廠** | Orca（從 `dispatcher` + `<project>-lead` 2 個 Bot 起步） | 依 [Dr. Egg 四柱範本](templates/orca-bots/BOT-SOUL-TEMPLATE.md) 分離接單與開發，按需加 `architect` / `ui-director` / `sre`。 |
+| **Mode C｜Orca 多 Bot 工廠** | Orca（從 `dispatcher` + `<project>-lead` 2 個 Bot 起步） | 依 [四柱 Bot 範本（單一職責／信任階梯／工作法／禁區）](templates/orca-bots/BOT-SOUL-TEMPLATE.md) 分離接單與開發，按需加 `architect` / `ui-director` / `sre`。 |
 
-沒有 Antigravity 內建 `/grill-me` 或 Claude Code 內建 `/ship` 也 **100% 功能對等**——完整專案導入、7 階段模型分級與四執行器一行啟動指令見 [**`docs/GETTING-STARTED.md`**](docs/GETTING-STARTED.md)。
+工作流、Skills、L1 安全閘門與獨立審查在四家執行器 **100% 功能對等**（缺原生生命週期 Hook 處由受管規則區塊補齊）——完整專案導入、7 階段模型分級與四執行器一行啟動指令見 [**`docs/GETTING-STARTED.md`**](docs/GETTING-STARTED.md)。
 
 ---
 
@@ -86,10 +86,10 @@ flowchart LR
 
 | Skill | 什麼時候用 | 你要做的事 |
 |---|---|---|
-| [`memory-distill`](skills/memory-distill/SKILL.md) | 對話結束自動背景萃取、結案、交接，或想整理長期決策時。 | 背景只安全合併無衝突項目（衝突與紅線暫存待審）；可用 `f-memory-distill --since 7d` 預覽，或 `f-memory-distill-bg conflicts` 審閱衝突。 |
+| [`memory-distill`](skills/memory-distill/SKILL.md) | 對話結束自動兩段式背景萃取、結案、交接，或整理長期決策時。 | Stage 1 0-Token 預篩（`Stop`/`SessionEnd`），有候選才由 Stage 2 呼叫隔離無工具模型 CLI（預設偵測 `claude,codex,gemini`，出網／額度依後端；Grok-only 需設 `FTEAM_DISTILL_LLM_CMD`）；機密專案或要零背景呼叫設 `FTEAM_BG_DISTILL=0`。衝突與紅線暫存待審（`f-memory-distill-bg conflicts`）。 |
 | [`factory-setup-doctor`](skills/factory-setup-doctor/SKILL.md) | 第一次安裝、升級之後、或環境怪怪的時候。安裝 → 全套健檢與安全修復 → 30 秒煙測，一次跑完。 | 貼上面那 3 行；Agent 給你最小 diff 時回覆確認。 |
 | [`task-loop`](skills/task-loop/SKILL.md) | 日常開發：做功能、修 Bug、出版。 | 說出需求；只有碰到紅線決策才會回來問你。 |
-| [`ship-review`](skills/ship-review/SKILL.md) | PR 或本機分支要審查、要合併時。四種執行器走同一套流程，不需要 Claude 訂閱；先跑 0-Token 的 `f-ship-preflight` 釘住版本。 | 開一個新對話說「用 `ship-review` 審 PR 12」；保密或不可推送的專案加 `--local-only`（零網路、零推送）。 |
+| [`ship-review`](skills/ship-review/SKILL.md) | PR 或本機分支要審查、要合併時。四種執行器走同一套流程，不需要 Claude 訂閱；先跑 0-Token 的 `f-ship-preflight` 釘住版本。 | 開一個新對話說「用 `ship-review` 審 PR 12」；保密或不可推送專案加 `--local-only`（限制預檢工具本身不連網、不呼叫 `gh`；非目標倉腳本 OS 沙盒，機密專案仍需外部唯讀與網路隔離）。 |
 | [`product-discovery`](skills/product-discovery/SKILL.md) | 有新點子、要從零開一個產品。 | 給主題，審一頁機會簡報，決定做不做。 |
 | [`grill-me`](skills/grill-me/SKILL.md) | 規格還模糊，想先被問清楚。 | 逐題回答（每題都附建議答案）。 |
 | [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 軟體變體或非軟體流程（內容影音、研究、營運）自訂 3–8 站動態流水線（7 站僅為 Default Preset，4 套範本見 [`templates/pipelines/`](templates/pipelines/)）。 | 說「請照 `pipeline-builder` skill 替 `<project>` 設計自訂流水線」完成 5 題訪談，寫入 `~/.config/f-team/pipelines/<id>.json` 或配對 `~/.config/tt/pipelines.json`。 |

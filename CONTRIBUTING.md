@@ -16,11 +16,11 @@
 # 1. 單元測試（含開源去敏掃描 test_oss_sanitization.py）
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
-# 2. Python Lint
-ruff check bin tests
+# 2. Python Lint（與 .github/workflows/ci.yml 及 AGENTS.md 完全一致）
+ruff check lib/distill_core.py bin/f-guard-safety.py bin/f-codemap bin/f-gc bin/f-notify bin/f-task-sync bin/f-decide bin/f-memory-distill bin/f-memory-distill-bg bin/f-verify bin/f-hooks bin/f-hook-lifecycle bin/f-ship-preflight templates/sre-webhook/sre-webhook-pusher.py.example templates/sre-webhook/sre-mailbox-enqueue.py.example tests
 
-# 3. Shell 語法檢查
-bash -n install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project
+# 3. Shell 語法檢查（逐檔驗證，避免單次 bash -n 忽略第 2 支以後的腳本）
+for f in install.sh bin/f-bootstrap bin/f-pre-commit bin/f-check bin/f-verify-merge bin/f-new-project templates/workstation/backup-workstation.sh.example; do bash -n "$f"; done
 
 # 4. 安裝器 Dry-Run（含 Hook 合併預覽；不寫入任何檔案）
 ./install.sh --dry-run --with-hooks

@@ -93,7 +93,7 @@ cat docs/CODEMAP.md
   ```
 - **條件式並行**（檔案完全互斥的多模組 C2/C3）：先在契約鎖定 `File Ownership Matrix`，於 `$HOME/workspaces/<project>/` 開 2–3 條隔離 Worktree，完工後派駐唯讀 Verifier 做整合實測（最多 2 輪自動修補 `HIGH` 缺陷）。
 - **三段 0-Token L2 自動閘門**（含通用動態 Code Map 覆蓋與過期檢查，詳見 [`docs/CODEMAP-SPEC.md`](CODEMAP-SPEC.md)）：
-  1. `f-pre-commit`（`git commit` 瞬間 <2 秒檢查 staged lint、語法、機密檔，並於源碼增／刪／改名時以 `f-codemap . --check` 驗證且擋下未 stage 的 `docs/CODEMAP.md`）
+  1. `f-pre-commit`（`git commit` 瞬間快速檢查 staged lint、語法、機密檔，並於源碼增／刪／改名時以 `f-codemap . --check` 驗證且擋下未 stage 的 `docs/CODEMAP.md`）
   2. `f-check .`（開 PR 前全倉堆疊 Lint、Typecheck 與 `f-codemap . --check`；跨語言倉絕不假綠）
   3. `.github/workflows/ci.yml`（遠端乾淨環境最終 L2 守門）
 - **誠實測試**：依 C0–C3 跑必測範圍（主流程 + 高危異常 + Bug 回歸 + 新 UI 真瀏覽器 0 console errors），未執行項目明確標註 `NOT_RUN`。
@@ -102,8 +102,8 @@ cat docs/CODEMAP.md
 - **統一裁決**：僅限 **`SHIP | NEEDS_WORK | BLOCKED`**。**只對 `HIGH` 嚴重缺陷、失敗檢查或外洩違規阻擋合併**；`MED`/`LOW` 列為非阻擋 `ADVISORY`。
 - **模型等級不降級紅線**：審查者模型絕不可低於實作者等級。
 - **審查執行器選擇**：跨執行器的標準入口是 [`skills/ship-review/SKILL.md`](../skills/ship-review/SKILL.md)——先跑 0-Token `f-ship-preflight` 釘住 40 碼 `HEAD SHA`、差異統計、機密／個資掃描、L2 與 PR／CI 狀態，再依 C1／C2／C3 審查並輸出 `VERDICT`；一律在非作者的獨立唯讀工作階段執行。
-  - **標準 GitHub PR**：有 Claude 訂閱時用 Claude Code 內建 `/ship` 或 `ship-review`；沒有時由 Codex / Antigravity / Grok 直接跑 `ship-review`，模型等級不降級。推論深度對齊複雜度（`C1: low/medium`、`C2: medium/high`、`C3: high`）。
-  - **保密／本地限定／不可推送專案**：**強制使用 `ship-review --local-only`（`f-ship-preflight --local-only`：零網路、零 `gh`、零推送）或本機唯讀 `/code-review`，嚴禁 `git push` 或開遠端 PR**。
+  - **標準 GitHub PR**：標準跨執行器入口為 `ship-review`（`f-ship-preflight`），有 Claude 訂閱時亦可選用 Claude Code 內建 `/ship`；模型等級不降級。推論深度對齊複雜度（`C1: low/medium`、`C2: medium/high`、`C3: high`）。
+  - **保密／本地限定／不可推送專案**：**強制使用 `ship-review --local-only`（`f-ship-preflight --local-only` 限制預檢工具本身不連網與不呼叫 `gh`，不對目標倉任意腳本施加 OS 沙盒；機密或不受信任專案仍需外部唯讀與網路隔離），嚴禁 `git push` 或開遠端 PR**。
   - **額度受限降級**：切換至另一個高階執行器（Codex / Antigravity / Grok）的獨立唯讀工作階段跑 `ship-review` 完成審查。
 - **高階終審門檻**：`C3` 必過 **`Architect` 終審**；**僅重大新頁或視覺大改版**加過 **`UI-Director`**。
 
@@ -124,7 +124,7 @@ cat docs/CODEMAP.md
 只要**同一顆 `head SHA`** 同時具備：獨立 Review `SHIP` + 適用終審（C3 `Architect`／重大 UI `UI-Director`）+ CI 綠燈 → **立即執行合併與清理四連閉環**：
 ```bash
 gh pr merge <N> --squash --match-head-commit <head_sha> --delete-branch   # 分支在審查後若有變動，合併會被拒絕
-f-verify-merge <repo> <merge_sha> --require-clean
+f-verify-merge <repo> <merge_sha> --require-clean                          # 對 origin/* 預設嘗試 fetch（純離線加 --no-fetch）；verified 驗祖先可達，on_first_parent 另查最近 500 筆第一父系並獨立回報
 f-gc <repo> --pr <N>
 f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則先 update deploy --sha <merge_sha>
 ```
@@ -137,9 +137,10 @@ f-task-sync update <task-id> done --sha <merge_sha>   # 若需正式機上線則
 2. Owner 單次拍板 GO 與 MVP 邊界（**拍板前不寫正式碼**）。
 3. 一鍵開案並進入 7 階段 Flow A：
    ```bash
-   f-new-project <slug> --stack auto --gh-repo <owner>/<slug>   # 支援 auto|python|node|go|godot|mixed
+   f-new-project <slug> --stack python    # --stack 支援 python|node|go|auto|godot|mixed；僅 python/node/go 會產生對應語言 CI 範本（auto/godot/mixed 不會產生語言專用 CI 範本）
    f-task-sync add <slug> "PR-1: Walking skeleton + CI" --stage spec --complexity C1 --repo <owner>/<slug>
    ```
+   > **選配遠端設定**：若遠端 GitHub 倉庫已建立且已登入 `gh`，可於開案時另加 `--gh-repo <owner>/<slug>` 自動開啟合併後刪分支設定（僅修改既有遠端倉庫，不負責建立遠端倉庫）。
 
 ---
 

@@ -46,7 +46,7 @@ command -v git python3 bash gh ruff gitleaks
 ## 2. 一鍵冪等安裝（`f-bootstrap` 或 `install.sh`）
 
 ```bash
-git clone <F-Team-repo-url> "$HOME/workspaces/F-Team"
+[ -d "$HOME/workspaces/F-Team/.git" ] || git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
 cd "$HOME/workspaces/F-Team"
 
 # 1. 先乾跑確認要建立的目錄與軟連結（不修改任何檔案）
@@ -143,14 +143,31 @@ echo '{"cwd":"'"$PWD"'"}' | f-hook-lifecycle --runtime claude --event session-st
 
 ---
 
-## 5. 為既有專案掛上 `f-pre-commit`、Pattern B `AGENTS.md` 與 GitHub 最佳化
+## 5. 為既有專案掛上 `f-pre-commit`、Pattern B `AGENTS.md` 與架構地圖
 
 ```bash
-cd "$HOME/repos/<your-project>"
-f-hooks install --repo .                                        # 掛上 f-pre-commit（既有 pre-commit 不會被取代）；自動涵蓋所有 git worktree
-f-codemap . --write                                            # 產生 <=160 行 docs/CODEMAP.md
-gh repo edit <owner>/<repo> --delete-branch-on-merge=true      # 合併後自動刪除遠端分支
+cd "$HOME/repos/<your-project>"                                 # 換成你的本機專案路徑
+# 1. 缺檔才建立 AGENTS.md / CLAUDE.md；已有檔案請先看差異並經確認後合併，勿裸 cp 覆蓋
+[ -e ./AGENTS.md ] || cp "$HOME/workspaces/F-Team/templates/pattern-b/AGENTS.md" ./AGENTS.md
+[ -e ./CLAUDE.md ] || cp "$HOME/workspaces/F-Team/templates/pattern-b/CLAUDE.md" ./CLAUDE.md
+
+# 2. 掛上 f-pre-commit（保留既有 hook 並支援 linked git worktree）
+f-hooks install --repo .
+f-hooks verify --repo .
+
+# 3. 先唯讀診斷架構地圖，再依狀態建立（先 `f-codemap .` 預覽再 `--write`）、升級（`--upgrade --dry-run` -> `--upgrade`）或改用 sidecar 並存
+f-codemap . --doctor
 ```
+
+### 選配：遠端 GitHub 倉庫設定
+
+上述步驟皆為純本機操作。若專案已在 GitHub 建立遠端倉庫且已執行 `gh auth login`，可依需求單獨開啟「合併後自動刪除遠端分支」：
+
+```bash
+gh repo edit <owner>/<repo> --delete-branch-on-merge=true      # 修改既有遠端倉庫設定（需授權，不負責建立遠端倉庫）
+```
+
+> 同理，開新專案時 `f-new-project <slug> --stack python` 預設僅在本機建立骨架；`--gh-repo <owner>/<repo>` 為選配遠端設定旗標，僅在遠端倉庫已存在時透過 `gh` 修改合併後刪分支選項，不負責建立遠端倉庫。
 
 ---
 
@@ -168,7 +185,7 @@ gh repo edit <owner>/<repo> --delete-branch-on-merge=true      # 合併後自動
 
 `f-memory-distill --since 7d` 依檔案修改時間選取最近的對話。可用 `--dir` 指定 JSON 或 JSONL 目錄，`--input` 指定單一檔案（也接受自己寫的純文字），或在 `config.env` 設 `FTEAM_TRANSCRIPT_DIRS`。預設不寫入。人工審閱後，`--commit-state` 只更新 `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/memory-distill-state.json`（0600）。用 `--reset-state` 忽略進度重新預覽。請依 [memory-distill](../skills/memory-distill/SKILL.md) 逐項確認來源與保存位置。
 
-對話結束後的兩段式背景萃取由 `f-hook-lifecycle`（`SessionEnd`／冷卻去抖 `Stop`）與 `f-memory-distill-bg` 負責，預設啟用（設 `FTEAM_BG_DISTILL=0` 可關閉），透過 `f-memory-distill-bg status` 與 `f-memory-distill-bg conflicts` 檢視健康狀態與暫存衝突。
+對話結束後的兩段式背景萃取由 `f-hook-lifecycle`（`SessionEnd`／冷卻去抖 `Stop`）與 `f-memory-distill-bg` 負責，預設啟用：Stage 1 先做 0-Token 預篩，僅在命中候選時才啟動 Stage 2（於無工具隔離暫存目錄呼叫已安裝的模型 CLI，預設自動偵測順序為 `claude,codex,gemini`，是否出網與耗用額度取決於該模型後端；**Grok-only 用戶需自行設定 `FTEAM_DISTILL_LLM_CMD`**）。若希望完全零背景模型呼叫或處理機密專案，於 `~/.config/f-team/config.env` 設 `FTEAM_BG_DISTILL=0` 即可關閉；隨時可透過 `f-memory-distill-bg status` 與 `f-memory-distill-bg conflicts` 檢視健康狀態與暫存衝突。
 
 [排程範本](../templates/schedules/) 只產生預覽，安裝程式不會啟用。取得同意後只選一種，先確認排程環境能找到 Python 3 和 CLI。每天 08:15 覆寫 `~/.cache/f-team-logs/memory-distill.md`。報告可能含私人內容，請限制讀取權限、留在本機並於審閱後刪除。
 

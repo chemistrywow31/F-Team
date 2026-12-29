@@ -27,7 +27,7 @@
       "aliases": [],
       "owner_role": "Project-Lead",
       "task_sync_state": "running",
-      "purpose": "Implement vertical PR slice in isolated child worktree with f-pre-commit (<2s L2) and Reuse-First / Codemap-First craft."
+      "purpose": "Implement vertical PR slice in isolated child worktree with f-pre-commit (0-token L2) and Reuse-First / Codemap-First craft."
     },
     {
       "id": "test",
@@ -49,7 +49,7 @@
         "C3": ["independent-review-ship", "architect-final-gate", "ci-green"]
       },
       "task_sync_state": "review",
-      "purpose": "Independent review (CC /ship or local read-only /code-review; HIGH-only block) + same-SHA direct squash merge + f-verify-merge + f-gc."
+      "purpose": "Independent review (ship-review with f-ship-preflight, or Claude /ship where available; HIGH-only block) + same-SHA direct squash merge + f-verify-merge + f-gc."
     },
     {
       "id": "deploy",

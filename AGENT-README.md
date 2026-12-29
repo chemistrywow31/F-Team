@@ -1,7 +1,7 @@
 # AGENT-README — F-Team Build & Operations Entry for AI Agents
 
 > **Audience**: coding agents and LLMs (Claude Code, Codex, Antigravity, Gemini CLI, Grok CLI, Orca workers). Humans: read [`README.md`](README.md) instead.
-> **Contract**: run the sections top to bottom on a fresh machine. Every command is copy-pasteable, idempotent or read-only, needs no third-party Python package, and never overwrites user settings, hooks, rules files or foreign symlinks (hooks are merged append-only, with a backup).
+> **Contract**: run the sections top to bottom on a fresh machine. Concrete install and smoke blocks are copy-pasteable (replace `<placeholder>` values where shown); commands are idempotent or read-only, need no third-party Python package, and never overwrite user settings, hooks, rules files or foreign symlinks (hooks are merged append-only, with a backup).
 > **Fastest path**: follow [`skills/factory-setup-doctor/SKILL.md`](skills/factory-setup-doctor/SKILL.md) (Step 1 Setup -> Step 2 Doctor -> Step 3 Smoke). It can be read from this checkout before anything is installed. This file is the reference behind it.
 
 | Section | What it covers |
@@ -36,7 +36,7 @@
 ```bash
 mkdir -p "$HOME/repos" "$HOME/workspaces" "$HOME/.local/bin" "$HOME/.agents/skills"
 export PATH="$HOME/.local/bin:$PATH"   # persist this line in the user's shell profile (ask first)
-git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
+[ -d "$HOME/workspaces/F-Team/.git" ] || git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
 ```
 
 | Path | Purpose | Boundary |
@@ -104,7 +104,7 @@ f-hooks status             # when each runner last fired a lifecycle hook
 | Antigravity / Gemini | `~/.gemini/config/hooks.json` | `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md` | — |
 | Grok CLI | `~/.grok/hooks/f-team-safety-guard.json`, `~/.grok/hooks/f-team-lifecycle.json` | `~/.grok/AGENTS.md` | `~/.grok/config.toml` `[permission]` |
 
-- Installed: the `PreToolUse` safety guard (`f-guard-safety.py`) and the lifecycle hook (`f-hook-lifecycle`: backlog and decision reminders, 40% context handoff, `tt` heartbeat forward, and two-stage post-conversation background memory distillation on `SessionEnd` / debounced `Stop` via `f-memory-distill-bg`; opt out with `FTEAM_BG_DISTILL=0`). Runners without a matching native hook follow the managed guardrail block in their rules file.
+- Installed: the `PreToolUse` safety guard (`f-guard-safety.py`) and the lifecycle hook (`f-hook-lifecycle`: backlog and decision reminders, 40% context handoff, `tt` heartbeat forward, and two-stage post-conversation background memory distillation on `SessionEnd` / debounced `Stop` via `f-memory-distill-bg`: Stage 1 is a 0-token pre-filter that triggers Stage 2 only on candidates, and Stage 2 invokes an installed tool-restricted model CLI in order `claude,codex,gemini` inside an isolated temp dir — egress/quota depends on that backend, Grok-only users must set `FTEAM_DISTILL_LLM_CMD`, and `FTEAM_BG_DISTILL=0` disables it completely for zero background model calls or confidential work). Runners without a matching native hook follow the managed guardrail block in their rules file.
 - Runner selection: default `--runners auto` (config directory exists). `--runners all` or a list (`claude,codex,agy,grok`) names runners explicitly; a named runner that is not installed is a `WARN`, so use `all` with `--strict` only when every runner is installed. `tt doctor --harness all` behaves the same way with its own names (`claude,codex,gemini,antigravity,grok`).
 - Per-repo L2 hook: `f-hooks install --repo <repo>` attaches `f-pre-commit`; check with `f-hooks verify --repo <repo>`.
 - Remove only F-Team's entries: `f-hooks uninstall` (`--dry-run` to preview).
@@ -140,11 +140,11 @@ Paired, `F-Team` and `tt` keep separate decision stores (`f-decide` and `tt-mem`
 ```bash
 f-bootstrap --init-pointer                    # create the pointer from the template and mount it
 f-bootstrap --link-rules <pointer-file>       # mount a pointer kept somewhere else
-f-new-project <slug> --stack <python|node|go> # new repo with portable AGENTS.md, CLAUDE.md, CI, CODEMAP
+f-new-project <slug> --stack <python|node|go> # new repo with portable AGENTS.md, CLAUDE.md, CODEMAP (CI template for python|node|go only; auto|godot|mixed omit language CI)
 ```
 
 - Mount targets: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md`, `~/.grok/AGENTS.md`. An existing regular file is kept and only receives the managed block at its end; a symlink that points elsewhere is never replaced without `--force`.
-- Existing repos: copy [`templates/pattern-b/AGENTS.md`](templates/pattern-b/AGENTS.md) and [`templates/pattern-b/CLAUDE.md`](templates/pattern-b/CLAUDE.md), then `f-codemap . --write`.
+- Existing repos: check whether `AGENTS.md` / `CLAUDE.md` already exist before creating from [`templates/pattern-b/AGENTS.md`](templates/pattern-b/AGENTS.md) and [`templates/pattern-b/CLAUDE.md`](templates/pattern-b/CLAUDE.md) (if present, diff and merge after confirmation); attach pre-commit via `f-hooks install --repo <repo>`; run `f-codemap . --doctor` (and `f-codemap . --upgrade --dry-run` for v1 maps, stdout `f-codemap .` before first `--write`, or `{"mode":"sidecar"}` in `.codemap.json` for project-managed maps).
 
 Detail: [`docs/04-private-overlay.md`](docs/04-private-overlay.md), [`docs/01-architecture.md`](docs/01-architecture.md) §3.
 
@@ -255,14 +255,14 @@ Wider machine-checkable checks, when needed:
 Once the smoke test passes, guide the user straight into building (full matrices & cross-runner launch commands: [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md)):
 
 1. **Recommend a starter mode from Step 1 detection**: 1 runner + no Orca -> **Mode A** (single agent, separate read-only session for `ship-review`); 2+ runners + no Orca -> **Mode B** (cross-runner hybrid, no Claude/Antigravity subscription required); `orca` / `~/.orca` present -> **Mode C** (start minimal with `dispatcher` + `<project>-lead` using [`templates/orca-bots/BOT-SOUL-TEMPLATE.md`](templates/orca-bots/BOT-SOUL-TEMPLATE.md)).
-2. **Onboard the first project**: Flow A (existing repo) -> copy `templates/pattern-b/AGENTS.md` + `CLAUDE.md`, run `f-hooks install --repo <repo>` and `f-codemap . --write`; Flow B (0->1) -> `product-discovery` then `f-new-project <slug> --stack <python|node|go>`. Register local routing in `~/.config/f-team/config.env`, the Pattern B pointer, and (when paired) `[projects.<slug>]` in `~/.config/tt/factory.toml` (`0600`, outside Git).
+2. **Onboard the first project**: Flow A (existing repo) -> check if `AGENTS.md` / `CLAUDE.md` exist (create from `templates/pattern-b/` only if absent; otherwise diff and merge after confirmation), run `f-hooks install --repo <repo>`, and run `f-codemap <repo> --doctor` (preview with `--upgrade --dry-run` or `f-codemap <repo>`, or use `sidecar` mode for project-managed maps, before `--write`); Flow B (0->1) -> `product-discovery` then `f-new-project <slug> --stack <python|node|go|auto|godot|mixed>` (language CI templates are generated for `python`/`node`/`go` only). Register local routing in `~/.config/f-team/config.env`, the Pattern B pointer, and (when paired) `[projects.<slug>]` in `~/.config/tt/factory.toml` (`0600`, outside Git).
 3. **Kick off the first vertical slice (or custom 3–8 stage pipeline)**: run `f-task-sync board <slug>` (paired: `tt-sync board`), register the task (edit queued `waiting`/`ready`/`todo` tasks in place with `--append-note`), chain slices with `--after <id>` (paired: `tt` slicing in [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) §2.3), and invoke universal skills (`grill-me`, `task-loop`, `ship-review` + `f-ship-preflight`). The 7-stage software pipeline is only the default preset: for non-software or custom 3–8 stage workflows (content/video, research, ops/marketing), run [`pipeline-builder`](skills/pipeline-builder/SKILL.md) (Schema v1 parity with `tt`, `sensing.worktree_roles=false`, `sensing.pr_ci=false`).
 
 ## 10. Mandatory Guardrails & Optional Components
 
 - **Backlog first, update in place**: run `f-task-sync board` (paired: `tt-sync board`) before starting anything. More requirements for an unstarted task (`waiting` / `ready` / `todo`) on the same topic go into that task with `f-task-sync update <id> --append-note "<requirement>"` (paired: `tt-sync update <id> --append-note "<requirement>"`), never into a duplicate `add`. Chain dependent slices with `--after <id>`.
 - **Decision before ask**: `f-decide match --project <project> --topic "<question>"` (paired: `tt-mem match`) before any question to the Owner; on `MUST_ASK` or no match, send a conversational, full-context Decision Card (5 self-contained blocks, zero bare internal IDs/SHAs/jargon — see [`skills/task-loop/SKILL.md`](skills/task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)).
-- **Independent review on any runner**: C1+ changes get the [`ship-review`](skills/ship-review/SKILL.md) skill in a non-author, read-only session at the author's model tier or above. It starts with the 0-token `f-ship-preflight` (`f-ship-preflight --local-only` for repositories that must not be pushed: no network, no `gh`) and ends with `VERDICT: SHIP | NEEDS_WORK | BLOCKED` pinned to the 40-char head SHA. Claude Code `/ship` remains an option where it is available.
+- **Independent review on any runner**: C1+ changes get the [`ship-review`](skills/ship-review/SKILL.md) skill in a non-author, read-only session at the author's model tier or above. It starts with the 0-token `f-ship-preflight` (`f-ship-preflight --local-only` for no-push repos: disables Git network protocols, sets offline env vars and blocks direct `gh` calls inside the preflight tool itself, though repo check/test scripts are not OS-sandboxed — keep external read-only/network isolation for confidential or untrusted repos) and ends with `VERDICT: SHIP | NEEDS_WORK | BLOCKED` pinned to the 40-char head SHA. Claude Code `/ship` remains an option where it is available.
 - **Pattern B**: the pointer, `~/.config/f-team/config.env`, `~/.config/tt/*` and `~/.orca/bots/*` never enter Git.
 - **Zero secrets in Git**: tokens and keys live in external `chmod 600` files; run `gitleaks detect --no-git --source . --redact` before pushing.
 - **Hard blocks without explicit human approval**: push to `main`, force-push, `git worktree prune`, `git gc --prune`, `git reflog expire`, piping `curl` into a shell, reading secret files.

@@ -22,46 +22,43 @@
 
 ## 2. 零「Command Not Found」五步並肩快速安裝（Side-by-Side Quickstart）
 
+> **主路徑對齊**：與 [`README.md`](../README.md) 及 [`AGENT-README.md`](../AGENT-README.md) §3 完全一致——**先裝 `F-Team` → 再裝 `tracking-task`（`tt`）並帶 `--with-hooks` → 最後跑 `f-hooks install` 收斂心跳**，不需要手動移除任何軟連結（`tt` 的 `--with-skills` 會自動接管 `F-Team` 建立的 `pipeline-builder` 軟連結，輸出 `[upgrade]`）。
+
 ### 前置：並肩 Clone 兩個倉庫
 ```bash
 mkdir -p "$HOME/workspaces"
-git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
-git clone https://github.com/chemistrywow31/tracking-task.git "$HOME/workspaces/tracking-task"
+[ -d "$HOME/workspaces/F-Team/.git" ] || git clone https://github.com/chemistrywow31/F-Team.git "$HOME/workspaces/F-Team"
+[ -d "$HOME/workspaces/tracking-task/.git" ] || git clone https://github.com/chemistrywow31/tracking-task.git "$HOME/workspaces/tracking-task"
 ```
 
-### Step 1：安裝 `tracking-task` (`tt`)（先裝可讓 `pipeline-builder` 免 `--force` 自然歸屬 `tt`）
+### Step 1：先安裝 `F-Team`（安全護欄、L2 閘門、Skills 與 Pattern B 規則）
+```bash
+cd "$HOME/workspaces/F-Team"
+./bin/f-bootstrap --dry-run --with-skills --init-pointer --init-decisions
+./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
+```
+
+### Step 2：再安裝 `tracking-task` (`tt`) 並接線 Hook / MCP，最後跑 `f-hooks install`
 ```bash
 cd "$HOME/workspaces/tracking-task"
 
-# 安裝所有 tt-* CLI、初始化 chmod 600 ~/.config/tt/*，並連結 tt 正本 skills/pipeline-builder
-./scripts/install-cli --init-config --with-skills
+# 主路徑：安裝 tt-* CLI、初始化 chmod 600 ~/.config/tt/*、接管 skills/pipeline-builder，並透過 --with-hooks 執行 tt onboard install（心跳 Hook、tt-hub MCP 與資料庫遷移）
+./scripts/install-cli --dry-run --init-config --with-skills --with-hooks
+./scripts/install-cli --init-config --with-skills --with-hooks
+chmod 600 "$HOME/.config/tt/local.json" "$HOME/.config/tt/pipelines.json" "$HOME/.config/tt/factory.toml"
 
-# 若同時使用 Claude Code / Codex / Grok，可加上對應旗標一併連結：
-# ./scripts/install-cli --init-config --with-skills --with-claude --with-codex --with-grok
-
-# 替代方式（Python editable 安裝，適合直接開發 tt 原始碼時使用）：
-# python3 -m pip install -e .
+# 最後一定要補跑一次 f-hooks install：偵測 tt 心跳 Hook 後自動關閉重複轉送，確保單次事件只送一次心跳
+f-hooks install
 ```
 
-> **若你先前已獨立安裝過 `F-Team`**：兩倉安裝器預設都會保護外部軟連結（絕不盲目覆蓋，亦無需使用全域 `--force`）。只要用這段安全檢查只移除指向 `F-Team` 的單一 `pipeline-builder` 軟連結，再執行上方 `./scripts/install-cli --init-config --with-skills` 即可無痛交棒給 `tt`：
-> ```bash
-> pb="$HOME/.agents/skills/pipeline-builder"
-> if [ -L "$pb" ] && [ "$(readlink "$pb")" = "$HOME/workspaces/F-Team/skills/pipeline-builder" ]; then
->   rm "$pb"
-> fi
-> ```
-
-### Step 2：安裝 `F-Team`（安全護欄、L2 閘門、Skills 與 Pattern B 規則）
-```bash
-cd "$HOME/workspaces/F-Team"
-# 冪等安裝 f-* CLI、其餘 Skills、Pattern B 指標檔與各執行器 Hook（install.sh 會自動保留 Step 1 由 tt 建立的
-# pipeline-builder 軟連結，且日後任意順序重跑任一安裝器皆不會互相覆蓋）
-./bin/f-bootstrap --with-skills --init-pointer --init-decisions --verify
-```
-> 確認 `~/.local/bin` 在 `PATH` 中，執行 `which f-guard-safety.py f-check tt-sync tt-sense tt-sre tt-serve` 皆應有輸出。
+> **與精簡版（不帶 `--with-hooks`）的差異**：
+> - **主路徑（上方，含 `--with-hooks`）**：一次完成 `tt` 心跳 Hook、`tt-hub` MCP 註冊與資料庫遷移，最後跑 `f-hooks install` 收斂重複心跳，與 `AGENT-README.md` §3 及 `factory-setup-doctor` 完全一致。
+> - **精簡版（只裝 CLI 與 Skills，省略 `--with-hooks`）**：執行 `./scripts/install-cli --init-config --with-skills`（不寫入 `tt` 端 Hook 與 MCP）；此時由 `F-Team` 的 `f-hook-lifecycle` 自動偵測 `tt-hook-ping.sh` 轉送心跳，若後續需要資料庫心跳表或 MCP 再補跑 `tt onboard install && f-hooks install`。
+> - 若同時使用 Claude Code / Codex / Grok，可在兩端安裝命令加上對應 `--with-claude` / `--with-codex` / `--with-grok` 旗標，將 Skills 同步連結至各執行器私有 Skills 目錄；或改用 `python3 -m pip install -e .` 開發 `tt` 原始碼。
+> - 確認 `~/.local/bin` 在 `PATH` 中，執行 `which f-guard-safety.py f-check tt-sync tt-sense tt-sre tt-serve` 皆應有輸出。
 
 ### Step 3：對齊設定檔與共用 SQLite 資料庫
-Step 1 的 `--init-config` 已自動以 `chmod 600` 建立 `~/.config/tt/{factory.toml,local.json,pipelines.json}`（若先前略過 `--init-config`，可手動從 `examples/*.example` 複製並 `chmod 600`）：
+Step 2 的 `--init-config` 已自動以 `chmod 600` 建立 `~/.config/tt/{factory.toml,local.json,pipelines.json}`（若先前略過 `--init-config`，可手動從 `examples/*.example` 複製並 `chmod 600`）：
 ```bash
 # 1. 編輯 ~/.config/tt/{local.json,pipelines.json,factory.toml} 填入你的專案路徑與流水線
 # 2. 初始化 tt 任務庫：
@@ -76,7 +73,7 @@ FTEAM_TASK_DB="$HOME/.local/state/tt/tasks.sqlite3"
 
 ### Step 4：多執行器 Hook（已自動接線）與選配 9 工具 MCP（含 1–2 執行器優雅降級）
 
-Step 2 的 `f-bootstrap` 已把 `F-Team` 的 **PreToolUse 安全閘門**（`f-guard-safety.py`）與**生命週期 Hook**（`f-hook-lifecycle`）合併進你**實際有安裝**的執行器。生命週期 Hook 偵測到 `tt-hook-ping.sh` 在 `PATH`（或同一個 `bin/`）時，會自動把 `session_start` / `tool_use` / `stop` 心跳轉送給 `tt`，**不需要再另外合併 `tt` 的心跳 Hook**；若 `tt` 自己的心跳 Hook 也已接線（手動合併其範例，或升級版 `tt` 的 `tt onboard install`），請在那之後重跑一次 `f-hooks install`：它會偵測到並自動關閉轉送；在你重跑之前，`f-hooks verify` 會以 `WARN`（heartbeat is sent twice）提醒，不會默默重複回報。
+Step 1–2 已把 `F-Team` 的 **PreToolUse 安全閘門**（`f-guard-safety.py`）與**生命週期 Hook**（`f-hook-lifecycle`）合併進你**實際有安裝**的執行器，並完成與 `tt` 心跳的去重收斂。若改採精簡版（未加 `--with-hooks`），生命週期 Hook 偵測到 `tt-hook-ping.sh` 在 `PATH`（或同一個 `bin/`）時會自動把 `session_start` / `tool_use` / `stop` 心跳轉送給 `tt`；只要日後曾執行 `tt onboard install` 或手動掛上 `tt` 心跳 Hook，補跑一次 `f-hooks install` 即可自動關閉重複轉送（未重跑前 `f-hooks verify` 會以 `WARN` `heartbeat is sent twice` 提醒）。
 
 ```bash
 f-hooks install && f-hooks verify     # 任何時候都可重跑；未安裝的執行器標示 SKIP 而維持 0 FAIL
@@ -134,7 +131,7 @@ f-verify --json   # 確認 summary.fail == 0
 | `f-bootstrap` / `f-verify` | `F-Team` | 冪等工作站初始化與 100% 唯讀就緒檢查 | 永遠由 `F-Team` 負責全機健康檢查（`0 FAIL`） |
 | `f-guard-safety.py` | `F-Team` | 跨 4 執行器 PreToolUse 安全與母目錄衛生紅線 | 永遠由 `F-Team` 擔任 L1 安全閘門 |
 | `f-pre-commit` / `f-check` / `f-codemap` / `f-new-project` | `F-Team` | 3 段 0-Token L2 自動品質閘門、架構地圖與 Flow B 開案 | 永遠由 `F-Team` 負責專案程式碼品質 |
-| `f-verify-merge` / `f-gc` | `F-Team` | 離線第一父系合併驗真與 Squash-Safe Worktree 清理 | 兩倉皆提供相容能力（`tt-verify-merge` / `tt-gc`）；擇一或沿用 `f-*` 皆可 |
+| `f-verify-merge` / `f-gc` | `F-Team` | `git` 合併驗真（`verified` 驗祖先可達、`on_first_parent` 另查最近 500 筆第一父系並獨立回報；對 `origin/*` 預設嘗試 `fetch`，純離線加 `--no-fetch`）與 Squash-Safe Worktree 清理 | 兩倉皆提供相容能力（`tt-verify-merge` / `tt-gc`）；擇一或沿用 `f-*` 皆可 |
 | `f-task-sync` | `F-Team` | 獨立零依賴 7 階段 SQLite 任務表（`--after` 串接自動接力、`update` 原地更新、`show`） | 獨立用 `f-task-sync`；配對時優先用 `tt-sync`（或共用 `FTEAM_TASK_DB`；共用時依賴串接請統一用 `tt-sync add --after`） |
 | `f-hooks` / `f-hook-lifecycle` | `F-Team` | 四執行器 Hook 冪等合併、唯讀體檢與生命週期 Hook | 永遠由 `F-Team` 負責；生命週期 Hook 自動轉送 `tt-hook-ping` 心跳 |
 | `f-decide` | `F-Team` | 獨立零依賴 0-Token Decision Brain | 獨立用 `f-decide`；配對時可升級為 `tt-mem`（含 MCP 介面） |

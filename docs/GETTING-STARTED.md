@@ -47,7 +47,7 @@ flowchart TD
   1. **Coordinator（`bot:dispatcher`）**：單一接單口、維護看板、查詢決策、異常分流——**絕不寫程式碼**。
   2. **Project Lead（`bot:<project>-lead`）**：全權負責單一專案的 `spec → dev → test → review → done`。
 - **按需擴編（不需要第一天全建）**：高風險變更變多時再加 **`bot:architect`**（C3 終審 + Flow B 開案），有大型新頁改版再加 **`bot:ui-director`**，有臨時工具需求再加 **`bot:helpdesk`**，有跨機正式部署再加 **`bot:sre`**。
-- **Bot 設計範本（Dr. Egg 四柱結構）**：直接套用 [`templates/orca-bots/BOT-SOUL-TEMPLATE.md`](../templates/orca-bots/BOT-SOUL-TEMPLATE.md)（涵蓋 `One Job`、`Trust Ladder (L1–L3)`、`How I Work`、`Anti-Jobs (Never)` 與最小 MCP 工具面原則，內含 3 份可攜式起步範例）；完整 6 角色清單與安裝指令見 [`templates/orca-bots/ROSTER-MANIFEST.md`](../templates/orca-bots/ROSTER-MANIFEST.md) 與 [`docs/QUICKSTART-ORCA.md`](QUICKSTART-ORCA.md)。
+- **Bot 設計範本（四柱 Bot 範本：單一職責／信任階梯／工作法／禁區）**：直接套用 [`templates/orca-bots/BOT-SOUL-TEMPLATE.md`](../templates/orca-bots/BOT-SOUL-TEMPLATE.md)（涵蓋 `One Job`、`Trust Ladder (L1–L3)`、`How I Work`、`Anti-Jobs (Never)` 與最小 MCP 工具面原則，內含 3 份可攜式起步範例）；完整 6 角色清單與安裝指令見 [`templates/orca-bots/ROSTER-MANIFEST.md`](../templates/orca-bots/ROSTER-MANIFEST.md) 與 [`docs/QUICKSTART-ORCA.md`](QUICKSTART-ORCA.md)。
 
 | 比較面向 | Mode A（單一 Agent） | Mode B（多執行器混搭） | Mode C（Orca 多 Bot 工廠） |
 |---|---|---|---|
@@ -70,16 +70,21 @@ export FTEAM_ROOT="$HOME/workspaces/F-Team"
 export REPO_DIR="$HOME/repos/acme-shop"    # 換成你的本機專案路徑
 cd "$REPO_DIR"
 
-# 1. 放置可攜式 Pattern B 規則（零個人路徑、零機密，<=120 行）
-cp "$FTEAM_ROOT/templates/pattern-b/AGENTS.md" ./AGENTS.md
-cp "$FTEAM_ROOT/templates/pattern-b/CLAUDE.md" ./CLAUDE.md   # 只有一行 @AGENTS.md
+# 1. 安全放置可攜式 Pattern B 規則（缺檔才建立；既有檔案先比對差異、確認後再手動合併，絕不裸 cp 覆蓋）
+[ -e ./AGENTS.md ] && echo "AGENTS.md 已存在：請先比對 $FTEAM_ROOT/templates/pattern-b/AGENTS.md 後合併" \
+  || cp "$FTEAM_ROOT/templates/pattern-b/AGENTS.md" ./AGENTS.md
+[ -e ./CLAUDE.md ] && echo "CLAUDE.md 已存在：請確認是否需加入 @AGENTS.md" \
+  || cp "$FTEAM_ROOT/templates/pattern-b/CLAUDE.md" ./CLAUDE.md
 
-# 2. 掛上 0-Token L2 pre-commit（不覆蓋既有 hook，且自動涵蓋所有 git worktree）
+# 2. 掛上 0-Token L2 pre-commit（保留既有 hook，且支援一般倉與 linked git worktree）
 f-hooks install --repo .
 f-hooks verify --repo .
 
-# 3. 產生 <=160 行架構地圖並跑一次全倉 L2 檢查
-f-codemap . --write
+# 3. 先唯讀診斷／預覽架構地圖，再依現況建立、升級或採 sidecar 並存
+f-codemap . --doctor
+# - 尚未有 docs/CODEMAP.md：可先跑 `f-codemap .` 預覽 stdout，再執行 `f-codemap . --write`
+# - 舊版 v1 地圖：先跑 `f-codemap . --upgrade --dry-run` 預覽差異，確認後再執行 `f-codemap . --upgrade`
+# - 專案自管地圖（state="project-managed"）：保留原檔並於 .codemap.json 設 {"mode":"sidecar"}，再跑 `f-codemap . --write`
 f-check .
 ```
 
@@ -88,7 +93,15 @@ f-check .
 #### Flow B：從 0→1 開一個全新專案
 
 1. 先用 [`skills/product-discovery/SKILL.md`](../skills/product-discovery/SKILL.md) 掃描 3–5 個競品並產出一頁式 `opportunity-brief.md`（<=100 行），確認 `GO` 邊界後再寫第一行正式碼。
-2. 用一條指令建好符合 Pattern B、含 `.git/hooks/pre-commit`、CI 範本與 `docs/CODEMAP.md` 的骨架：
+2. 用一條指令建好符合 Pattern B、含 `.git/hooks/pre-commit`、CI 範本（僅 `python`、`node`、`go` 會產生語言專用 CI；`auto`、`godot`、`mixed` 不會）與 `docs/CODEMAP.md` 的本機骨架：
+
+```bash
+f-new-project acme-shop --stack python
+```
+
+##### 選配：遠端 GitHub 倉庫設定
+
+上述指令預設**純本機執行**、不碰遠端。若遠端 GitHub 倉庫**已先建立完成**且已登入 `gh`，想順手開啟「合併後自動刪除分支」，才另外加上 `--gh-repo`（此旗標只修改既有遠端倉庫設定，**不負責建立遠端倉庫**）：
 
 ```bash
 f-new-project acme-shop --stack python --gh-repo your-org/acme-shop
@@ -226,7 +239,7 @@ f-task-sync update "$PR1" done --sha "$MERGE_SHA" --note "Merged and verified; P
 ## 4. 跨執行器對等與零門檻降級手冊
 
 > **常見疑問：「我沒有裝 Antigravity（沒有內建 `/grill-me`），也沒有 Claude Code 訂閱（沒有內建 `/ship`），功能會打折嗎？」**
-> **不會。** 廠商內建的斜線指令只是捷徑；`F-Team` 把整套流程封裝成標準 Markdown Skills（`~/.agents/skills/`）與 0-Token CLI，**Claude Code、Codex、Antigravity、Grok CLI 四種執行器 100% 功能對等**。
+> **不會。** 廠商內建的斜線指令只是捷徑；`F-Team` 把整套流程封裝成標準 Markdown Skills（`~/.agents/skills/`）與 0-Token CLI，**工作流、Skills、L1 安全閘門與獨立審查在 Claude Code、Codex、Antigravity、Grok CLI 四家 100% 功能對等**（缺少對應原生生命週期 Hook 處由受管規則區塊補齊，細節見 [`docs/06-harness-hooks.md`](06-harness-hooks.md)）。
 
 ### 4.1 廠商內建功能 vs. `F-Team` 跨執行器標準 Skill 對照表
 

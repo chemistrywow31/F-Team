@@ -74,12 +74,13 @@ FTEAM_REPO_MAP="acme-shop=your-org/acme-shop"
 # FTEAM_NOTIFY_CMD="orca orchestration send --to bot:dispatcher --type handoff --subject {subject} --body {body}"
 ```
 
-為每一個既有的本機 Git 專案掛上 0-Token **L2 `pre-commit`** 並生成架構地圖：
+為每一個既有的本機 Git 專案掛上 0-Token **L2 `pre-commit`** 並安全診斷／生成架構地圖：
 
 ```bash
 cd "$HOME/repos/acme-shop"
-ln -sf "$HOME/.local/bin/f-pre-commit" .git/hooks/pre-commit   # 所有 git worktree 自動共用
-f-codemap . --write                                            # 0-Token 生成 <=160 行 docs/CODEMAP.md
+f-hooks install --repo .                                       # 保留既有 pre-commit 並支援 linked git worktree（勿用 ln -sf 覆蓋）
+f-hooks verify --repo .
+f-codemap . --doctor                                           # 先唯讀診斷；無地圖先 `f-codemap .` 預覽、v1 先 `--upgrade --dry-run`、自管地圖採 sidecar
 f-check .                                                      # 開 PR 前完整本地 L2 檢查
 ```
 
@@ -97,7 +98,7 @@ Step 2 的 `--init-pointer` 已經建立 `~/.config/f-team/LOCAL-FACTORY-POINTER
 f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 ```
 
-每個專案倉庫本身只需複製可攜式範本（零個人路徑、零機密）：
+每個專案倉庫本身缺檔時才從可攜式範本建立（零個人路徑、零機密；若檔案已存在請先比對差異、確認後再合併，避免覆蓋原有規則）：
 - [`templates/pattern-b/AGENTS.md`](../templates/pattern-b/AGENTS.md) → `<repo>/AGENTS.md`（≤120 行）
 - [`templates/pattern-b/CLAUDE.md`](../templates/pattern-b/CLAUDE.md) → `<repo>/CLAUDE.md`（僅一行 `@AGENTS.md`）
 
