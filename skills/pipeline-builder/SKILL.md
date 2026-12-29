@@ -113,6 +113,8 @@ tt-sync pipelines list
 ```
 
 > Equivalent module invocation when `tt` is on `PYTHONPATH`: `python3 -m tt.ui.pipelines validate|apply|list`. Move tasks across custom stages with `tt-sync update <task_id> running --stage <stage_key>` (use `review` for review gates and `done` for the terminal stage).
+>
+> For multi-specialist teams where a single lead runs `tt-sync` while stage specialists stay zero-command, configure optional `[projects.<slug>.collab_bots]` passive sensing per [`docs/PAIRING-WITH-TRACKING-TASK.md`](../../docs/PAIRING-WITH-TRACKING-TASK.md) §6.
 
 ### Path B — Standalone `F-Team` (Zero `tt` Installed -> `~/.config/f-team/pipelines/<id>.json`)
 
@@ -153,6 +155,6 @@ Track tasks in standalone mode using `f-task-sync` (`f-task-sync board <project>
 ## 4. Built-in Generic Non-Software Starter Templates
 
 - **5-stage Content & Media Studio**: [`templates/pipelines/content-studio-5stage.json`](../../templates/pipelines/content-studio-5stage.json) (`pitch -> script -> produce -> qa_review -> publish`, `sensing: {worktree_roles: false, pr_ci: false}`)
-- **8-stage AI Video Production Studio**: [`templates/pipelines/video-factory-8stage.json`](../../templates/pipelines/video-factory-8stage.json) (`brief -> lookdev -> storyboard -> render -> gate -> audio -> finish -> publish`, dual-mode `i2v`/`t2v` render, independent QC gate, 3-mode optional audio, `sensing: {worktree_roles: false, pr_ci: false}`)
+- **8-stage AI Video Production Studio**: [`templates/pipelines/video-factory-8stage.json`](../../templates/pipelines/video-factory-8stage.json) (`brief -> lookdev -> storyboard -> render -> gate -> audio -> finish -> publish`, research brief, lookdev cleanup, script & prompts, motion render, independent QC gate, 3-mode optional audio, `sensing: {worktree_roles: false, pr_ci: false}`)
 - **4-stage Research & Case Review**: [`templates/pipelines/research-analysis-4stage.json`](../../templates/pipelines/research-analysis-4stage.json) (`collect -> analyze -> peer_review -> finalized`, `sensing: {worktree_roles: false, pr_ci: false}`)
 - **7-stage Default Software Preset**: [`templates/pipelines/default-7stage.json`](../../templates/pipelines/default-7stage.json)

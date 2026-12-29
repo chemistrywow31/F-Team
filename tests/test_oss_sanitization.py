@@ -213,6 +213,27 @@ class TestOssSanitization(unittest.TestCase):
             [s["key"] for s in vf["stages"]],
             ["brief", "lookdev", "storyboard", "render", "gate", "audio", "finish", "publish"],
         )
+        vf_by_key = {s["key"]: s for s in vf["stages"]}
+        self.assertEqual(
+            {k: vf_by_key[k]["label"] for k in ("brief", "lookdev", "storyboard", "render")},
+            {
+                "brief": "Research & Brief",
+                "lookdev": "Lookdev Cleanup",
+                "storyboard": "Script & Prompts",
+                "render": "Motion Render",
+            },
+        )
+        self.assertNotIn("script", vf_by_key["brief"]["keywords"])
+        self.assertNotIn("腳本", vf_by_key["brief"]["keywords"])
+        self.assertIn("script", vf_by_key["storyboard"]["keywords"])
+        self.assertIn("prompt", vf_by_key["storyboard"]["keywords"])
+        self.assertNotIn("previz", vf_by_key["storyboard"]["keywords"])
+        self.assertEqual(vf_by_key["publish"]["shelf_label"], "")
+        self.assertEqual(vf_by_key["publish"]["short_shelf_label"], "")
+        self.assertEqual(vf_by_key["publish"]["keywords"], [])
+        vf_raw = json.dumps(vf, ensure_ascii=False).lower()
+        for vendor_term in ("kl" + "ing", "higgs" + "field", "run" + "way", "so" + "ra", "mid" + "journey", "#" + "d16"):
+            self.assertNotIn(vendor_term, vf_raw, f"video-factory-8stage.json leaked private/vendor term: {vendor_term}")
 
         # 4. Line-count hygiene invariants
         self.assertLessEqual(len((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()), 120)

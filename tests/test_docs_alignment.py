@@ -932,6 +932,33 @@ class PairedTrackerStateSyncDocsTests(unittest.TestCase):
             for label, pat in forbidden:
                 self.assertIsNone(pat.search(text), f"{rel} leaked forbidden pattern [{label}]")
 
+    def test_pairing_section_6_documents_collab_bots_sensing_cleanly(self) -> None:
+        self.assertIn("## 6.", self.pairing)
+        sec6 = self.pairing.split("## 6.", 1)[1]
+        for needle in (
+            "[projects.",
+            ".collab_bots]",
+            "owner_bot",
+            "tt-sync add",
+            "--stage",
+            "免學、免跑任何 `tt` 指令",
+            "單一歸屬",
+        ):
+            self.assertIn(needle, sec6, f"docs/PAIRING-WITH-TRACKING-TASK.md §6 missing {needle!r}")
+        self.assertRegex(sec6, r'\{\s*stage\s*=\s*"[^"]+"\s*,\s*label\s*=\s*"[^"]+"\s*\}')
+        self.assertRegex(sec6, r'=\s*"[a-z0-9_-]+"')
+        for token in TOKEN.findall(sec6):
+            if token.startswith("f-"):
+                self.assertTrue(F_NOT_CLI.match(token) or (BIN / token).is_file(), f"unknown f-* token in §6: {token}")
+            else:
+                self.assertIn(token, KNOWN_TT, f"unknown tt-* token in §6: {token}")
+        for label, pat in (
+            ("personal-home-path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")),
+            ("private-rule-code", re.compile(r"#" + r"d16\b", re.IGNORECASE)),
+            ("internal-decision-id", re.compile(r"\bdec_\d{8}_[a-z0-9]+\b", re.IGNORECASE)),
+        ):
+            self.assertIsNone(pat.search(sec6), f"docs/PAIRING-WITH-TRACKING-TASK.md §6 leaked [{label}]")
+
 
 class ReleaseDocsTests(unittest.TestCase):
     def test_version_and_upgrade_checklist(self):

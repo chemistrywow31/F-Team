@@ -185,3 +185,30 @@ tt-sync update <id> <current_state> --note "<追加需求>" --no-wake
 
 - **業主於對話回覆後離開 `decision`**：將任務更新為 `running`、`waiting` 或 `done`（`tt-sync update <id> <running|waiting|done>`）；切離 `decision` 時，`tt` 會自動收斂未回答的 `open` 決策卡，避免「待批准」殘留。
 - **獨立使用 `F-Team`（未裝 `tt`）**：以 `f-task-sync update <id> decision --note "<摘要>"`、`f-task-sync update <id> waiting --wait-for "<原因>" --note "<摘要>"` 或 `f-task-sync update <id> running` 維持相同三狀態紀律（`--question`／`--option` 為 `tt-sync` 旗標）。
+
+---
+
+## 6. 多專職團隊協作模式：單一主管寫帳＋專職協作員被動感測
+
+非軟體產線（如影音工作室、研究團隊或其他自訂 3–8 站流水線）常採「一位主管統籌進度＋多位專職協作員分工交付」的運作模式。配對 `tt` 時無須讓每位專職角色學習帳本指令，可透過 `~/.config/tt/factory.toml` 的可選設定 `[projects.<slug>.collab_bots]` 達成 0-Token 被動感測：
+
+- **單一主管負責寫帳（Ledger Owner）**：由專案主管（`owner_bot`，例如 `bot:studio-lead`）統一執行 `tt-sync add`、`tt-sync update <id> running --stage <stage>` 與結案交接，維持單一寫入源、避免多角色競寫任務帳本。
+- **專職協作員零負擔（免指令、免額外 MCP）**：各站專職協作員（如 `bot:researcher`、`bot:lookdev-artist`、`bot:storyboard-director`、`bot:qc-reviewer`、`bot:audio-specialist`）**完全免學、免跑任何 `tt` 指令，也不必掛載額外 MCP**（呼應 [`BOT-SOUL-TEMPLATE.md`](../templates/orca-bots/BOT-SOUL-TEMPLATE.md) 的最小工具面原則），專心產出各站交付物並回報主管。
+- **選配被動感測與優雅退化**：`tt` 看板讀取 `[projects.<slug>.collab_bots]`，被動感測各專職協作員的活躍對話並即時對應至指定專案與站點；**若省略 `[projects.<slug>.collab_bots]`，單一主管寫帳流程仍 100% 正常運作**（僅依任務帳本顯示站點進度，無須額外設定）。
+- **跨專案雙重身份採單一歸屬原則**：若同一位協作員同時擔任專案 A 主管並兼任專案 B 專職協作員，感測器會以「顯式單號／專案訊號優先」將每次活躍對話歸屬至唯一專案，**絕不重複計數**。
+
+```toml
+# ~/.config/tt/factory.toml（chmod 600，絕不進 Git）
+[projects.video-studio]
+owner_bot = "bot:studio-lead"             # 唯一負責 tt-sync add / update --stage 寫帳的主管
+
+# 選配：宣告各站專職協作員（支援純字串 "<stage>" 或 { stage = "...", label = "..." }）
+[projects.video-studio.collab_bots]
+"bot:researcher" = "brief"
+"bot:lookdev-artist" = "lookdev"
+"bot:storyboard-director" = { stage = "storyboard", label = "Script & Prompts" }
+"bot:qc-reviewer" = { stage = "gate", label = "QC Gate" }
+"bot:audio-specialist" = "audio"
+```
+
+> 搭配自訂 8 站範本 [`templates/pipelines/video-factory-8stage.json`](../templates/pipelines/video-factory-8stage.json) 時，維持 `sensing: { "worktree_roles": false, "pr_ci": false }` 即可在不啟用 Git/PR 感測的前提下，於 `tt` 實況看板同步呈現各專職站點的即時運作狀態。
