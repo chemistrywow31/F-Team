@@ -80,8 +80,9 @@ FTEAM_REPO_MAP="acme-shop=your-org/acme-shop"
 cd "$HOME/repos/acme-shop"
 f-hooks install --repo .                                       # 保留既有 pre-commit 並支援 linked git worktree（勿用 ln -sf 覆蓋）
 f-hooks verify --repo .
-f-codemap . --doctor                                           # 先唯讀診斷；無地圖先 `f-codemap .` 預覽、v1 先 `--upgrade --dry-run`、自管地圖採 sidecar
-f-check .                                                      # 開 PR 前完整本地 L2 檢查
+f-codemap . --doctor                                           # 先唯讀診斷：無地圖先 `f-codemap .` 預覽再 `--write`；v1 先 `--upgrade --dry-run`；自管地圖設 sidecar 後先 `f-codemap .` 預覽 JSON 再 `--write`
+# 完成上述架構地圖建立／升級／sidecar 暫存後，再執行本地 L2 檢查：
+# f-check .
 ```
 
 ---
@@ -127,9 +128,9 @@ f-bootstrap --link-rules "$HOME/.config/f-team/LOCAL-FACTORY-POINTER.md"
 | 你的本機組合 | 開發主力 | 獨立 PR Review 做法 | `f-verify` 行為 |
 |---|---|---|---|
 | **只有 Claude Code** | Claude Code（Orca worktree） | 公開／GitHub Repo 用內建 `/ship`（C1 `low/medium`、C2 `medium/high`、C3 `high`）；**保密／不推送 Repo** 改用本機唯讀 `/code-review` | 未安裝的 Codex/AGY/Grok 自動標記 `SKIP`（`0 FAIL`） |
-| **Claude Code + Codex（或 Antigravity）** | 雙主力輪換（40% Context 交接） | 例行用 `ship-review` 或 CC `/ship`；**觸發額度上限時無縫降級到另一個高階執行器開唯讀隔離工作階段審核**（絕不降級到比實作者更弱的模型） | 雙執行器 `PASS`，其餘 `SKIP` |
+| **Claude Code + Codex（或 Antigravity）** | 雙主力輪換（40% Context 交接） | 例行用 `ship-review`（`f-ship-preflight`；Claude Code 選配 `/ship`）；**觸發額度上限時無縫降級到另一個高階執行器開唯讀隔離工作階段審核**（絕不降級到比實作者更弱的模型） | 雙執行器 `PASS`，其餘 `SKIP` |
 | **只有 Codex / Antigravity / Grok** | 該執行器主力開發 | 在獨立唯讀對話／隔離 worktree 跑獨立 Review（對照契約 + `git diff` + `VERDICT: SHIP \| NEEDS_WORK \| BLOCKED`，只擋 `HIGH`） | 已裝執行器 `PASS`，未裝 `SKIP` |
-| **本地保密／不可推送專案（任何組合）** | 任一高階執行器 | **硬紅線**：強制使用 `ship-review --local-only`（零網路、零 `gh`）、本機唯讀 `/code-review` 或獨立唯讀會話，**絕不 `git push` 或開遠端 PR** | 正常 `0 FAIL` |
+| **本地保密／不可推送專案（任何組合）** | 任一高階執行器 | **硬紅線**：流程規定零遠端推送與不開 PR，使用 `ship-review --local-only`（工具層限制 `f-ship-preflight` 本身不連網與不呼叫 `gh`，非目標倉腳本 OS 沙盒；機密專案仍需外部唯讀與網路隔離）或獨立唯讀會話 | 正常 `0 FAIL` |
 
 ---
 

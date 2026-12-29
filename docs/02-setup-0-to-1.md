@@ -185,7 +185,7 @@ gh repo edit <owner>/<repo> --delete-branch-on-merge=true      # 修改既有遠
 
 `f-memory-distill --since 7d` 依檔案修改時間選取最近的對話。可用 `--dir` 指定 JSON 或 JSONL 目錄，`--input` 指定單一檔案（也接受自己寫的純文字），或在 `config.env` 設 `FTEAM_TRANSCRIPT_DIRS`。預設不寫入。人工審閱後，`--commit-state` 只更新 `${XDG_CONFIG_HOME:-$HOME/.config}/f-team/memory-distill-state.json`（0600）。用 `--reset-state` 忽略進度重新預覽。請依 [memory-distill](../skills/memory-distill/SKILL.md) 逐項確認來源與保存位置。
 
-對話結束後的兩段式背景萃取由 `f-hook-lifecycle`（`SessionEnd`／冷卻去抖 `Stop`）與 `f-memory-distill-bg` 負責，預設啟用：Stage 1 先做 0-Token 預篩，僅在命中候選時才啟動 Stage 2（於無工具隔離暫存目錄呼叫已安裝的模型 CLI，預設自動偵測順序為 `claude,codex,gemini`，是否出網與耗用額度取決於該模型後端；**Grok-only 用戶需自行設定 `FTEAM_DISTILL_LLM_CMD`**）。若希望完全零背景模型呼叫或處理機密專案，於 `~/.config/f-team/config.env` 設 `FTEAM_BG_DISTILL=0` 即可關閉；隨時可透過 `f-memory-distill-bg status` 與 `f-memory-distill-bg conflicts` 檢視健康狀態與暫存衝突。
+對話結束後的兩段式背景萃取由 `f-hook-lifecycle`（`SessionEnd`／冷卻去抖 `Stop`）與 `f-memory-distill-bg` 負責，預設啟用：Stage 1 先做 0-Token 預篩，僅在命中候選時才啟動 Stage 2（於空白 `0700` 暫存工作目錄呼叫已安裝的模型 CLI，預設自動偵測順序與各後端實際限制為 `claude` `--tools ""`、`codex` `--sandbox read-only`、`gemini` `--approval-mode plan`，是否出網與耗用額度取決於該模型後端；**Grok-only 用戶需自行設定 `FTEAM_DISTILL_LLM_CMD` 並於自訂命令內自行限制工具權限**）。若希望完全零背景模型呼叫或處理機密專案，於 `~/.config/f-team/config.env` 設 `FTEAM_BG_DISTILL=0` 即可關閉；隨時可透過 `f-memory-distill-bg status` 與 `f-memory-distill-bg conflicts` 檢視健康狀態與暫存衝突。
 
 [排程範本](../templates/schedules/) 只產生預覽，安裝程式不會啟用。取得同意後只選一種，先確認排程環境能找到 Python 3 和 CLI。每天 08:15 覆寫 `~/.cache/f-team-logs/memory-distill.md`。報告可能含私人內容，請限制讀取權限、留在本機並於審閱後刪除。
 

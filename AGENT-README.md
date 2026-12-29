@@ -104,7 +104,7 @@ f-hooks status             # when each runner last fired a lifecycle hook
 | Antigravity / Gemini | `~/.gemini/config/hooks.json` | `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md` | — |
 | Grok CLI | `~/.grok/hooks/f-team-safety-guard.json`, `~/.grok/hooks/f-team-lifecycle.json` | `~/.grok/AGENTS.md` | `~/.grok/config.toml` `[permission]` |
 
-- Installed: the `PreToolUse` safety guard (`f-guard-safety.py`) and the lifecycle hook (`f-hook-lifecycle`: backlog and decision reminders, 40% context handoff, `tt` heartbeat forward, and two-stage post-conversation background memory distillation on `SessionEnd` / debounced `Stop` via `f-memory-distill-bg`: Stage 1 is a 0-token pre-filter that triggers Stage 2 only on candidates, and Stage 2 invokes an installed tool-restricted model CLI in order `claude,codex,gemini` inside an isolated temp dir — egress/quota depends on that backend, Grok-only users must set `FTEAM_DISTILL_LLM_CMD`, and `FTEAM_BG_DISTILL=0` disables it completely for zero background model calls or confidential work). Runners without a matching native hook follow the managed guardrail block in their rules file.
+- Installed: the `PreToolUse` safety guard (`f-guard-safety.py`) and the lifecycle hook (`f-hook-lifecycle`: backlog and decision reminders, 40% context handoff, `tt` heartbeat forward, and two-stage post-conversation background memory distillation on `SessionEnd` / debounced `Stop` via `f-memory-distill-bg`: Stage 1 is a 0-token pre-filter that triggers Stage 2 only on candidates, and Stage 2 runs in an empty `0700` temp cwd using the first detected CLI in `claude` (`--tools ""`), `codex` (`--sandbox read-only`), `gemini` (`--approval-mode plan`) — egress/quota depends on that backend; Grok-only users must set `FTEAM_DISTILL_LLM_CMD` and restrict tools in their own command, and `FTEAM_BG_DISTILL=0` disables it completely for zero background model calls or confidential work). Runners without a matching native hook follow the managed guardrail block in their rules file.
 - Runner selection: default `--runners auto` (config directory exists). `--runners all` or a list (`claude,codex,agy,grok`) names runners explicitly; a named runner that is not installed is a `WARN`, so use `all` with `--strict` only when every runner is installed. `tt doctor --harness all` behaves the same way with its own names (`claude,codex,gemini,antigravity,grok`).
 - Per-repo L2 hook: `f-hooks install --repo <repo>` attaches `f-pre-commit`; check with `f-hooks verify --repo <repo>`.
 - Remove only F-Team's entries: `f-hooks uninstall` (`--dry-run` to preview).
@@ -161,18 +161,17 @@ orca bot create --offer --name 'helpdesk'    --purpose 'Ad-hoc sandbox utility e
 orca bot create --offer --name 'sre'         --purpose 'Event-woken Deployment and Ops SRE (preflight -> block -> execute)'
 ```
 
-Orca seeds a new bot with a one-line starter `SOUL.md`. Mount the templates so that a starter file is backed up and replaced while a customized one is kept:
+Mount the `SOUL.md` templates without overwriting any existing file or symlink (if `SOUL.md` already exists — including a short custom file or an Orca starter — inspect the diff and merge only after user confirmation):
 
 ```bash
 cd "$HOME/workspaces/F-Team"
 mount_soul() {   # mount_soul <bot-name> <template-role> [project-slug]
   dir="$HOME/.orca/bots/$1"; soul="$dir/SOUL.md"; tpl="templates/orca-bots/$2/SOUL.md"
   [ -d "$dir" ] || { echo "[skip] bot '$1' not created yet"; return 0; }
-  if [ -e "$soul" ] && { [ "$(wc -l < "$soul")" -gt 2 ] || [ -e "$soul.bak" ]; }; then
-    echo "[keep] $soul already customized (merge $tpl by hand)"; return 0
+  if [ -e "$soul" ] || [ -L "$soul" ]; then
+    echo "[keep] $soul already exists (review diff against $tpl and merge after confirmation)"; return 0
   fi
-  [ -e "$soul" ] && cp -n "$soul" "$soul.bak"
-  if [ -n "${3:-}" ]; then sed "s/<PROJECT>/$3/g" "$tpl" > "$soul"; else cp "$tpl" "$soul"; fi
+  if [ -n "${3:-}" ]; then sed "s/<PROJECT>/$3/g" "$tpl" > "$soul"; else cp -n "$tpl" "$soul"; fi
   echo "[installed] $soul"
 }
 for role in dispatcher architect ui-director helpdesk sre; do mount_soul "$role" "$role"; done

@@ -80,11 +80,13 @@ cd "$REPO_DIR"
 f-hooks install --repo .
 f-hooks verify --repo .
 
-# 3. 先唯讀診斷／預覽架構地圖，再依現況建立、升級或採 sidecar 並存
+# 3. 先唯讀診斷架構地圖，依現況預覽後再建立、升級或採 sidecar 並存
 f-codemap . --doctor
-# - 尚未有 docs/CODEMAP.md：可先跑 `f-codemap .` 預覽 stdout，再執行 `f-codemap . --write`
+# - 尚未有 docs/CODEMAP.md：先跑 `f-codemap .` 預覽 stdout，確認後再執行 `f-codemap . --write`
 # - 舊版 v1 地圖：先跑 `f-codemap . --upgrade --dry-run` 預覽差異，確認後再執行 `f-codemap . --upgrade`
-# - 專案自管地圖（state="project-managed"）：保留原檔並於 .codemap.json 設 {"mode":"sidecar"}，再跑 `f-codemap . --write`
+# - 專案自管地圖（state="project-managed"）：保留原檔，於 .codemap.json 設 {"mode":"sidecar"}，先跑 `f-codemap .` 預覽 JSON 輸出，確認後再執行 `f-codemap . --write`，暫存（`git add .codemap.json docs/codemap-state.json`）並以 `f-codemap . --check` 驗證後再提交
+
+# 4. 完成上述架構地圖建立／升級／sidecar 寫入後，再執行全倉 L2 檢查
 f-check .
 ```
 
@@ -246,7 +248,7 @@ f-task-sync update "$PR1" done --sha "$MERGE_SHA" --note "Merged and verified; P
 | 工作流能力 | 廠商內建捷徑（選配） | `F-Team` 跨執行器標準方案（4 家完全通用） | 適用範圍與說明 |
 |---|---|---|---|
 | **規格逐題拷問** | Antigravity 內建 `/grill-me` | [`skills/grill-me/SKILL.md`](../skills/grill-me/SKILL.md) | 沒裝 Antigravity 一樣跑完整決策樹、先查碼 + `f-decide match` + 口語完整上下文決策卡 |
-| **PR 審查與安全合併** | Claude Code 內建 `/ship` | [`skills/ship-review/SKILL.md`](../skills/ship-review/SKILL.md) + `f-ship-preflight` | 零 Claude 訂閱也具備釘住 40 碼 SHA、C1–C3 分級、`HIGH`-only 阻擋與 `--local-only` 零網路模式 |
+| **PR 審查與安全合併** | Claude Code 內建 `/ship` | [`skills/ship-review/SKILL.md`](../skills/ship-review/SKILL.md) + `f-ship-preflight` | 零 Claude 訂閱也具備釘住 40 碼 SHA、C1–C3 分級、`HIGH`-only 阻擋與 `--local-only` 模式（限制預檢工具本身不連網、不呼叫 `gh`；非目標倉腳本 OS 沙盒，機密專案仍需外部唯讀與網路隔離） |
 | **日常 7 階段執行迴圈** | — | [`skills/task-loop/SKILL.md`](../skills/task-loop/SKILL.md) | 四家共用同一套契約、切片、L2/L3、Same-SHA 合併與 40% 交接規範 |
 | **0→1 產品探索（Flow B）** | — | [`skills/product-discovery/SKILL.md`](../skills/product-discovery/SKILL.md) | 競品掃描 → 一頁式 `opportunity-brief.md` → `f-new-project` |
 | **對話記憶萃取** | — | [`skills/memory-distill/SKILL.md`](../skills/memory-distill/SKILL.md) + `f-memory-distill` / `f-memory-distill-bg` | 互動預覽 + 對話結束兩段式背景安全合併（衝突暫存待審） |

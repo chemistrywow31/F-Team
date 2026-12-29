@@ -86,7 +86,7 @@ flowchart LR
 
 | Skill | 什麼時候用 | 你要做的事 |
 |---|---|---|
-| [`memory-distill`](skills/memory-distill/SKILL.md) | 對話結束自動兩段式背景萃取、結案、交接，或整理長期決策時。 | Stage 1 0-Token 預篩（`Stop`/`SessionEnd`），有候選才由 Stage 2 呼叫隔離無工具模型 CLI（預設偵測 `claude,codex,gemini`，出網／額度依後端；Grok-only 需設 `FTEAM_DISTILL_LLM_CMD`）；機密專案或要零背景呼叫設 `FTEAM_BG_DISTILL=0`。衝突與紅線暫存待審（`f-memory-distill-bg conflicts`）。 |
+| [`memory-distill`](skills/memory-distill/SKILL.md) | 對話結束自動兩段式背景萃取、結案、交接，或整理長期決策時。 | Stage 1 0-Token 預篩（`Stop`/`SessionEnd`），有候選才由 Stage 2 於 `0700` 暫存目錄呼叫模型 CLI（預設偵測 `claude` `--tools ""`／`codex` `read-only`／`gemini` `plan`，出網與額度依後端；Grok-only 須自設 `FTEAM_DISTILL_LLM_CMD` 並自行限制工具）；機密專案或要零背景呼叫設 `FTEAM_BG_DISTILL=0`。衝突與紅線暫存待審（`f-memory-distill-bg conflicts`）。 |
 | [`factory-setup-doctor`](skills/factory-setup-doctor/SKILL.md) | 第一次安裝、升級之後、或環境怪怪的時候。安裝 → 全套健檢與安全修復 → 30 秒煙測，一次跑完。 | 貼上面那 3 行；Agent 給你最小 diff 時回覆確認。 |
 | [`task-loop`](skills/task-loop/SKILL.md) | 日常開發：做功能、修 Bug、出版。 | 說出需求；只有碰到紅線決策才會回來問你。 |
 | [`ship-review`](skills/ship-review/SKILL.md) | PR 或本機分支要審查、要合併時。四種執行器走同一套流程，不需要 Claude 訂閱；先跑 0-Token 的 `f-ship-preflight` 釘住版本。 | 開一個新對話說「用 `ship-review` 審 PR 12」；保密或不可推送專案加 `--local-only`（限制預檢工具本身不連網、不呼叫 `gh`；非目標倉腳本 OS 沙盒，機密專案仍需外部唯讀與網路隔離）。 |

@@ -164,7 +164,7 @@ Claude-format transcripts do not record the window, so an unconfigured extended-
 |---|---|---|
 | Single entry and triage | `bot:dispatcher` | Registers every request, routes it, never writes code |
 | Delivery | `bot:<project>-lead` + workers | Orca workers or your runner's own subagent fan-out, each in an isolated worktree |
-| Independent review | a non-author, read-only session | The [`ship-review`](../skills/ship-review/SKILL.md) skill on any runner: `f-ship-preflight --pr <N>` first, then the tiered review and `VERDICT`. Claude Code `/ship` is optional for GitHub PRs; no-push repos use `f-ship-preflight --local-only` (no network, no `gh`) or local read-only `/code-review` |
+| Independent review | a non-author, read-only session | The [`ship-review`](../skills/ship-review/SKILL.md) skill on any runner: `f-ship-preflight --pr <N>` first, then the tiered review and `VERDICT`. Claude Code `/ship` is optional for GitHub PRs; no-push repos use `f-ship-preflight --local-only` (tool-level offline: disables git network and blocks direct `gh` inside the preflight tool itself without OS-sandboxing repo scripts; confidential or untrusted repos still need external read-only and network isolation) or a local read-only session |
 | C3 final gate | `bot:architect` | Same head SHA as the review and CI |
 | Major new UI | `bot:ui-director` | Real browser, zero console errors |
 | Cross-host deploy | `bot:sre` | `templates/sre-webhook/` (standalone) or `tt-sre dispatch` (paired): read-only preflight -> `block` -> Owner approval -> execute |
