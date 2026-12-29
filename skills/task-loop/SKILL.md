@@ -20,15 +20,20 @@ dispatch (aliases: triage, assign) -> spec -> dev -> test -> review -> deploy (a
 - **Deployment & Ops SRE (`deploy`)**: 0-token idle, event-woken; read-only checks auto-complete; high-risk production mutations MUST run read-only Preflight -> `block` awaiting Owner approval -> execute & verify.
 
 ## 2. Decision-Before-Ask Loop (0-Token Decision Brain)
-Before asking the human Owner ANY question, ALWAYS run a 0-token policy lookup first (automatically evaluates `security_redline` rules with highest priority):
+Before asking the human Owner ANY question, ALWAYS run a 0-token policy lookup first (standalone `f-decide` hard-evaluates `security_redline` rules first; paired `tt-mem` weighted scoring does not guarantee a `must_ask` red line outranks every higher-scoring rule):
 ```bash
-f-decide match --project <project> --topic "<decision question>"
+f-decide match --project <project> --topic "<decision question>"        # standalone
+tt-mem match "<decision question>" --project <project> --json           # paired with tt
 ```
-- **`AUTO_DECIDE`**: Execute immediately and cite the standing policy in 1 line.
-- **`DECIDE_AND_NOTIFY`**: Execute and send the Owner a concise 1-line heads-up.
+- **Mandatory precondition before acting (`AUTO_DECIDE` or `DECIDE_AND_NOTIFY`)**: Especially in paired `tt-mem`, verify no applicable red line, policy `exceptions`, safety hook, or human-approval gate overrides the match; if a red line or approval-requiring exception applies, stop and ask the Owner instead of acting.
+- **`AUTO_DECIDE`**: After passing the precondition above, execute and cite the standing policy in 1 line.
+- **`DECIDE_AND_NOTIFY`**: After passing the precondition above, execute and send the Owner a concise 1-line heads-up.
 - **`MUST_ASK` or `NO_MATCH_OR_CONFLICT`**: Pause and send **1 conversational, full-context Decision Card** following the standard below.
 - Matching a clear primary policy automatically increments `hit_count` and `last_hit_at` (with a 30s identical-query dedupe guard); pass `--no-record-hit` for dry-run/test inspection (`--record-hit` is kept for backward compatibility).
 - Periodically audit standing policies for staleness (`f-decide stale --days 90`).
+- **Store selection (standalone vs. paired)**: Use `f-decide` in standalone mode and `tt-mem` for daily work when paired with `tt` (see [`docs/LLM-OPERATIONS.md`](../../docs/LLM-OPERATIONS.md#1-shared-decision-memory-query-before-you-ask)); the two stores stay separate with no automatic sync or dual-write.
+- **Match-before-write & reusable rules only**: Always `match` before writing (`put` / `supersede` in the active store). Save only Owner-confirmed reusable preferences or policies—never store one-off progress or unconfirmed guesses.
+- **Chinese queries & post-save verification**: In standalone `f-decide`, always pass concrete `--keywords` for Chinese policies, and re-run `match` with the real phrasing after saving to confirm it hits.
 
 ### Paired Tracker State Sync (When Paired with `tt`)
 In any session (including plain chat without a bot wrapper), never leave a task stuck in `running` once you pause and hand the ball to the Owner. Keep the tracker state aligned with who is acting right now:
@@ -39,7 +44,7 @@ In any session (including plain chat without a bot wrapper), never leave a task 
 | Work finished; waiting on Owner trial/review, external reply, or schedule | `waiting` | `tt-sync update <id> waiting --wait-for "<reason>" --note "<summary>"` | Releases the project's active slot so ready tasks are not blocked by `project_busy`. |
 | An agent or worker is genuinely actively executing | `running` | `tt-sync update <id> running` (or an active stage such as `dev`) | Reserves the project slot only for real active work. |
 
-- **Leaving `decision` after the Owner replies in chat**: transition the task out of `decision` via `tt-sync update <id> <running|waiting|done>` (and save any standing policy with `tt-mem put` / `f-decide put`). Moving a task out of `decision` in `tt` automatically retires any unanswered `open` decision card, so stale cards never linger in Needs Approval.
+- **Leaving `decision` after the Owner replies in chat**: transition the task out of `decision` via `tt-sync update <id> <running|waiting|done>` (and save any Owner-confirmed standing policy in `tt-mem`; use `f-decide` in standalone mode). Moving a task out of `decision` in `tt` automatically retires any unanswered `open` decision card, so stale cards never linger in Needs Approval.
 - **Standalone (`F-Team` without `tt`)**: use `f-task-sync update <id> decision --note "<summary>"`, `f-task-sync update <id> waiting --wait-for "<reason>" --note "<summary>"`, or `f-task-sync update <id> running` (`--question` and `--option` are `tt-sync` flags).
 
 ### Human Decision Card Writing Standard (Conversational & Full-Context Decision Prompts)
@@ -54,7 +59,7 @@ Whenever an agent pauses for human approval or a decision, write like a **real c
   2. **Where we are, what happened, and real-world impact**: current progress, the concrete blocker or discovery, and tangible impact on real users, live data, speed, or cost (e.g., could it corrupt data, slow things down, or what happens if left unchanged).
   3. **What needs your call right now (one plain question)**: frame the core choice so a non-developer can understand it immediately.
   4. **Real consequences of each option (plain-language trade-offs + recommendation)**: do not just list option titles — spell out what each option does, its upside, its cost or risk, and clearly mark the **Recommended** option and why.
-  5. **Scope of this decision**: state whether this call applies only to this task, to this project, or should be saved as a standing policy via `f-decide put` (or `f-decide supersede <old_id>`) so future similar cases run automatically.
+  5. **Scope of this decision**: state whether this call applies only to this task, to this project, or should be saved as a standing policy in the same active store used for lookup per §2 (`f-decide put` / `f-decide supersede <old_id>` standalone; `tt-mem put` / `tt-mem supersede <old_id>` when paired—never write back to `f-decide` when paired and never auto-dual-write), then re-query with `match` to verify.
 
 #### Bad vs. Good Decision Card Example
 
@@ -69,14 +74,15 @@ Whenever an agent pauses for human approval or a decision, write like a **real c
 > - **Option A — Encrypt only sensitive fields (Recommended)**: Order lookup stays instant while phone numbers and addresses stay encrypted; order dates and totals remain readable internally.
 > - **Option B — Encrypt entire records**: Hides all order columns, but slows search dramatically and requires a separate search index later.
 >
-> **Scope**: Applies to **Online Store** — reply if you want this saved as a standing policy (`f-decide put`).
+> **Scope**: Applies to **Online Store** — reply if you want this saved as a standing policy in the active store (`f-decide put` standalone; `tt-mem put` when paired, never dual-write).
 
 ## 3. Scope Lock, Engineering Craft & Root Hygiene (`spec` -> `dev`)
 - **Codemap First**: Read `docs/CODEMAP.md` (<=160 lines; refresh via `f-codemap . --write` and verify via `f-codemap . --check` when adding/deleting/renaming modules; spec in [`docs/CODEMAP-SPEC.md`](../../docs/CODEMAP-SPEC.md)) before grepping blindly.
 - **Reuse First & Rule of Three**: Check `docs/CODEMAP.md` and adjacent helpers before writing new utilities. Keep 1–2 repetitions simple; extract a shared abstraction on the 3rd repetition or for critical invariants.
 - **Clean Modularity**: Separate pure business logic from I/O (HTTP/DB/FS); explicit error handling (never empty `except: pass`); SSOT schemas/enums; Boy Scout dead-code cleanup.
 - **Root Hygiene & Pattern B**: Work inside isolated child worktrees (`$HOME/workspaces/<project>/`); place scratch files in `$HOME/.cache/factory-tmp/<task>/`; never pollute `FTEAM_PROTECTED_ROOTS`; never leak machine-local paths/names into Git repos.
-- **Scope Freeze**: Inspect actual code first. If ambiguity remains, run 1–2 crisp rounds of `grill-me` and freeze a <=60-line contract at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` with `Goal`, `Scope Fence`, `Invariants`, `Ordered PR Slices`, `File Ownership Matrix` (only for disjoint parallel tracks), `Decisions Locked`, and `Handoff State`.
+- **Scope Freeze**: Inspect actual code first. If ambiguity remains, run 1–2 crisp rounds of `grill-me` and freeze a <=60-line contract ([template](../../templates/pattern-b/active/CONTRACT-TEMPLATE.md)) at `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project>/<slug>.md` with `Goal`, `Scope Fence`, `Invariants`, `Core Acceptance Flows`, `Ordered PR Slices`, `File Ownership Matrix` (only for disjoint parallel tracks), `Decisions Locked`, and `Handoff State`.
+- **Cheapest Decision-Changing Evidence**: For costly or high-uncertainty ambiguity, run the cheapest empirical observation that could change or overturn the decision before locking scope—instead of writing a bloated spec.
 - **Pre-Dev Pragmatism & Anti-Overengineering Gate**: Whenever a **C2 or C3** task involves system architecture, data model / storage layout, core refactor, or cross-module planning, BEFORE entering `dev`, run an independent pragmatism & simplicity gate (independent reviewer / second opinion at high-tier model level) against the **5 Red Flags (R1–R5)**:
   - **R1 Performance & Data-Access Suicide Anti-Patterns (Instant Veto)**: e.g., encrypting every row of a SQLite table in a way that breaks indexed lookups and forces full-table scan decryption, or hot-path synchronous blocking.
   - **R2 Over-Defense / Paranoia**: stacking redundant locks, replay ledgers, staging transactions, or multi-layer defensive loops for near-zero-probability speculative threats.

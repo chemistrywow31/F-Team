@@ -11,7 +11,7 @@ Token-budgeted zero-to-one discovery designed for solo builders and small teams 
 
 1. **Frame the Problem & Check Standing Policies (<=5 min)**
    - Restate the topic as: Target User, Core Job-to-be-Done, and Hypothesis.
-   - Check standing stack/architecture preferences via `f-decide match --project "*" --topic "<stack or scope question>"` so you never re-ask settled preferences.
+   - Check standing stack/architecture preferences per [`skills/task-loop/SKILL.md`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain) §2 (standalone `f-decide match --project "*" --topic "<stack or scope question>"`; paired `tt-mem match "<stack or scope question>" --project "*" --json`) so settled preferences are reused without re-asking.
    - Do NOT invent enterprise committees or sprawling requirements; optimize for shipping a focused, usable MVP quickly.
 
 2. **Focused Market & Feasibility Scan (3–5 competitors max)**
@@ -23,6 +23,8 @@ Token-budgeted zero-to-one discovery designed for solo builders and small teams 
 3. **Write 1-Page `opportunity-brief.md` (<=100 lines)**
    Save to `${FTEAM_ACTIVE_DIR:-~/.local/share/f-team/active}/<project-slug>/opportunity-brief.md`:
    - `Goal & Target User` (3 lines max)
+     - *Optional success signal*: who can complete what, and how to observe it.
+     - *Optional falsification signal*: what cheap observation would overturn a `GO` decision.
    - `Market Findings` (3–5 bullets with sources/links)
    - `Differentiated MVP Wedge` (why this is worth building)
    - `In-Scope (MVP)` (3–5 concrete user flows)
@@ -33,7 +35,7 @@ Token-budgeted zero-to-one discovery designed for solo builders and small teams 
 
 4. **Single Decision Gate -> Bootstrap -> 7-Stage Flow A**
    - Present the 1-page brief for the Owner to approve scope once (`GO` / MVP boundary).
-   - Distill any durable architectural preferences into `f-decide put`.
+   - Save only Owner-confirmed durable architectural preferences in the active store per [`task-loop`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain) §2 (match-before-write: standalone `f-decide put` / `supersede` with concrete `--keywords` for Chinese queries; paired `tt-mem put` / `supersede`; re-query with `match` after saving).
    - Once approved:
      1. Bootstrap a Pattern B portable repo locally via `f-new-project <project-slug> --stack <python|node|go|auto|godot|mixed>` (only `python`, `node`, and `go` generate language CI templates; `auto`, `godot`, and `mixed` omit language-specific CI templates). If the remote GitHub repository already exists, optionally append `--gh-repo <owner>/<slug>` to enable auto-delete-branch-on-merge via `gh` (it does not create the remote repo).
      2. Freeze the <=60-line active contract (`active/<project-slug>/mvp.md`).

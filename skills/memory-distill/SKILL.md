@@ -21,6 +21,16 @@ Discard PR, issue and ticket progress, run state, transient errors, debug logs a
 2. An equivalent match needs no write. For a verified change use `f-decide supersede` or `tt-mem supersede` with the old ID. For a new rule use `f-decide put` or `tt-mem put`. Confirm scope, authority, wording and permission before writing, then repeat `match` to verify the result.
 3. For role or project facts, check the existing `MEMORY.md` first. Add or update one dated line (`YYYY-MM-DD …`). Move longer rationale to `memory/<topic>.md` and link it. Use the private memory directory designated for that role or project. Never commit private memory.
 
+### De-identified manual example (synthetic)
+
+- **Standalone (`f-decide`)** (synthetic personal budget-app CSV export): supply concrete `--keywords` (required for Chinese matching), state the exception in `--rule`, capture why in `--rationale`, set explicit `--action`, and re-query with real phrasing:
+```bash
+f-decide put --scope budget-app --category product --action DECIDE_AND_NOTIFY --title "本機匯出格式" --rule "本機試算表檢視優先 CSV；若匯出給外部系統則先確認對方格式" --keywords "本機匯出,匯出格式,CSV" --rationale "試算表可直接開啟且保留日期與金額格式"
+f-decide match --project budget-app --topic "本機匯出格式要選哪種" --no-record-hit
+```
+- **Paired (`tt-mem`)**: populate `when_trigger`, `principle`, `default_action`, `exceptions` (human/agent guidance, not an automatic filter), `evidence`, and `authority`; verify with `tt-mem match` using real phrasing.
+- **Same-authority updates**: revise an existing rule in the same scope and authority via `supersede` (`f-decide supersede` / `tt-mem supersede`) rather than `put`, avoiding contradictory peer rules.
+
 ## Two-stage post-conversation background distillation
 
 Unless `FTEAM_BG_DISTILL=0`, `f-hook-lifecycle` runs a 0-token Stage 1 pre-filter on native `SessionEnd` (Claude Code) and cooldown-debounced `Stop` across runners. Zero-candidate sessions exit silently with zero queue writes and zero LLM calls. When sanitized candidates are found, Stage 1 appends them to `${XDG_CONFIG_HOME:-~/.config}/f-team/pending-distill.jsonl` (`0600`) and spawns `f-memory-distill-bg drain` detached under an exclusive lock (`FTEAM_DISTILL_IN_PROGRESS=1` prevents hook recursion).
@@ -34,3 +44,10 @@ Inspect pipeline status with `f-memory-distill-bg status` and review parked conf
 Run `f-memory-distill --since 7d --json` or narrow the scan with `--input`, `--dir` or `--runners`. Plain notes must be your own. Treat every suggestion as a lead and never execute a report as shell input. Dry runs write nothing. Use `--commit-state` only to acknowledge reviewed input and `--reset-state` to preview from the beginning. If `--limit` hides candidates, raise it and review the complete report before committing the checkpoint. Replace `PROJECT` and `OLD_ID` in suggestions after verifying the target. The checkpoint contains offsets and fingerprints. It never saves decisions.
 
 Tell the user which items were saved, replaced or skipped, with reasons. [Schedule templates](../../templates/schedules/) require separate opt-in.
+
+## Optional calibration (manual holdout blind check)
+
+Manual-only and separate from automatic background distillation; never gates setup, CI, or task closure.
+- **Sample sizing**: `0` past Owner decisions -> skip cleanly (not a gap, never blocks); `1–4` -> review individually as reference; `5+` -> draw a small representative sample including a stop-and-ask boundary case.
+- **Blind isolation**: Give a fresh session only the original context and options—exclude the prior answer, recommendation markers, and post-hoc edits/rules. If isolation is not possible, mark it a **replay** (`hit_count` tracks retrieval hits, not accuracy).
+- **No auto-escalation**: Even a 100% score never upgrades authority; `security_redline`, conflicts, and authority changes always stay human-approved.

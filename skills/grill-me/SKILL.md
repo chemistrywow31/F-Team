@@ -24,9 +24,9 @@ argument-hint: <spec 路徑 | brief 路徑 | 需求描述>
 1. 讀目標 spec、相關程式與 `docs/CODEMAP.md`，列出設計決策樹（上游到下游）。
 2. 每題先執行兩次 0-Token 查詢：
    - **查程式碼／文件**：查得到就直接記錄答案與 `path:line`，不問人。
-   - **查 Decision Brain**：執行 `f-decide match --project <project> --topic "<問題>"`：
-     - `AUTO_DECIDE`：直接採用並用 1 行引用既定政策，不打擾業主。
-     - `DECIDE_AND_NOTIFY`：直接採用並在摘要中簡短告知業主。
+   - **查 Decision Brain**：依 [`skills/task-loop/SKILL.md`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain) §2 選庫——單機用 `f-decide match --project <project> --topic "<問題>"`，配對 `tt` 用 `tt-mem match "<問題>" --project <project> --json`（採用 `AUTO_DECIDE`／`DECIDE_AND_NOTIFY` 前必先過 §2 共用前置核對：檢查適用紅線、例外、安全 Hook 與人工核准，需核准即進第 3 步改問人）：
+     - `AUTO_DECIDE`：通過前置核對後採用並用 1 行引用既定政策，不打擾業主。
+     - `DECIDE_AND_NOTIFY`：通過前置核對後採用並在摘要中簡短告知業主。
      - `MUST_ASK` 或 `NO_MATCH_OR_CONFLICT`：進入第 3 步。
 3. 必須由決策者拍板的題目：
    - **互動**：一次只問一題，採用 **口語化、完整上下文決策卡**（像真人同事 15 秒匯報，零裸內部 ID／Commit SHA／欄位代號／未解釋縮寫或裸路徑；完整標準與 Bad vs. Good 範例見 [`skills/task-loop/SKILL.md`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain)）：
@@ -34,7 +34,7 @@ argument-hint: <spec 路徑 | brief 路徑 | 需求描述>
      2. **目前做到哪、發生什麼事、對真實使用有什麼影響**：交代進度、卡點與對使用者／資料／速度／成本的具體影響。
      3. **現在要拍板什麼（一句直白問句）**：非開發者也聽得懂的核心選擇。
      4. **每個選項的真實後果（白話利弊對照＋推薦）**：寫清楚各選項會做什麼、好處與代價，並標明推薦與理由。
-     5. **這次決定的生效範圍**：只適用本次任務、本專案，或沉澱成常駐原則（`f-decide put`）。
+     5. **這次決定的生效範圍**：只適用本次任務、本專案，或沉澱成常駐原則（依 `task-loop` §2 選用對應庫寫入）。
    - **headless**：不提問、**絕不以問句結束該輪**。依既定預設與程式現況推導最合理答案，標記「假設」，收斂至 `Open Questions（OQ）` 供 Owner 裁定；不替 Owner 偷渡產品取捨或安全紅線。
 4. 新答案展開新分支即往下追；所有高影響分支解完（或使用者喊停）即收尾（通常 3–10 題，不湊數）。
 
@@ -57,12 +57,13 @@ argument-hint: <spec 路徑 | brief 路徑 | 需求描述>
 - 現況與真實影響：…
 - 選項利弊與推薦：A（建議預設）… ／ B …
 - 目前規格暫用：A（假設）
-- 生效範圍：本次任務 ／ 本專案 ／ 常駐原則待確認（`f-decide put`）
+- 生效範圍：本次任務 ／ 本專案 ／ 常駐原則待確認（依 `task-loop` §2 選庫：`f-decide` 或 `tt-mem`）
 ```
 
 - 每個定案同步更新 spec 內文並標註「已改進內文：§x」。
-- 若 Owner 同意將某決策存成常駐原則，立即執行 `f-decide put`（或 `f-decide supersede`）沉澱。
+- 若 Owner 明確確認某決策可重用為常駐原則，依 [`task-loop`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain) §2 選庫先查再寫——單機用 `f-decide put`／`supersede`（中文補具體 `keywords`），配對用 `tt-mem put`／`supersede`（填 `when_trigger` 等結構化欄位）；寫入後一律以同庫回查驗證，不跨庫寫回或自動雙寫。
 - 所有 `path:line` 出處必須實際讀檔確認過；不確定行號就只寫檔名。
+- 明確區分**實證觀察**（實際讀碼、測試或資料佐證的已驗證事實）與**建議**（候選方案、推薦或推論），不可混寫為已證實結論。
 
 ## 5. 收尾
 精簡回報：目標 spec 路徑、總題數、已證實／政策引用／假設／Owner 決定各幾題、以及 OQ 清單。

@@ -10,6 +10,8 @@ updated_at: "YYYY-MM-DD HH:MM"
 
 # Goal (Owner intent in 2–3 lines)
 - ...
+- **Success Signal (Optional)**: <who can complete what, and how to observe it>
+- **Before / After (Optional)**: Fill only when claiming faster/fewer/cheaper improvement under the same conditions (mark `unmeasured` if no baseline exists).
 
 # Scope Fence (Prevent drift & over-engineering)
 - **In Scope**:
