@@ -1,5 +1,9 @@
 # F-Team — 個人 AI 軟體工廠（Open-Source Edition）
 
+**繁體中文** · [English](README.en.md)
+
+快速導覽：[30 秒開始](#30-秒開始把這-3-行貼給你的-coding-agent) · [3 種模式](#裝完之後怎麼起步3-種模式一覽不綁單一訂閱不需先裝-orca) · [支援平台](#支援平台macos--linux--windows-wsl2) · [為什麼要這樣用](#為什麼要這樣用) · [架構一覽](#架構一覽) · [Skills](#你會用到的-skills) · [文件導覽](#文件導覽)
+
 **v0.5.0** · [升級清單](UPGRADE.md) · [版本紀錄](CHANGELOG.md) · [零門檻起步手冊](docs/GETTING-STARTED.md)
 
 更新原本的 repo 後，執行 `./bin/f-verify` 比對安裝版本，或請 `factory-setup-doctor` 進入 Upgrade Mode，檢查缺少的元件並重跑健檢。
@@ -32,15 +36,11 @@
 
 工作流、Skills、L1 安全閘門與獨立審查在四家執行器 **100% 功能對等**（缺原生生命週期 Hook 處由受管規則區塊補齊）——完整專案導入、7 階段模型分級與四執行器一行啟動指令見 [**`docs/GETTING-STARTED.md`**](docs/GETTING-STARTED.md)。
 
----
-
 ## 支援平台（macOS · Linux · Windows WSL2）
 
 - **macOS / Linux**：原生支援。
 - **Windows**：官方推薦且唯一支援完整工廠體驗的環境為 **WSL2（Ubuntu / Linux）**。請將 repo 與所有設定／狀態目錄（`~/.config/f-team`、`~/.local/...`）放在 **WSL2 原生 Linux 檔案系統（ext4，例如 `~/workspaces/...`）**，**嚴禁放在 `/mnt/c/...`**（避免 DrvFs `0777` 權限破壞 `0600` 檢查、`f-verify` 誤報與效能低落）；Coding Agent CLI 與開發工具（`git`、`python3`、`gh`、`ruff`、`gitleaks`）亦請直接安裝於 WSL2 內（repo 已透過 `.gitattributes` 鎖定 LF 換行）。
 - **原生 Windows（PowerShell / CMD）與 Git Bash**：暫不支援完整工廠流程（因工具鏈依賴 POSIX `fcntl` 檔案鎖、`0600`/`os.fchmod` 權限檢查、Bash 與無副檔名執行檔、symlink 及 POSIX shell 安全守門）。完整說明見 [`docs/02-setup-0-to-1.md`](docs/02-setup-0-to-1.md)。
-
----
 
 ## 為什麼要這樣用
 
@@ -49,8 +49,6 @@
 - **先查再做、先查再問**：動手前先看任務看板，發問前先查決策記憶，同一件事不會做兩次、也不會問你兩次。
 - **力道跟著風險走**：變更依複雜度分成 C0–C3，決定要測多少、審多嚴；同一個版本審過且 CI 全綠就直接合併。
 - **可公開、可重現**：repo 內不放任何個人路徑或機密；換一台機器，一條指令重建、一條指令驗證。
-
----
 
 ## 架構一覽
 
@@ -78,8 +76,6 @@ flowchart LR
 
 想看完整設計（五層防線、六角色分工、六大支柱、元件地圖、C0–C3 矩陣）：[`docs/01-architecture.md`](docs/01-architecture.md)。
 
----
-
 ## 你會用到的 Skills
 
 對 Agent 說「用 `<skill 名稱>` ……」即可觸發；Claude Code 連結 Skill 目錄後也可以打 `/<skill 名稱>`。
@@ -94,16 +90,12 @@ flowchart LR
 | [`grill-me`](skills/grill-me/SKILL.md) | 規格還模糊，想先被問清楚。 | 逐題回答（每題都附建議答案）。 |
 | [`pipeline-builder`](skills/pipeline-builder/SKILL.md) | 軟體變體或非軟體流程（內容影音、研究、營運）自訂 3–8 站動態流水線（7 站僅為 Default Preset，4 套範本見 [`templates/pipelines/`](templates/pipelines/)）。 | 說「請照 `pipeline-builder` skill 替 `<project>` 設計自訂流水線」完成 5 題訪談，寫入 `~/.config/f-team/pipelines/<id>.json` 或配對 `~/.config/tt/pipelines.json`。 |
 
----
-
 ## 只有你能做的事
 
 - **信任新 Hook**：Codex 首次啟動時核准；Grok 在專案內執行 `/hooks-trust`。
 - **登入與自檢**：`gh auth login`；Claude Code 有狀況時跑 `claude doctor`。
 - **確認 diff**：Agent 不會改寫你自己的設定檔，它會給最小 diff 等你點頭。
 - **拍板紅線**：正式環境變更、不可逆操作、強推與直推主幹，一律等你明確核准。
-
----
 
 ## 文件導覽
 
