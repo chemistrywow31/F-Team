@@ -14,8 +14,9 @@ Usage: `ship-review [<PR number>] [--local-only] [--base <ref>]`. Order, always:
 - **Independent and read-only.** Run in a session that did not write the change. The reviewer reads, runs checks and reports; it never edits, commits, pushes or merges on its own initiative. Fixes go back to the author, and a new commit means a new review.
 - **Never a weaker reviewer.** The reviewer's model tier is at or above the author's. If that tier is out of quota, use the same tier on another runner or park the task; never send a smaller model to review a frontier model's work, and never downgrade silently.
 - **One pinned SHA.** Everything you read, run and conclude refers to one 40-char `HEAD SHA`. If HEAD moves, the verdict is void.
-- **Honest evidence.** A check counts as passed only if it ran in this session with direct evidence (actual command output, `git diff`, or observed runtime behavior)—never indirect proxies (a bare exit code, cached results, "it compiles", or author self-report).
-  Checks not run here or missing direct output are listed as `NOT_RUN` with the reason; misreporting an unverified or proxy-only check as passed is a blocking `HIGH` finding.
+- **Honest, accountable evidence.** A check counts as passed only if it ran in this session; treat every verdict and claim as one you personally guarantee with direct evidence (actual command output, `git diff`, or observed runtime behavior)—never guesses or indirect proxies (a bare exit code, cached results, "it compiles", or author self-report).
+  Verify unconfirmed details first or mark them `unknown`, and list unexecuted or proxy-only checks as `NOT_RUN` with the reason; misreporting an unverified or proxy-only check as passed is a blocking `HIGH` finding.
+- **Challenge first impressions.** On non-obvious changes, do not rubber-stamp the first plausible reading—probe blind spots, edge cases, proven root cause on bug fixes, and simpler alternatives before issuing a verdict (keep obvious C1 fixes lightweight).
 
 | Mode | When | Base | Allowed remote actions |
 |---|---|---|---|
@@ -77,7 +78,7 @@ Take the tier from the task or contract; if none is recorded, classify the diff 
 
 | Tier | You must check |
 |---|---|
-| **C1** | Correctness of the changed logic. Alignment with the frozen scope / contract (nothing missing, nothing extra). Verify `docs/CODEMAP.md` (`<=160` lines) covers any added/deleted/renamed modules with `0` uncovered sources (`f-codemap . --check`). A bug fix has a regression test that fails without the fix. |
+| **C1** | Correctness and clean craftsmanship of the changed logic (readable, solid, zero-hack code—not a fragile "just works" patch, and never over-engineered). Alignment with the frozen scope / contract (nothing missing, nothing extra). Verify `docs/CODEMAP.md` (`<=160` lines) covers any added/deleted/renamed modules with `0` uncovered sources (`f-codemap . --check`). A bug fix proves and fixes the exact root cause (not a symptom-masking patch) and has a regression test that fails without the fix. |
 | **C2** | + Cross-file invariants: callers, schemas, shared constants, documented commands and flags still agree. Error and edge paths are handled and tested. New or modified UI was exercised in a real browser with 0 console errors (evidence in the report, otherwise `NOT_RUN`). Run the **Anti-Overengineering / Anti-Paranoia / Query & Ops Efficiency Check (R1–R5)** below on architecture, data-access, or cross-module changes. |
 | **C3** | + Authentication and permissions, security (injection, unsafe shell, secret handling), PII, schema migrations (ordering, backfill, rollback), idempotency of retries and re-runs, cross-system contracts. Verify no **R1–R5** over-engineering, speculative defense, or query/storage/ops degradation was introduced in the name of hardening. An honest `NOT_RUN` audit: every skipped or unrun check is named, never hidden. An explicit escalation note for the final gate. |
 
