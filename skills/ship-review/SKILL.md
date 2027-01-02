@@ -14,7 +14,8 @@ Usage: `ship-review [<PR number>] [--local-only] [--base <ref>]`. Order, always:
 - **Independent and read-only.** Run in a session that did not write the change. The reviewer reads, runs checks and reports; it never edits, commits, pushes or merges on its own initiative. Fixes go back to the author, and a new commit means a new review.
 - **Never a weaker reviewer.** The reviewer's model tier is at or above the author's. If that tier is out of quota, use the same tier on another runner or park the task; never send a smaller model to review a frontier model's work, and never downgrade silently.
 - **One pinned SHA.** Everything you read, run and conclude refers to one 40-char `HEAD SHA`. If HEAD moves, the verdict is void.
-- **Honest evidence.** A check counts as passed only if it ran in this session. Everything else is listed as `NOT_RUN` with the reason.
+- **Honest evidence.** A check counts as passed only if it ran in this session with direct evidence (actual command output, `git diff`, or observed runtime behavior)—never indirect proxies (a bare exit code, cached results, "it compiles", or author self-report).
+  Checks not run here or missing direct output are listed as `NOT_RUN` with the reason; misreporting an unverified or proxy-only check as passed is a blocking `HIGH` finding.
 
 | Mode | When | Base | Allowed remote actions |
 |---|---|---|---|
