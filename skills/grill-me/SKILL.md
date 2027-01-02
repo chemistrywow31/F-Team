@@ -22,6 +22,8 @@ argument-hint: <spec 路徑 | brief 路徑 | 需求描述>
 
 ## 3. 拷問迴圈（先查碼 + Decision-Before-Ask）
 1. 讀目標 spec、相關程式與 `docs/CODEMAP.md`，列出設計決策樹（上游到下游）。
+   - **先查再複述（零額外往返）**：先完成第 2 步查碼與 Decision Brain 0-Token 查詢，過濾掉可自行確認的題目，不在開問前另增等待確認輪次。
+   - **隨 Q1 附白話複述**：**互動模式**在開出 Q1 開頭順帶以 2–3 句白話複述業主目標與根本問題（調查／除錯類分列**已觀察事實**與**候選假設**，並註明目前暫未修改任何程式碼），讓業主回覆 Q1 時一併糾偏；**headless 模式**將複述與關鍵假設寫入目標 spec 後直接往下解題。
 2. 每題先執行兩次 0-Token 查詢：
    - **查程式碼／文件**：查得到就直接記錄答案與 `path:line`，不問人。
    - **查 Decision Brain**：依 [`skills/task-loop/SKILL.md`](../task-loop/SKILL.md#2-decision-before-ask-loop-0-token-decision-brain) §2 選庫——單機用 `f-decide match --project <project> --topic "<問題>"`，配對 `tt` 用 `tt-mem match "<問題>" --project <project> --json`（採用 `AUTO_DECIDE`／`DECIDE_AND_NOTIFY` 前必先過 §2 共用前置核對：檢查適用紅線、例外、安全 Hook 與人工核准，需核准即進第 3 步改問人）：
